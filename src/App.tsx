@@ -179,6 +179,7 @@ import {
 import {
   AiActionScope,
   AiChatMessage,
+  AiDeleteObjectSpec,
   AiGenerationStyle,
   AiSceneContext,
   AiScenePlan,
@@ -197,6 +198,77 @@ import {
 
 function makeId(prefix = 'node') {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function collectNodeIdsWithDescendants(rootIds: string[], allNodes: SceneNodeMeta[]): string[] {
+  const result = new Set<string>(rootIds);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const n of allNodes) {
+      if (n.parentId && result.has(n.parentId) && !result.has(n.id)) {
+        result.add(n.id);
+        added = true;
+      }
+    }
+  }
+  return Array.from(result);
+}
+
+function resolveAiDeleteIds(
+  specs: AiDeleteObjectSpec[],
+  nodeList: SceneNodeMeta[],
+  curSelectedId: string | null,
+  curSelectedIds: string[]
+): string[] {
+  const matchedRoots = new Set<string>();
+  const idSet = new Set(nodeList.map((n) => n.id));
+  for (const del of specs) {
+    if (!del || typeof del !== 'object') continue;
+    if (del.deleteAll) {
+      nodeList.forEach((n) => matchedRoots.add(n.id));
+      continue;
+    }
+    if (del.targetSelected) {
+      const sel = curSelectedIds.length > 0 ? curSelectedIds : curSelectedId ? [curSelectedId] : [];
+      sel.forEach((id) => {
+        if (idSet.has(id)) matchedRoots.add(id);
+      });
+    }
+    if (del.targetId && idSet.has(del.targetId)) {
+      matchedRoots.add(del.targetId);
+      continue;
+    }
+    if (del.targetName && typeof del.targetName === 'string') {
+      const needle = del.targetName.trim().toLowerCase();
+      if (needle) {
+        const exactMatches = nodeList.filter((n) => n.name.trim().toLowerCase() === needle);
+        const partialMatches =
+          exactMatches.length > 0
+            ? exactMatches
+            : nodeList.filter((n) => n.name.toLowerCase().includes(needle));
+        if (del.matchAll) {
+          partialMatches.forEach((m) => matchedRoots.add(m.id));
+        } else if (exactMatches.length > 0) {
+          exactMatches.forEach((m) => matchedRoots.add(m.id));
+        } else if (partialMatches.length > 0) {
+          matchedRoots.add(partialMatches[0].id);
+        }
+      }
+    } else if (del.targetKind || del.targetAssetKey) {
+      const matches = nodeList.filter(
+        (n) =>
+          (!del.targetKind || n.kind === del.targetKind) &&
+          (!del.targetAssetKey || n.assetKey === del.targetAssetKey)
+      );
+      if (del.matchAll !== false) {
+        matches.forEach((m) => matchedRoots.add(m.id));
+      } else if (matches.length > 0) {
+        matchedRoots.add(matches[0].id);
+      }
+    }
+  }
+  return collectNodeIdsWithDescendants(Array.from(matchedRoots), nodeList);
 }
 
 export default function App() {
@@ -820,6 +892,40 @@ export default function App() {
         }
       }
 
+      const cacheDeletedObject = (id: string) => {
+        const obj = vp.getObject(id);
+        if (!obj) return;
+        const cache = deletedObjectCacheRef.current;
+        cache.set(id, obj);
+        if (cache.size > 60) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey) cache.delete(oldestKey);
+        }
+      };
+
+      // Pre-apply declarative deleteObjects on modify_scene so both Path A (scriptCode) and Path B (JSON) honor deletions
+      let preDeletedIds: string[] = [];
+      let baseNodesAfterDelete: SceneNodeMeta[] = isReplace ? [] : [...nodes];
+      let baseSelectedAfterDelete: string[] = isReplace ? [] : [...selectedIds];
+      if (!isReplace && Array.isArray(plan.deleteObjects) && plan.deleteObjects.length > 0) {
+        preDeletedIds = resolveAiDeleteIds(plan.deleteObjects, nodes, selectedId, selectedIds);
+        if (preDeletedIds.length > 0) {
+          const delSet = new Set(preDeletedIds);
+          preDeletedIds.forEach((id) => {
+            cacheDeletedObject(id);
+            vp.removeObject(id);
+          });
+          baseNodesAfterDelete = nodes
+            .filter((n) => !delSet.has(n.id))
+            .map((n) =>
+              n.lookAtTargetId && delSet.has(n.lookAtTargetId)
+                ? { ...n, lookAtTargetId: undefined }
+                : n
+            );
+          baseSelectedAfterDelete = selectedIds.filter((id) => !delSet.has(id));
+        }
+      }
+
       // Path A: Articulated 3D Script execution (kx.* + THREE.*)
       const rawScript = typeof plan.scriptCode === 'string' ? plan.scriptCode.trim() : '';
       if (rawScript.length > 0) {
@@ -833,7 +939,7 @@ export default function App() {
           codeToRun = codeToRun.replace(/\b(?:kx|kinetix)\.clear\s*\(\s*\)\s*;?/g, '');
         }
 
-        let scriptNodes: SceneNodeMeta[] = isReplace ? [] : [...nodes];
+        let scriptNodes: SceneNodeMeta[] = isReplace ? [] : [...baseNodesAfterDelete];
         let scriptDur = nextDuration;
         let scriptEnv: EnvironmentPreset = sanitizeEnvironment(plan.environment) ?? environmentPreset;
         let scriptLighting: SceneLightingConfig = sanitizeEnvironment(plan.environment)
@@ -853,13 +959,16 @@ export default function App() {
         }
 
         const scriptRes = executeStudioScript(codeToRun, {
-          initialNodes: isReplace ? [] : nodes,
-          selectedIds: isReplace ? [] : selectedIds,
+          initialNodes: isReplace ? [] : baseNodesAfterDelete,
+          selectedIds: isReplace ? [] : baseSelectedAfterDelete,
           isSoftwareGl: webglCaps.isSoftwareGl,
           maxAniso: webglCaps.maxAniso,
           clearViewport: () => vp.clearScene(),
           registerObject: (id, obj) => vp.registerObject(id, obj),
-          removeObject: (id) => vp.removeObject(id),
+          removeObject: (id) => {
+            cacheDeletedObject(id);
+            vp.removeObject(id);
+          },
           getObject: (id) => vp.getObject(id),
           setObjectParent: (cid, pid, preserve = true) =>
             vp.setObjectParent(cid, pid, preserve),
@@ -868,9 +977,12 @@ export default function App() {
           syncLightProps: (obj, node) => syncLightObjectProps(obj, node),
           commitNodes: (nextNodes, nextSelected) => {
             scriptNodes = nextNodes;
+            const nextPrimary = nextSelected[0] ?? nextNodes[0]?.id ?? null;
+            multiSelectSyncSkipRef.current = true;
             setNodes(nextNodes);
             setSelectedIds(nextSelected);
-            setSelectedId(nextSelected[0] ?? nextNodes[0]?.id ?? null);
+            setSelectedId(nextPrimary);
+            lastSelectedIdRef.current = nextPrimary;
             setStudioMode('animate');
             setSelectedFaceIndices([]);
             setSelectedVertexIds([]);
@@ -988,8 +1100,10 @@ export default function App() {
             }
           }
 
+          const totalRemovedInScript = preDeletedIds.length + scriptRes.removedCount;
           const parts: string[] = [];
           parts.push(isReplace ? 'Scene baru (Rigging 3D)' : 'Rigging 3D');
+          if (totalRemovedInScript > 0) parts.push(`-${totalRemovedInScript} dihapus`);
           parts.push(`${scriptNodes.length} objek`);
           if (autoSaved) parts.push('tersimpan otomatis');
           return parts.join(' · ');
@@ -1005,38 +1119,19 @@ export default function App() {
       // Path B: Declarative JSON plan (spawnObjects / updateObjects / deleteObjects)
       if (nextDuration !== duration) setDuration(nextDuration);
 
-      let workingNodes: SceneNodeMeta[] = isReplace ? [] : [...nodes];
+      let workingNodes: SceneNodeMeta[] = isReplace ? [] : [...baseNodesAfterDelete];
       if (isReplace) {
         vp.clearScene();
         setAudioClips([]);
         setSubtitles([]);
       }
 
-      let deletedCount = 0;
+      const deletedCount = preDeletedIds.length;
       let updatedCount = 0;
       let spawnedCount = 0;
       let totalKeyframes = 0;
       let camNodeId: string | null = null;
       let lastSpawnedId: string | null = null;
-
-      // 1. Delete objects (modify_scene)
-      if (!isReplace && Array.isArray(plan.deleteObjects) && plan.deleteObjects.length > 0) {
-        const idsToRemove = new Set<string>();
-        for (const del of plan.deleteObjects) {
-          if (del.targetId) {
-            idsToRemove.add(del.targetId);
-          } else if (del.targetName) {
-            const needle = del.targetName.toLowerCase();
-            const match = workingNodes.find((n) => n.name.toLowerCase().includes(needle));
-            if (match) idsToRemove.add(match.id);
-          }
-        }
-        idsToRemove.forEach((id) => {
-          vp.removeObject(id);
-          deletedCount++;
-        });
-        workingNodes = workingNodes.filter((n) => !idsToRemove.has(n.id));
-      }
 
       // 2. Update existing objects (modify_scene)
       if (!isReplace && Array.isArray(plan.updateObjects) && plan.updateObjects.length > 0) {
@@ -1326,20 +1421,31 @@ export default function App() {
       setNodes(workingNodes);
 
       // Selection & camera view
-      let nextSelId: string | null = selectedId;
+      const workingIdSet = new Set(workingNodes.map((n) => n.id));
+      let nextSelIds = (isReplace ? [] : baseSelectedAfterDelete).filter((id) => workingIdSet.has(id));
+      let nextSelId: string | null = selectedId && workingIdSet.has(selectedId) ? selectedId : null;
       if (plan.selectTargetName) {
         const found = workingNodes.find((n) =>
           n.name.toLowerCase().includes(plan.selectTargetName!.toLowerCase())
         );
-        if (found) nextSelId = found.id;
+        if (found) {
+          nextSelId = found.id;
+          nextSelIds = [found.id];
+        }
       } else if (isReplace) {
         nextSelId = workingNodes.find((n) => n.kind !== 'camera')?.id || camNodeId || workingNodes[0]?.id || null;
+        nextSelIds = nextSelId ? [nextSelId] : [];
       } else if (lastSpawnedId) {
         nextSelId = lastSpawnedId;
-      } else if (nextSelId && !workingNodes.some((n) => n.id === nextSelId)) {
-        nextSelId = workingNodes[0]?.id || null;
+        nextSelIds = [lastSpawnedId];
+      } else if (!nextSelId) {
+        nextSelId = nextSelIds[0] ?? workingNodes[0]?.id ?? null;
+        if (nextSelId && nextSelIds.length === 0) nextSelIds = [nextSelId];
       }
+      multiSelectSyncSkipRef.current = true;
+      setSelectedIds(nextSelIds);
       setSelectedId(nextSelId);
+      lastSelectedIdRef.current = nextSelId;
 
       const hasDirectorCam = workingNodes.some((n) => n.kind === 'camera');
       const resolvedCamMode: CameraViewMode =
@@ -1467,11 +1573,13 @@ export default function App() {
           cameraViewMode,
           cursor3D,
           selectedId,
+          selectedIds,
           nodes: nodes.map((n) => ({
             id: n.id,
             name: n.name,
             kind: n.kind,
             assetKey: n.assetKey,
+            ...(n.parentId ? { parentId: n.parentId } : {}),
             visible: n.visible,
             position: n.position.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
             rotation: n.rotation.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
@@ -1536,6 +1644,7 @@ export default function App() {
       nodes,
       screenPreview,
       selectedId,
+      selectedIds,
       showToast,
     ]
   );
@@ -6114,7 +6223,10 @@ export default function App() {
             maxAniso: webglCaps.maxAniso,
             clearViewport: () => vp.clearScene(),
             registerObject: (id, obj) => vp.registerObject(id, obj),
-            removeObject: (id) => vp.removeObject(id),
+            removeObject: (id) => {
+              cacheObjectForUndo(id);
+              vp.removeObject(id);
+            },
             getObject: (id) => vp.getObject(id),
             setObjectParent: (cid, pid, preserve = true) =>
               vp.setObjectParent(cid, pid, preserve),

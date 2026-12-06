@@ -675,6 +675,7 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'obj.setLookAt(targetOrNull) / obj.shiftPivot("top" | "center" | "bottom")', desc: 'Arahkan (+Z) menatap target & pindah engsel/pivot' },
   { sig: 'obj.keyframe(time, { position, rotation, scale, color, opacity, emissiveIntensity, easing })', desc: 'Sisipkan keyframe transform & material' },
   { sig: 'kx.get(idOrName) / kx.list() / kx.selected()', desc: 'Cari dan baca objek yang sudah ada di scene' },
+  { sig: 'kx.remove(idOrName) / kx.removeAll(name)', desc: 'Hapus satu atau banyak objek (beserta isi grupnya)' },
   { sig: "kx.setEnvironment('studio_dark' | 'daylight_world' | 'night_world')", desc: 'Ubah lingkungan & pencahayaan' },
   { sig: "kx.setPreview('social_9_16' | 'desktop_16_9' | 'full')", desc: 'Ubah rasio layar preview' },
   { sig: "kx.addSfx('whoosh'|'pop'|'ding'|'tick'|'impact'|'swoosh', t, vol)", desc: 'Sisipkan SFX prosedural di timeline' },
@@ -712,9 +713,18 @@ export function executeStudioScript(
   }));
   let workingSelected: string[] = [...host.selectedIds];
 
-  const findNode = (idOrName: string): SceneNodeMeta | undefined =>
-    workingNodes.find((n) => n.id === idOrName) ??
-    workingNodes.find((n) => n.name === idOrName);
+  const findNode = (idOrName: string): SceneNodeMeta | undefined => {
+    const exactId = workingNodes.find((n) => n.id === idOrName);
+    if (exactId) return exactId;
+    const exactName = workingNodes.find((n) => n.name === idOrName);
+    if (exactName) return exactName;
+    const lower = idOrName.trim().toLowerCase();
+    if (!lower) return undefined;
+    return (
+      workingNodes.find((n) => n.name.trim().toLowerCase() === lower) ??
+      workingNodes.find((n) => n.name.toLowerCase().includes(lower))
+    );
+  };
 
   const upsertKeyframe = (id: string, time: number, opts: ScriptKeyframeOptions = {}) => {
     const node = workingNodes.find((n) => n.id === id);
@@ -1367,11 +1377,35 @@ export function executeStudioScript(
         .map((it) => resolveId(it))
         .filter((id): id is string => Boolean(id) && workingNodes.some((n) => n.id === id));
     },
-    remove(target: string | ScriptNodeHandle) {
-      const raw = resolveId(target);
+    remove(target: string | ScriptNodeHandle | Array<string | ScriptNodeHandle>) {
+      const items = Array.isArray(target) ? target : [target];
+      for (const item of items) {
+        const raw = resolveId(item);
+        if (!raw) continue;
+        const found = findNode(raw);
+        if (found) removeById(found.id);
+      }
+    },
+    delete(target: string | ScriptNodeHandle | Array<string | ScriptNodeHandle>) {
+      kx.remove(target);
+    },
+    removeAll(targetOrName: string | ScriptNodeHandle | Array<string | ScriptNodeHandle>) {
+      if (Array.isArray(targetOrName)) {
+        kx.remove(targetOrName);
+        return;
+      }
+      const raw = resolveId(targetOrName);
       if (!raw) return;
-      const found = findNode(raw);
-      if (found) removeById(found.id);
+      const lower = raw.trim().toLowerCase();
+      const matches = workingNodes.filter(
+        (n) =>
+          n.id === raw ||
+          n.name.trim().toLowerCase() === lower ||
+          n.name.toLowerCase().includes(lower)
+      );
+      for (const m of matches) {
+        removeById(m.id);
+      }
     },
     keyframe(target: string | ScriptNodeHandle, time: number, opts?: ScriptKeyframeOptions) {
       const raw = resolveId(target);

@@ -315,8 +315,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
               actionScope === 'new_project'
                 ? 'Jelaskan project baru yang ingin dibuat AI...'
                 : actionScope === 'current_project'
-                ? 'Tambah/buat objek baru atau edit scene yang sedang terbuka...'
-                : 'Buat project baru, tambah objek, atau edit scene aktif...'
+                ? 'Tambah, edit, atau hapus objek di scene yang sedang terbuka...'
+                : 'Buat project baru, tambah, edit, atau hapus objek di scene aktif...'
             }
             className="flex-1 resize-none px-3 py-2 rounded-lg bg-[#0d1017] border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500 disabled:opacity-50"
           />

@@ -136,6 +136,11 @@ export interface AiUpdateObjectSpec {
 export interface AiDeleteObjectSpec {
   targetId?: string;
   targetName?: string;
+  matchAll?: boolean;
+  targetKind?: string;
+  targetAssetKey?: string;
+  targetSelected?: boolean;
+  deleteAll?: boolean;
 }
 
 export interface AiScenePlan {
@@ -163,6 +168,7 @@ export interface AiSceneContextNode {
   name: string;
   kind: string;
   assetKey: string;
+  parentId?: string;
   visible: boolean;
   position: Vec3Tuple;
   rotation: Vec3Tuple;
@@ -182,6 +188,7 @@ export interface AiSceneContext {
   cameraViewMode: CameraViewMode;
   cursor3D: Vec3Tuple;
   selectedId: string | null;
+  selectedIds?: string[];
   nodes: AiSceneContextNode[];
 }
 

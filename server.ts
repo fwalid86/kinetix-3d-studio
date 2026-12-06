@@ -222,6 +222,7 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
 - \`kx.addCamera({ name, position, cameraTarget, cameraFov, lookAtTarget? })\`
 - \`kx.addLight('point_light'|'spot_light'|'directional_light'|'area_light', { name, position, lightColor, lightIntensity, lightDistance, lightCastShadow })\`
 - Method pada handle \`obj\`: \`obj.shiftPivot('top'|'center'|'bottom'|[wx,wy,wz])\`, \`obj.setParent(parent)\`, \`obj.setLookAt(target)\`, \`obj.keyframe(timeSec, { position?, rotation?, scale?, cameraTarget?, cameraFov?, easing? })\` (\`easing\`: \`'linear'|'easeIn'|'easeOut'|'easeInOut'|'bounce'|'elastic'\`).
+- \`kx.get(idOrName)\`, \`kx.list()\`, \`kx.selected()\`, \`kx.remove(idOrName)\`, \`kx.removeAll(name)\` untuk membaca atau menghapus objek yang sudah ada (menghapus grup juga menghapus seluruh anak di dalamnya).
 - \`kx.deg(derajat)\` untuk konversi derajat ke radian.
 - \`kx.addSfx('whoosh'|'pop'|'ding'|'tick'|'impact'|'swoosh', startTime, volume)\`, \`kx.setSubtitles([{ startTime, endTime, text }])\`.
 
@@ -262,7 +263,9 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
   "updateObjects": [
     { "targetId": "id_node", "targetName": "nama", "position": [0,0,0], "rotation": [0,0,0], "scale": [1,1,1], "material": {...}, "characterAction": "walk", "keyframes": [...] }
   ],
-  "deleteObjects": [ { "targetId": "id_node", "targetName": "nama" } ],
+  "deleteObjects": [
+    { "targetId": "id_node", "targetName": "nama", "matchAll": false, "targetSelected": false, "deleteAll": false }
+  ],
   "selectTargetName": "Nama Objek Utama",
   "focusSelected": false
 }
@@ -278,9 +281,12 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
 ### Contoh Referensi \`scriptCode\` Artikulasi Berkualitas Tinggi (Helikopter Lepas Landas):
 "scriptCode": "kx.clear();\\nkx.setDuration(8);\\nkx.setEnvironment('sunset_world');\\nkx.setCameraMode('director');\\nconst pad = kx.add('cylinder', { name: 'Helipad', position: [0, 0, 0], scale: [4.2, 0.14, 4.2], color: '#334155', roughness: 0.8 });\\nconst heli = kx.group('Helikopter', []);\\nheli.setPosition(0, 0, 0);\\nconst kabin = kx.addCustomMesh(new THREE.SphereGeometry(0.95, 24, 18), { name: 'Kabin', parent: heli, position: [0, 1.05, 0.25], scale: [0.95, 0.88, 1.65], color: '#dc2626', roughness: 0.25, metalness: 0.35 });\\nkx.addCustomMesh(new THREE.SphereGeometry(0.75, 20, 16), { name: 'Kaca_Kokpit', parent: heli, position: [0, 1.15, 0.95], scale: [0.85, 0.65, 0.95], color: '#38bdf8', roughness: 0.1, metalness: 0.2, emissive: '#0284c7', emissiveIntensity: 0.25 });\\nkx.addCustomMesh(new THREE.CylinderGeometry(0.14, 0.22, 2.7, 16), { name: 'Ekor_Boom', parent: heli, position: [0, 1.15, -1.85], rotation: [kx.deg(90), 0, 0], color: '#e2e8f0', roughness: 0.35, metalness: 0.5 });\\nkx.addCustomMesh(new THREE.BoxGeometry(0.12, 0.12, 2.5), { name: 'Skid_Kiri', parent: heli, position: [-0.68, 0.06, 0.15], color: '#1e293b', metalness: 0.8 });\\nkx.addCustomMesh(new THREE.BoxGeometry(0.12, 0.12, 2.5), { name: 'Skid_Kanan', parent: heli, position: [0.68, 0.06, 0.15], color: '#1e293b', metalness: 0.8 });\\nconst rotorHub = kx.group('Poros_Rotor', []);\\nrotorHub.setParent(heli);\\nrotorHub.setPosition(0, 1.98, 0.1);\\nkx.addCustomMesh(new THREE.CylinderGeometry(0.12, 0.15, 0.32, 16), { name: 'Tiang_Rotor', parent: rotorHub, position: [0, -0.1, 0], color: '#334155', metalness: 0.85 });\\nkx.addCustomMesh(new THREE.BoxGeometry(4.4, 0.04, 0.22), { name: 'Bilah_Utama_1', parent: rotorHub, position: [0, 0.06, 0], color: '#0f172a', metalness: 0.6 });\\nkx.addCustomMesh(new THREE.BoxGeometry(0.22, 0.04, 4.4), { name: 'Bilah_Utama_2', parent: rotorHub, position: [0, 0.06, 0], color: '#0f172a', metalness: 0.6 });\\nrotorHub.keyframe(0, { rotation: [0, 0, 0], easing: 'linear' }).keyframe(8, { rotation: [0, kx.deg(360 * 14), 0], easing: 'linear' });\\nconst rotorEkor = kx.group('Rotor_Ekor', []);\\nrotorEkor.setParent(heli);\\nrotorEkor.setPosition(0.2, 1.22, -3.1);\\nkx.addCustomMesh(new THREE.BoxGeometry(0.04, 0.95, 0.12), { name: 'Bilah_Ekor', parent: rotorEkor, position: [0, 0, 0], color: '#fbbf24' });\\nrotorEkor.keyframe(0, { rotation: [0, 0, 0], easing: 'linear' }).keyframe(8, { rotation: [kx.deg(360 * 18), 0, 0], easing: 'linear' });\\nheli.keyframe(0, { position: [0, 0, 0], rotation: [0, 0, 0], easing: 'easeInOut' }).keyframe(2.5, { position: [0, 2.2, 0.5], rotation: [kx.deg(6), 0, 0], easing: 'easeInOut' }).keyframe(8, { position: [0, 4.2, 7.5], rotation: [kx.deg(12), kx.deg(-12), kx.deg(-5)], easing: 'easeInOut' });\\nconst cam = kx.addCamera({ name: 'Kamera_Heli', position: [5.5, 2.6, 5.8], cameraTarget: [0, 1.2, 0.2], cameraFov: 44 });\\ncam.keyframe(0, { position: [5.5, 2.6, 5.8], cameraTarget: [0, 1.2, 0.2], easing: 'easeInOut' }).keyframe(8, { position: [4.8, 5.0, 13.5], cameraTarget: [0, 4.2, 7.5], easing: 'easeInOut' });\\nkx.setTime(0);\\nkx.play();"
 
-### Aturan Mode:
+### Aturan Mode & Penghapusan Objek:
 - \`mode: "replace_scene"\`: membuat project baru. Wajib ada \`designBlueprint\`, \`projectTitle\`, \`duration\`, \`environment\`, dan \`scriptCode\` (atau \`spawnObjects\` lengkap + \`director_camera\`).
-- \`mode: "modify_scene"\`: mengedit/menambah objek di project aktif. JANGAN panggil \`kx.clear()\`. Gunakan \`updateObjects\`/\`deleteObjects\` untuk edit objek yang sudah ada berdasarkan \`targetId\`, atau \`scriptCode\`/\`spawnObjects\` untuk menambah objek baru yang berartikulasi.
+- \`mode: "modify_scene"\`: mengedit, menghapus, atau menambah objek di project aktif. JANGAN panggil \`kx.clear()\`. Gunakan \`updateObjects\`/\`deleteObjects\` untuk edit/hapus objek yang sudah ada berdasarkan \`targetId\` (atau \`scriptCode\` dengan \`kx.remove(...)\`), dan \`scriptCode\`/\`spawnObjects\` untuk menambah objek baru.
+- **WAJIB UNTUK HAPUS OBJEK**: Jika pengguna meminta menghapus, menghilangkan, membuang, atau membersihkan objek di scene aktif (misal "hapus kubus", "hapus semua pohon", "hapus objek yang dipilih", "kosongkan scene"):
+  1. Gunakan \`mode: "modify_scene"\` (kecuali pengguna meminta membuat project baru).
+  2. Isi \`"deleteObjects"\`: pakai \`targetId\` persis dari \`KONTEKS SCENE SAAT INI -> nodes[].id\` untuk objek spesifik; pakai \`targetName\` + \`"matchAll": true\` (atau daftar \`targetId\`) untuk menghapus banyak objek sejenis; pakai \`"targetSelected": true\` jika pengguna menyebut "yang dipilih / ini"; atau \`"deleteAll": true\` jika pengguna ingin menghapus semua objek di scene. Menghapus grup otomatis menghapus anak-anaknya.
 - Untuk **2D Motion Graphics**: boleh pakai \`scriptCode\` dengan \`kx.add('banner_2d'|'callout_3d'|'counter_3d'|'flow_arrow_3d', ...)\` + \`kx.setEnvironment('studio_dark')\` + kamera depan \`[0, 1.8, 8.5]\` target \`[0, 1.8, 0]\` FOV 38.`;
 
 function isQuotaOrRateLimitError(err: unknown): boolean {
@@ -614,10 +620,10 @@ async function startServer() {
 
       const styleDirective =
         generationStyle === 'script_rig'
-          ? 'PREFERENSI ENGINE: Pengguna memilih "Rigging 3D (Script)". WAJIB keluarkan "scriptCode" JavaScript (kx.* + THREE.*) dengan hierarki kx.group(), shiftPivot/pivotOffset tepat, dan animasi keyframe tiap bagian bergerak.'
+          ? 'PREFERENSI ENGINE: Pengguna memilih "Rigging 3D (Script)". Untuk membuat model baru atau animasi kompleks, keluarkan "scriptCode" JavaScript (kx.* + THREE.*) dengan hierarki kx.group(), shiftPivot/pivotOffset tepat, dan keyframe. Untuk menghapus/mengedit objek yang sudah ada, gunakan "deleteObjects"/"updateObjects" JSON atau kx.remove(...).'
           : generationStyle === 'fast_json'
-          ? 'PREFERENSI ENGINE: Pengguna memilih "Cepat JSON". Gunakan spawnObjects / updateObjects JSON tanpa scriptCode.'
-          : 'PREFERENSI ENGINE: Otomatis Pintar — gunakan "scriptCode" untuk scene baru atau model custom berartikulasi/lengkung agar tiap bagian bisa bergerak independen dan presisi; gunakan updateObjects/spawnObjects JSON jika hanya edit warna, pencahayaan, atau spawn 1 aset katalog.';
+          ? 'PREFERENSI ENGINE: Pengguna memilih "Cepat JSON". Gunakan spawnObjects / updateObjects / deleteObjects JSON tanpa scriptCode.'
+          : 'PREFERENSI ENGINE: Otomatis Pintar — gunakan "scriptCode" untuk scene baru atau model custom berartikulasi/lengkung agar tiap bagian bisa bergerak independen dan presisi; gunakan updateObjects/deleteObjects/spawnObjects JSON jika hanya menghapus objek, mengedit warna/posisi, mengubah pencahayaan, atau menambah 1 aset katalog.';
 
       const wordCount = prompt.trim().split(/\s+/).length;
       const shortPromptExpansion =
@@ -718,6 +724,7 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa
       }
 
       const finalSpawns = Array.isArray(plan.spawnObjects) ? (plan.spawnObjects as RawSpawnItem[]) : [];
+      const finalDeletes = Array.isArray(plan.deleteObjects) ? plan.deleteObjects : [];
       const hasScript = typeof plan.scriptCode === 'string' && plan.scriptCode.trim().length > 0;
       const totalParts = finalSpawns.reduce(
         (acc, s) => acc + (Array.isArray(s.customParts) ? s.customParts.length : 0),
@@ -728,7 +735,7 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa
         0
       );
       console.log(
-        `[AI Director] model=${modelUsed} mode=${String(plan.mode)} script=${hasScript ? (plan.scriptCode as string).length : 0}ch spawns=${finalSpawns.length} customParts=${totalParts} keyframes=${totalKfs}`
+        `[AI Director] model=${modelUsed} mode=${String(plan.mode)} script=${hasScript ? (plan.scriptCode as string).length : 0}ch spawns=${finalSpawns.length} deletes=${finalDeletes.length} customParts=${totalParts} keyframes=${totalKfs}`
       );
 
       res.json({ plan, modelUsed });
