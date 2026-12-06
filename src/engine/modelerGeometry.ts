@@ -212,13 +212,19 @@ export function findEditableMesh(obj: THREE.Object3D | null): THREE.Mesh | null 
   if ((obj as THREE.Mesh).isMesh && !obj.userData.isHelperMesh) {
     return obj as THREE.Mesh;
   }
-  let found: THREE.Mesh | null = null;
-  obj.traverse((child) => {
-    if (!found && (child as THREE.Mesh).isMesh && !child.userData.isHelperMesh) {
-      found = child as THREE.Mesh;
+  const visitOwn = (node: THREE.Object3D): THREE.Mesh | null => {
+    for (const child of node.children) {
+      if (child.userData?.nodeId) continue;
+      const m = child as THREE.Mesh;
+      if (m.isMesh && !m.userData.isHelperMesh) {
+        return m;
+      }
+      const nested = visitOwn(child);
+      if (nested) return nested;
     }
-  });
-  return found;
+    return null;
+  };
+  return visitOwn(obj);
 }
 
 function posKey(x: number, y: number, z: number): string {

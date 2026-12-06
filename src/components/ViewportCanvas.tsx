@@ -265,7 +265,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       isDraggingSubObj: boolean;
       isDraggingMultiObj: boolean;
       multiDragStartProxyMatInv: THREE.Matrix4;
-      multiDragStartObjects: Array<{ id: string; obj: THREE.Object3D; startMatrix: THREE.Matrix4 }>;
+      multiDragStartObjects: Array<{
+        id: string;
+        obj: THREE.Object3D;
+        startWorldMatrix: THREE.Matrix4;
+        parentWorldInv: THREE.Matrix4;
+      }>;
       floor: THREE.Mesh;
       skyDome: THREE.Mesh;
       hemi: THREE.HemisphereLight;
@@ -1006,13 +1011,35 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             eng.multiProxy.updateMatrixWorld();
             eng.multiDragStartProxyMatInv.copy(eng.multiProxy.matrixWorld).invert();
             eng.multiDragStartObjects = [];
+            const selSet = new Set(selIds);
+            const nodeMap = new Map(curNodes.map((n) => [n.id, n]));
+            eng.userRoot.updateMatrixWorld(true);
             for (const id of selIds) {
-              const meta = curNodes.find((n) => n.id === id);
+              const meta = nodeMap.get(id);
               const obj = eng.objectMap.get(id);
-              if (obj && meta && !meta.locked) {
-                obj.updateMatrix();
-                eng.multiDragStartObjects.push({ id, obj, startMatrix: obj.matrix.clone() });
+              if (!obj || !meta || meta.locked) continue;
+              // Skip if an ancestor node is also in the multi-selection (ancestor drag already moves descendants)
+              let hasSelectedAncestor = false;
+              let cursor = meta.parentId;
+              const seen = new Set<string>();
+              while (cursor && !seen.has(cursor)) {
+                if (selSet.has(cursor)) {
+                  hasSelectedAncestor = true;
+                  break;
+                }
+                seen.add(cursor);
+                cursor = nodeMap.get(cursor)?.parentId;
               }
+              if (hasSelectedAncestor) continue;
+              obj.updateMatrixWorld(true);
+              const parentObj = obj.parent ?? eng.userRoot;
+              parentObj.updateMatrixWorld(true);
+              eng.multiDragStartObjects.push({
+                id,
+                obj,
+                startWorldMatrix: obj.matrixWorld.clone(),
+                parentWorldInv: parentObj.matrixWorld.clone().invert(),
+              });
             }
           } else if (
             mode === 'model_edit' &&
@@ -1099,7 +1126,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           eng.multiProxy.updateMatrixWorld();
           _mat4A.multiplyMatrices(eng.multiProxy.matrixWorld, eng.multiDragStartProxyMatInv);
           for (const item of eng.multiDragStartObjects) {
-            _mat4B.multiplyMatrices(_mat4A, item.startMatrix);
+            _mat4B.multiplyMatrices(_mat4A, item.startWorldMatrix);
+            _mat4B.premultiply(item.parentWorldInv);
             _mat4B.decompose(item.obj.position, _quatA, item.obj.scale);
             item.obj.rotation.setFromQuaternion(_quatA);
             item.obj.updateMatrixWorld();
@@ -1157,6 +1185,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               o.lookAt(_vec3A);
               o.updateMatrixWorld(true);
             });
+          }
+          for (const child of eng.selectionOverlayGroup.children) {
+            if (child instanceof THREE.BoxHelper) {
+              child.update();
+            }
           }
         }
         requestRender();
@@ -1654,16 +1687,45 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       }
 
       if (studioMode === 'animate' && effectiveSelectedIds.length > 0 && !isDirectorActive) {
+        const selSet = new Set(effectiveSelectedIds);
+        const nodeMap = new Map(nodes.map((n) => [n.id, n]));
         const unlockedEntries: Array<{ id: string; obj: THREE.Object3D }> = [];
+        eng.userRoot.updateMatrixWorld(true);
         for (const id of effectiveSelectedIds) {
           const obj = eng.objectMap.get(id);
-          const meta = nodes.find((n) => n.id === id);
+          const meta = nodeMap.get(id);
           if (!obj || !meta) continue;
-          if (!meta.locked) unlockedEntries.push({ id, obj });
-          if (effectiveSelectedIds.length >= 2 && obj.visible) {
-            const boxColor = id === selectedId ? 0xf59e0b : 0x22d3ee;
-            const helper = new THREE.BoxHelper(obj, boxColor);
-            eng.selectionOverlayGroup.add(helper);
+          let hasSelectedAncestor = false;
+          let cursor = meta.parentId;
+          const seen = new Set<string>();
+          while (cursor && !seen.has(cursor)) {
+            if (selSet.has(cursor)) {
+              hasSelectedAncestor = true;
+              break;
+            }
+            seen.add(cursor);
+            cursor = nodeMap.get(cursor)?.parentId;
+          }
+          if (!meta.locked && !hasSelectedAncestor) {
+            unlockedEntries.push({ id, obj });
+          }
+          if (obj.visible && (effectiveSelectedIds.length >= 2 || meta.kind === 'group')) {
+            let showBox = true;
+            if (meta.kind === 'group') {
+              obj.updateMatrixWorld(true);
+              const bounds = new THREE.Box3().setFromObject(obj);
+              showBox = !bounds.isEmpty();
+            }
+            if (showBox) {
+              const boxColor =
+                id === selectedId
+                  ? meta.kind === 'group' && effectiveSelectedIds.length === 1
+                    ? 0x38bdf8
+                    : 0xf59e0b
+                  : 0x22d3ee;
+              const helper = new THREE.BoxHelper(obj, boxColor);
+              eng.selectionOverlayGroup.add(helper);
+            }
           }
         }
 
@@ -1673,7 +1735,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         } else if (unlockedEntries.length >= 2) {
           _vec3A.set(0, 0, 0);
           for (const e of unlockedEntries) {
-            _vec3A.add(e.obj.position);
+            e.obj.updateMatrixWorld(true);
+            e.obj.getWorldPosition(_vec3B);
+            _vec3A.add(_vec3B);
           }
           _vec3A.divideScalar(unlockedEntries.length);
           eng.multiProxy.position.copy(_vec3A);

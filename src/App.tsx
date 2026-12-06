@@ -2793,6 +2793,97 @@ export default function App() {
     return true;
   }, [applySceneSnapshot, showToast]);
 
+  const remapLocalTransformBetweenParents = (
+    pos: Vec3Tuple,
+    rot: Vec3Tuple,
+    scl: Vec3Tuple,
+    oldParentWorld: THREE.Matrix4,
+    newParentWorldInv: THREE.Matrix4
+  ): { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple } => {
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rot[0], rot[1], rot[2], 'XYZ'));
+    const localMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(pos[0], pos[1], pos[2]),
+      q,
+      new THREE.Vector3(scl[0], scl[1], scl[2])
+    );
+    const worldMat = new THREE.Matrix4().multiplyMatrices(oldParentWorld, localMat);
+    const nextLocalMat = new THREE.Matrix4().multiplyMatrices(newParentWorldInv, worldMat);
+    const outPos = new THREE.Vector3();
+    const outQuat = new THREE.Quaternion();
+    const outScl = new THREE.Vector3();
+    nextLocalMat.decompose(outPos, outQuat, outScl);
+    const outEuler = new THREE.Euler().setFromQuaternion(outQuat, 'XYZ');
+    return {
+      position: [
+        Number(outPos.x.toFixed(3)),
+        Number(outPos.y.toFixed(3)),
+        Number(outPos.z.toFixed(3)),
+      ],
+      rotation: [
+        Number(outEuler.x.toFixed(3)),
+        Number(outEuler.y.toFixed(3)),
+        Number(outEuler.z.toFixed(3)),
+      ],
+      scale: [
+        Number(outScl.x.toFixed(3)),
+        Number(outScl.y.toFixed(3)),
+        Number(outScl.z.toFixed(3)),
+      ],
+    };
+  };
+
+  const remapNodeForParentChange = (
+    node: SceneNodeMeta,
+    oldParentWorld: THREE.Matrix4,
+    newParentWorld: THREE.Matrix4
+  ): { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple; keyframes: Keyframe[] } => {
+    const newParentWorldInv = new THREE.Matrix4().copy(newParentWorld).invert();
+    const baseTf = remapLocalTransformBetweenParents(
+      node.position,
+      node.rotation,
+      node.scale,
+      oldParentWorld,
+      newParentWorldInv
+    );
+    const remappedKeyframes = node.keyframes.map((kf) => {
+      if (!kf.position && !kf.rotation && !kf.scale) return kf;
+      const kfTf = remapLocalTransformBetweenParents(
+        kf.position ?? node.position,
+        kf.rotation ?? node.rotation,
+        kf.scale ?? node.scale,
+        oldParentWorld,
+        newParentWorldInv
+      );
+      return {
+        ...kf,
+        position: kf.position ? kfTf.position : undefined,
+        rotation: kf.rotation ? kfTf.rotation : undefined,
+        scale: kf.scale ? kfTf.scale : undefined,
+      };
+    });
+    return { ...baseTf, keyframes: remappedKeyframes };
+  };
+
+  const cloneOwnObject3D = (source: THREE.Object3D): THREE.Object3D => {
+    const clone = source.clone(false);
+    const cloneMesh = clone as THREE.Mesh;
+    if (cloneMesh.isMesh) {
+      if (cloneMesh.geometry) {
+        cloneMesh.geometry = cloneMesh.geometry.clone();
+      }
+      if (Array.isArray(cloneMesh.material)) {
+        cloneMesh.material = cloneMesh.material.map((m) => (m ? m.clone() : m));
+      } else if (cloneMesh.material) {
+        cloneMesh.material = cloneMesh.material.clone();
+      }
+    }
+    for (const ch of source.children) {
+      if (ch.userData?.nodeId) continue;
+      clone.add(cloneOwnObject3D(ch));
+    }
+    return clone;
+  };
+
   const collectWithDescendants = useCallback((rootIds: string[], allNodes: SceneNodeMeta[]): string[] => {
     const result = new Set<string>(rootIds);
     let added = true;
@@ -2835,6 +2926,27 @@ export default function App() {
 
     pushSceneHistory('Buat Grup');
 
+    const rootSceneGroup = vp.getAllSceneGroup();
+    rootSceneGroup?.updateMatrixWorld(true);
+
+    // Preserve common parent if all top-level selected objects share the same parent group
+    const firstParentId = byId.get(topTargets[0])?.parentId ?? null;
+    const commonParentId =
+      firstParentId &&
+      vp.getObject(firstParentId) &&
+      topTargets.every((id) => (byId.get(id)?.parentId ?? null) === firstParentId)
+        ? firstParentId
+        : null;
+
+    // Record each child's previous parent world matrix before reparenting
+    const oldParentWorlds = new Map<string, THREE.Matrix4>();
+    for (const cid of topTargets) {
+      const obj = vp.getObject(cid);
+      const oldParent = obj?.parent ?? rootSceneGroup;
+      oldParent?.updateMatrixWorld(true);
+      oldParentWorlds.set(cid, oldParent ? oldParent.matrixWorld.clone() : new THREE.Matrix4());
+    }
+
     // Compute world-space centroid
     const sum = new THREE.Vector3();
     const tmp = new THREE.Vector3();
@@ -2859,15 +2971,34 @@ export default function App() {
     groupObj.name = groupName;
     groupObj.position.set(centerPos[0], centerPos[1], centerPos[2]);
     vp.registerObject(groupId, groupObj);
-    groupObj.updateMatrixWorld(true);
 
-    const updatedLocals = new Map<
+    let groupLocalPos: Vec3Tuple = centerPos;
+    let groupLocalRot: Vec3Tuple = [0, 0, 0];
+    let groupLocalScl: Vec3Tuple = [1, 1, 1];
+    if (commonParentId) {
+      const grpTf = vp.setObjectParent(groupId, commonParentId, true);
+      if (grpTf) {
+        groupLocalPos = grpTf.position;
+        groupLocalRot = grpTf.rotation;
+        groupLocalScl = grpTf.scale;
+      }
+    }
+    groupObj.updateMatrixWorld(true);
+    const groupWorld = groupObj.matrixWorld.clone();
+
+    const remappedChildren = new Map<
       string,
-      { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple }
+      { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple; keyframes: Keyframe[] }
     >();
     for (const cid of topTargets) {
       const localTf = vp.setObjectParent(cid, groupId, true);
-      if (localTf) updatedLocals.set(cid, localTf);
+      const origMeta = byId.get(cid);
+      const oldWorld = oldParentWorlds.get(cid);
+      if (origMeta && oldWorld) {
+        remappedChildren.set(cid, remapNodeForParentChange(origMeta, oldWorld, groupWorld));
+      } else if (localTf && origMeta) {
+        remappedChildren.set(cid, { ...localTf, keyframes: origMeta.keyframes });
+      }
     }
 
     const groupMeta: SceneNodeMeta = {
@@ -2875,11 +3006,12 @@ export default function App() {
       name: groupName,
       kind: 'group',
       assetKey: 'group',
+      ...(commonParentId ? { parentId: commonParentId } : {}),
       visible: true,
       locked: false,
-      position: centerPos,
-      rotation: [0, 0, 0],
-      scale: [1, 1, 1],
+      position: groupLocalPos,
+      rotation: groupLocalRot,
+      scale: groupLocalScl,
       material: {
         color: '#38bdf8',
         roughness: 0.5,
@@ -2899,14 +3031,15 @@ export default function App() {
 
     setNodes((prev) => [
       ...prev.map((n) => {
-        const tf = updatedLocals.get(n.id);
-        return tf
+        const mapped = remappedChildren.get(n.id);
+        return mapped
           ? {
               ...n,
               parentId: groupId,
-              position: tf.position,
-              rotation: tf.rotation,
-              scale: tf.scale,
+              position: mapped.position,
+              rotation: mapped.rotation,
+              scale: mapped.scale,
+              keyframes: mapped.keyframes,
             }
           : n;
       }),
@@ -2923,7 +3056,7 @@ export default function App() {
     (explicitGroupId?: string) => {
       const vp = viewportRef.current;
       if (!vp) return;
-      let targetGroupId = explicitGroupId ?? selectedId;
+      let targetGroupId = explicitGroupId ?? selectedId ?? (selectedIds.length > 0 ? selectedIds[0] : null);
       if (!targetGroupId) return;
       let groupMeta = nodes.find((n) => n.id === targetGroupId);
       if (groupMeta && groupMeta.kind !== 'group' && groupMeta.parentId) {
@@ -2941,14 +3074,26 @@ export default function App() {
       const children = nodes.filter((n) => n.parentId === targetGroupId);
       pushSceneHistory('Pisah Grup');
 
+      const rootSceneGroup = vp.getAllSceneGroup();
+      rootSceneGroup?.updateMatrixWorld(true);
+      const groupObj = vp.getObject(targetGroupId);
+      groupObj?.updateMatrixWorld(true);
+      const oldGroupWorld = groupObj ? groupObj.matrixWorld.clone() : new THREE.Matrix4();
+
       const nextParentId = groupMeta.parentId ?? null;
+      const nextParentObj = nextParentId ? vp.getObject(nextParentId) : rootSceneGroup;
+      nextParentObj?.updateMatrixWorld(true);
+      const nextParentWorld = nextParentObj ? nextParentObj.matrixWorld.clone() : new THREE.Matrix4();
+
       const reparented = new Map<
         string,
-        { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple }
+        { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple; keyframes: Keyframe[] }
       >();
       for (const ch of children) {
         const tf = vp.setObjectParent(ch.id, nextParentId, true);
-        if (tf) reparented.set(ch.id, tf);
+        if (tf) {
+          reparented.set(ch.id, remapNodeForParentChange(ch, oldGroupWorld, nextParentWorld));
+        }
       }
 
       cacheObjectForUndo(targetGroupId);
@@ -2959,9 +3104,20 @@ export default function App() {
         prev
           .filter((n) => n.id !== targetGroupId)
           .map((n) => {
-            const tf = reparented.get(n.id);
-            if (!tf) return n;
-            const copy = { ...n, position: tf.position, rotation: tf.rotation, scale: tf.scale };
+            const mapped = reparented.get(n.id);
+            const clearedLookAt =
+              n.lookAtTargetId === targetGroupId ? { lookAtTargetId: undefined } : {};
+            if (!mapped) {
+              return n.lookAtTargetId === targetGroupId ? { ...n, ...clearedLookAt } : n;
+            }
+            const copy = {
+              ...n,
+              ...clearedLookAt,
+              position: mapped.position,
+              rotation: mapped.rotation,
+              scale: mapped.scale,
+              keyframes: mapped.keyframes,
+            };
             if (nextParentId) copy.parentId = nextParentId;
             else delete copy.parentId;
             return copy;
@@ -2974,7 +3130,7 @@ export default function App() {
       lastSelectedIdRef.current = childIds[0] ?? null;
       showToast(`Grup dipisahkan (${childIds.length} objek)`);
     },
-    [selectedId, nodes, pushSceneHistory, cacheObjectForUndo, showToast]
+    [selectedId, selectedIds, nodes, pushSceneHistory, cacheObjectForUndo, showToast]
   );
 
   const handleSetNodeParent = useCallback(
@@ -3000,8 +3156,20 @@ export default function App() {
       }
 
       pushSceneHistory(parentId ? 'Pasang Parent Objek' : 'Lepas Parent Objek');
+      const rootSceneGroup = vp.getAllSceneGroup();
+      rootSceneGroup?.updateMatrixWorld(true);
+      const childObj = vp.getObject(childId);
+      const oldParentObj = childObj?.parent ?? rootSceneGroup;
+      oldParentObj?.updateMatrixWorld(true);
+      const oldParentWorld = oldParentObj ? oldParentObj.matrixWorld.clone() : new THREE.Matrix4();
+
+      const newParentObj = parentId ? vp.getObject(parentId) : rootSceneGroup;
+      newParentObj?.updateMatrixWorld(true);
+      const newParentWorld = newParentObj ? newParentObj.matrixWorld.clone() : new THREE.Matrix4();
+
       const tf = vp.setObjectParent(childId, parentId, true);
       if (!tf) return;
+      const remapped = remapNodeForParentChange(childMeta, oldParentWorld, newParentWorld);
 
       const parentName = parentId
         ? all.find((n) => n.id === parentId)?.name ?? 'Induk'
@@ -3012,9 +3180,10 @@ export default function App() {
           return {
             ...n,
             parentId: parentId ?? undefined,
-            position: tf.position,
-            rotation: tf.rotation,
-            scale: tf.scale,
+            position: remapped.position,
+            rotation: remapped.rotation,
+            scale: remapped.scale,
+            keyframes: remapped.keyframes,
           };
         })
       );
@@ -3158,58 +3327,167 @@ export default function App() {
     showToast(nextLock ? `${targets.length} objek dikunci` : `Kunci ${targets.length} objek dibuka`);
   }, [selectedIds, selectedId, nodes, pushSceneHistory, showToast]);
 
-  const handleBatchDuplicate = useCallback(() => {
-    const targets = selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
-    if (targets.length === 0) return;
-    pushSceneHistory(targets.length > 1 ? `Duplikat ${targets.length} objek` : 'Duplikat objek');
-    const createdIds: string[] = [];
-    const customClones: SceneNodeMeta[] = [];
+  const duplicateNodeRoots = useCallback(
+    (rawTargets: string[]) => {
+      const vp = viewportRef.current;
+      if (!vp || rawTargets.length === 0) return;
+      const curNodes = nodesRef.current;
+      const byId = new Map(curNodes.map((n) => [n.id, n]));
+      const rawSet = new Set(rawTargets);
 
-    for (const id of targets) {
-      const orig = nodes.find((n) => n.id === id);
-      if (!orig || orig.kind === 'group') continue;
-      const pos: Vec3Tuple = [
-        Number((orig.position[0] + 1.1).toFixed(3)),
-        orig.position[1],
-        Number((orig.position[2] + 0.8).toFixed(3)),
-      ];
-      if (orig.kind === 'imported' || orig.kind === 'custom_mesh') {
-        const origObj = viewportRef.current?.getObject(id);
-        if (!origObj) continue;
-        const cloneObj = origObj.clone(true);
-        const newId = makeId('dup');
-        cloneObj.position.set(pos[0], pos[1], pos[2]);
-        viewportRef.current?.registerObject(newId, cloneObj);
-        customClones.push({
+      // Keep only top-level roots so selecting both a group and its children does not clone children twice
+      const topRoots = rawTargets.filter((id) => {
+        if (!byId.has(id)) return false;
+        let cursor = byId.get(id)?.parentId;
+        const seen = new Set<string>();
+        while (cursor && !seen.has(cursor)) {
+          if (rawSet.has(cursor)) return false;
+          seen.add(cursor);
+          cursor = byId.get(cursor)?.parentId;
+        }
+        return true;
+      });
+      if (topRoots.length === 0) return;
+
+      // Topological BFS order (parents before children)
+      const orderedToClone: SceneNodeMeta[] = [];
+      const queued = new Set<string>();
+      const queue: string[] = [...topRoots];
+      for (const rid of topRoots) queued.add(rid);
+      while (queue.length > 0) {
+        const cid = queue.shift()!;
+        const meta = byId.get(cid);
+        if (!meta) continue;
+        orderedToClone.push(meta);
+        for (const n of curNodes) {
+          if (n.parentId === cid && !queued.has(n.id)) {
+            queued.add(n.id);
+            queue.push(n.id);
+          }
+        }
+      }
+
+      pushSceneHistory(
+        topRoots.length > 1 ? `Duplikat ${topRoots.length} objek` : 'Duplikat objek'
+      );
+
+      const idMap = new Map<string, string>();
+      for (const orig of orderedToClone) {
+        idMap.set(orig.id, makeId(orig.kind === 'group' ? 'grp' : 'dup'));
+      }
+
+      const topRootSet = new Set(topRoots);
+      const newMetas: SceneNodeMeta[] = [];
+      const createdTopIds: string[] = [];
+
+      for (const orig of orderedToClone) {
+        const newId = idMap.get(orig.id)!;
+        const isTopRoot = topRootSet.has(orig.id);
+        const mappedParentId =
+          orig.parentId && idMap.has(orig.parentId)
+            ? idMap.get(orig.parentId)
+            : orig.parentId;
+        const nextPos: Vec3Tuple = isTopRoot
+          ? [
+              Number((orig.position[0] + 1.1).toFixed(3)),
+              orig.position[1],
+              Number((orig.position[2] + 0.8).toFixed(3)),
+            ]
+          : [...orig.position];
+
+        const clonedKeyframes = orig.keyframes.map((kf) => ({
+          ...kf,
+          id: makeId('kf'),
+          position: kf.position ? ([...kf.position] as Vec3Tuple) : undefined,
+          rotation: kf.rotation ? ([...kf.rotation] as Vec3Tuple) : undefined,
+          scale: kf.scale ? ([...kf.scale] as Vec3Tuple) : undefined,
+          cameraTarget: kf.cameraTarget ? ([...kf.cameraTarget] as Vec3Tuple) : undefined,
+        }));
+
+        const clonedMeta: SceneNodeMeta = {
           ...orig,
           id: newId,
-          parentId: undefined,
-          name: `${orig.name} (Salinan)`,
-          position: pos,
-          keyframes: [],
-        });
-        createdIds.push(newId);
-      } else {
-        const newId = spawnAsset(orig.assetKey, pos, [], `${orig.name} (Salinan)`);
-        if (newId) createdIds.push(newId);
-      }
-    }
+          parentId: mappedParentId,
+          lookAtTargetId:
+            orig.lookAtTargetId && idMap.has(orig.lookAtTargetId)
+              ? idMap.get(orig.lookAtTargetId)
+              : orig.lookAtTargetId,
+          name: isTopRoot ? `${orig.name} (Salinan)` : orig.name,
+          position: nextPos,
+          rotation: [...orig.rotation],
+          scale: [...orig.scale],
+          material: { ...orig.material },
+          keyframes: clonedKeyframes,
+        };
 
-    if (customClones.length > 0) {
-      setNodes((prev) => [...prev, ...customClones]);
-    }
-    if (createdIds.length > 0) {
-      multiSelectSyncSkipRef.current = true;
-      setSelectedIds(createdIds);
-      setSelectedId(createdIds[createdIds.length - 1]);
-      lastSelectedIdRef.current = createdIds[createdIds.length - 1];
-      showToast(
-        createdIds.length > 1
-          ? `${createdIds.length} objek diduplikat`
-          : 'Objek diduplikat'
-      );
-    }
-  }, [selectedIds, selectedId, nodes, spawnAsset, pushSceneHistory, showToast]);
+        let newObj: THREE.Object3D;
+        const origObj = vp.getObject(orig.id);
+        const canCloneLiveMesh =
+          origObj &&
+          (orig.kind === 'imported' ||
+            orig.kind === 'custom_mesh' ||
+            orig.kind === 'shape2d' ||
+            orig.hasCustomGeometry);
+
+        if (orig.kind === 'group') {
+          const g = new THREE.Group();
+          g.name = clonedMeta.name;
+          newObj = g;
+        } else if (canCloneLiveMesh && origObj) {
+          newObj = cloneOwnObject3D(origObj);
+        } else {
+          newObj = rebuildObjectFromProjectNode(
+            { meta: clonedMeta },
+            plugins,
+            webglCaps.isSoftwareGl,
+            webglCaps.maxAniso
+          );
+        }
+
+        newObj.position.set(nextPos[0], nextPos[1], nextPos[2]);
+        newObj.rotation.set(clonedMeta.rotation[0], clonedMeta.rotation[1], clonedMeta.rotation[2]);
+        newObj.scale.set(clonedMeta.scale[0], clonedMeta.scale[1], clonedMeta.scale[2]);
+        newObj.visible = clonedMeta.visible;
+        if (clonedMeta.kind === 'light') {
+          syncLightObjectProps(newObj, clonedMeta);
+        } else if (clonedMeta.kind === 'camera') {
+          const tgt = clonedMeta.cameraTarget ?? [0, 0.9, 0];
+          newObj.lookAt(tgt[0], tgt[1], tgt[2]);
+        }
+
+        vp.registerObject(newId, newObj);
+        if (mappedParentId) {
+          vp.setObjectParent(newId, mappedParentId, false);
+        }
+
+        newMetas.push(clonedMeta);
+        if (isTopRoot) createdTopIds.push(newId);
+      }
+
+      if (newMetas.length > 0) {
+        setNodes((prev) => [...prev, ...newMetas]);
+        multiSelectSyncSkipRef.current = true;
+        setSelectedIds(createdTopIds);
+        const primary = createdTopIds[createdTopIds.length - 1] ?? null;
+        setSelectedId(primary);
+        lastSelectedIdRef.current = primary;
+        const hasGroupRoot = topRoots.some((id) => byId.get(id)?.kind === 'group');
+        showToast(
+          createdTopIds.length > 1
+            ? `${createdTopIds.length} objek (${newMetas.length} item) diduplikat`
+            : hasGroupRoot
+            ? `Grup diduplikat (${newMetas.length} item)`
+            : 'Objek diduplikat'
+        );
+      }
+    },
+    [plugins, pushSceneHistory, showToast, syncLightObjectProps, webglCaps.isSoftwareGl, webglCaps.maxAniso]
+  );
+
+  const handleBatchDuplicate = useCallback(() => {
+    const targets = selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
+    duplicateNodeRoots(targets);
+  }, [selectedIds, selectedId, duplicateNodeRoots]);
 
   const handleBatchJoinMeshes = useCallback(() => {
     const targets = selectedIds.length >= 2 ? selectedIds : [];
@@ -4314,27 +4592,9 @@ export default function App() {
 
   const handleDuplicateNode = useCallback(
     (id: string) => {
-      const orig = nodes.find((n) => n.id === id);
-      if (!orig) return;
-      pushSceneHistory('Duplikat objek');
-      const pos: Vec3Tuple = [orig.position[0] + 1.1, orig.position[1], orig.position[2] + 0.8];
-      if (orig.kind === 'imported' || orig.kind === 'custom_mesh') {
-        const origObj = viewportRef.current?.getObject(id);
-        if (!origObj) return;
-        const cloneObj = origObj.clone(true);
-        const newId = makeId('dup');
-        cloneObj.position.set(pos[0], pos[1], pos[2]);
-        viewportRef.current?.registerObject(newId, cloneObj);
-        setNodes((prev) => [
-          ...prev,
-          { ...orig, id: newId, name: `${orig.name} (Salinan)`, position: pos, keyframes: [] },
-        ]);
-        setSelectedId(newId);
-      } else {
-        spawnAsset(orig.assetKey, pos, [], `${orig.name} (Salinan)`);
-      }
+      duplicateNodeRoots([id]);
     },
-    [nodes, pushSceneHistory, spawnAsset]
+    [duplicateNodeRoots]
   );
 
   const handleDeleteNode = useCallback(
@@ -5166,8 +5426,8 @@ export default function App() {
             if (m !== 'animate') {
               setIsPlaying(false);
               setCameraViewMode('orbit');
-              if (!selectedId || selectedNode?.kind === 'camera' || selectedNode?.kind === 'light') {
-                const editable = nodes.find((n) => n.kind !== 'camera' && n.kind !== 'light');
+              if (!selectedId || selectedNode?.kind === 'camera' || selectedNode?.kind === 'light' || selectedNode?.kind === 'group') {
+                const editable = nodes.find((n) => n.kind !== 'camera' && n.kind !== 'light' && n.kind !== 'group');
                 if (editable) setSelectedId(editable.id);
               }
             }
@@ -5246,6 +5506,7 @@ export default function App() {
           cursor3D={cursor3D}
           onSetNodeParent={handleSetNodeParent}
           onShiftPivot={handleShiftPivot}
+          onUngroupNode={handleUngroupNode}
         />
       </div>
 

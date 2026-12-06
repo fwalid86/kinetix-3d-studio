@@ -608,7 +608,14 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                 }
               }
 
-              const renderNodeRow = (node: SceneNodeMeta, depth = 0): React.ReactNode => {
+              const renderNodeRow = (
+                node: SceneNodeMeta,
+                depth = 0,
+                visited: Set<string> = new Set()
+              ): React.ReactNode => {
+                if (visited.has(node.id)) return null;
+                const nextVisited = new Set(visited);
+                nextVisited.add(node.id);
                 const isPrimary = node.id === selectedId;
                 const isMultiSel = selectedSet.has(node.id);
                 const kids = childrenByParent.get(node.id) ?? [];
@@ -722,16 +729,14 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                             <Bookmark className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {node.kind !== 'group' && (
-                          <button
-                            type="button"
-                            onClick={() => onDuplicateNode(node.id)}
-                            title="Duplikat"
-                            className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => onDuplicateNode(node.id)}
+                          title={node.kind === 'group' ? 'Duplikat Grup & Isinya' : 'Duplikat'}
+                          className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => onDeleteNode(node.id)}
@@ -743,9 +748,15 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                       </div>
                     </div>
 
-                    {isGroup && isExpanded && kids.length > 0 && depth < 4 && (
-                      <div className="ml-3 pl-2 border-l border-sky-400/30 space-y-1">
-                        {kids.map((child) => renderNodeRow(child, depth + 1))}
+                    {isGroup && isExpanded && kids.length > 0 && (
+                      <div
+                        className={
+                          depth < 4
+                            ? 'ml-3 pl-2 border-l border-sky-400/30 space-y-1'
+                            : 'pl-1.5 border-l border-sky-400/20 space-y-1'
+                        }
+                      >
+                        {kids.map((child) => renderNodeRow(child, depth + 1, nextVisited))}
                       </div>
                     )}
                   </div>

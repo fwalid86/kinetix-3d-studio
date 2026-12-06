@@ -110,6 +110,7 @@ interface InspectorSidebarProps {
   cursor3D: Vec3Tuple;
   onSetNodeParent: (childId: string, parentId: string | null) => void;
   onShiftPivot: (nodeId: string, mode: 'cursor3d' | 'top' | 'center' | 'bottom') => void;
+  onUngroupNode?: (groupId: string) => void;
 }
 
 const TEXTURE_PRESETS: Array<{ id: ProceduralTextureId; label: string }> = [
@@ -192,6 +193,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   cursor3D,
   onSetNodeParent,
   onShiftPivot,
+  onUngroupNode,
 }) => {
   const [tab, setTab] = useState<'properties' | 'lighting' | 'blender'>('lighting');
   const [joinTargetId, setJoinTargetId] = useState<string>('');
@@ -1059,6 +1061,32 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                       </label>
                     )}
                   </div>
+                ) : selectedNode.kind === 'group' ? (
+                  (() => {
+                    const directChildren = nodes.filter((n) => n.parentId === selectedNode.id);
+                    return (
+                      <div className="p-3 rounded-lg bg-[#171c28] border border-sky-500/35 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-sky-300">Properti Grup</span>
+                          <span className="text-[10px] font-mono text-sky-200/80">
+                            {directChildren.length} item langsung
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 leading-relaxed">
+                          Menggeser, memutar, menskala, atau memberi keyframe pada grup akan menggerakkan seluruh objek di dalamnya secara serempak. Pilih masing-masing anak di Outliner untuk mengubah material atau pivot.
+                        </p>
+                        {onUngroupNode && (
+                          <button
+                            type="button"
+                            onClick={() => onUngroupNode(selectedNode.id)}
+                            className="w-full py-1.5 px-2.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 text-[11px] font-medium transition-colors"
+                          >
+                            Pisahkan Grup (Ctrl+Shift+G)
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()
                 ) : (
                   <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-3">
                     <div className="font-semibold text-slate-200">Material PBR & Tekstur</div>

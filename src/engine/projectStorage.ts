@@ -95,31 +95,37 @@ const STORAGE_KEY = 'kinetix_saved_projects_v1';
 
 export function serializeObjectParts(obj: THREE.Object3D): SerializedMeshPart[] {
   const parts: SerializedMeshPart[] = [];
-  obj.traverse((child) => {
-    const mesh = child as THREE.Mesh;
-    if (!mesh.isMesh || mesh.userData.isHelperMesh || !mesh.geometry) return;
-    const pos = mesh.geometry.attributes.position as THREE.BufferAttribute | undefined;
-    if (!pos) return;
+  const visitOwn = (cur: THREE.Object3D) => {
+    const mesh = cur as THREE.Mesh;
+    if (mesh.isMesh && !mesh.userData.isHelperMesh && mesh.geometry) {
+      const pos = mesh.geometry.attributes.position as THREE.BufferAttribute | undefined;
+      if (pos) {
+        const uv = mesh.geometry.attributes.uv as THREE.BufferAttribute | undefined;
+        const idx = mesh.geometry.index;
+        const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
 
-    const uv = mesh.geometry.attributes.uv as THREE.BufferAttribute | undefined;
-    const idx = mesh.geometry.index;
-    const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
-
-    parts.push({
-      positions: Array.from(pos.array as ArrayLike<number>, (v) => Number(v.toFixed(4))),
-      indices: idx ? Array.from(idx.array as ArrayLike<number>) : undefined,
-      uvs: uv ? Array.from(uv.array as ArrayLike<number>, (v) => Number(v.toFixed(4))) : undefined,
-      position: [mesh.position.x, mesh.position.y, mesh.position.z],
-      rotation: [mesh.rotation.x, mesh.rotation.y, mesh.rotation.z],
-      scale: [mesh.scale.x, mesh.scale.y, mesh.scale.z],
-      color: mat?.color ? `#${mat.color.getHexString()}` : '#cbd5e1',
-      roughness: mat?.roughness ?? 0.35,
-      metalness: mat?.metalness ?? 0.15,
-      emissive: mat?.emissive ? `#${mat.emissive.getHexString()}` : undefined,
-      emissiveIntensity: typeof mat?.emissiveIntensity === 'number' ? mat.emissiveIntensity : undefined,
-      doubleSided: mat?.side === THREE.DoubleSide,
-    });
-  });
+        parts.push({
+          positions: Array.from(pos.array as ArrayLike<number>, (v) => Number(v.toFixed(4))),
+          indices: idx ? Array.from(idx.array as ArrayLike<number>) : undefined,
+          uvs: uv ? Array.from(uv.array as ArrayLike<number>, (v) => Number(v.toFixed(4))) : undefined,
+          position: [mesh.position.x, mesh.position.y, mesh.position.z],
+          rotation: [mesh.rotation.x, mesh.rotation.y, mesh.rotation.z],
+          scale: [mesh.scale.x, mesh.scale.y, mesh.scale.z],
+          color: mat?.color ? `#${mat.color.getHexString()}` : '#cbd5e1',
+          roughness: mat?.roughness ?? 0.35,
+          metalness: mat?.metalness ?? 0.15,
+          emissive: mat?.emissive ? `#${mat.emissive.getHexString()}` : undefined,
+          emissiveIntensity: typeof mat?.emissiveIntensity === 'number' ? mat.emissiveIntensity : undefined,
+          doubleSided: mat?.side === THREE.DoubleSide,
+        });
+      }
+    }
+    for (const ch of cur.children) {
+      if (ch.userData?.nodeId) continue;
+      visitOwn(ch);
+    }
+  };
+  visitOwn(obj);
   return parts;
 }
 

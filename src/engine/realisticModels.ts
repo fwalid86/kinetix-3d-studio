@@ -1933,6 +1933,14 @@ export function buildPluginAssetObject(
   return { object: group, defaultMat: matConfig };
 }
 
+function traverseOwnSubtree(root: THREE.Object3D, visit: (child: THREE.Object3D) => void): void {
+  visit(root);
+  for (const ch of root.children) {
+    if (ch.userData?.nodeId) continue;
+    traverseOwnSubtree(ch, visit);
+  }
+}
+
 export function applyMaterialConfigToObject(
   obj: THREE.Object3D,
   cfg: StudioMaterialConfig,
@@ -1943,7 +1951,7 @@ export function applyMaterialConfigToObject(
 ) {
   const shouldLoadTex = isSingleMeshOverride || patch?.texturePreset !== undefined;
   const tex = shouldLoadTex ? getProceduralTexture(cfg.texturePreset, maxAnisotropy) : null;
-  obj.traverse((child) => {
+  traverseOwnSubtree(obj, (child) => {
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh || mesh.userData.isHelperMesh) return;
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
@@ -2028,7 +2036,7 @@ export function applyAnimatedMaterialOverrides(
   color: string | undefined,
   allowColorOverride: boolean
 ) {
-  obj.traverse((child) => {
+  traverseOwnSubtree(obj, (child) => {
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh || mesh.userData.isHelperMesh) return;
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
@@ -2098,7 +2106,7 @@ export function getObjectLocalBounds(obj: THREE.Object3D): {
   const meshBox = new THREE.Box3();
   let found = false;
 
-  obj.traverse((child) => {
+  traverseOwnSubtree(obj, (child) => {
     const m = child as THREE.Mesh;
     if (!m.isMesh || m.userData.isHelperMesh || !m.geometry) return;
     m.geometry.computeBoundingBox();
