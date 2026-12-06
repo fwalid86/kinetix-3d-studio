@@ -181,8 +181,11 @@ import {
   AiChatMessage,
   AiDeleteObjectSpec,
   AiGenerationStyle,
+  AiRelativePlacementSpec,
   AiSceneContext,
+  AiSceneContextNode,
   AiScenePlan,
+  AiUpdateObjectSpec,
 } from './types/aiDirector';
 import {
   applyAiMeshOpsToObject,
@@ -195,6 +198,12 @@ import {
   sanitizeScreenPreview,
   sanitizeVec3,
 } from './engine/aiDirectorClient';
+import {
+  computeObjectWorldBounds,
+  placeObjectOnFloor,
+  placeObjectRelativeTo,
+  setObjectWorldPosition,
+} from './engine/spatialPlacement';
 
 function makeId(prefix = 'node') {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1133,36 +1142,163 @@ export default function App() {
       let camNodeId: string | null = null;
       let lastSpawnedId: string | null = null;
 
+      const findNodeBestMatch = (
+        list: SceneNodeMeta[],
+        targetId?: string,
+        targetName?: string
+      ): SceneNodeMeta | undefined => {
+        if (targetId) {
+          const byId = list.find((n) => n.id === targetId);
+          if (byId) return byId;
+        }
+        const q = targetName?.trim().toLowerCase();
+        if (!q) return undefined;
+        const exact = list.find((n) => n.name.trim().toLowerCase() === q);
+        if (exact) return exact;
+        const partials = list
+          .filter((n) => n.name.toLowerCase().includes(q))
+          .sort((a, b) => a.name.length - b.name.length);
+        return partials[0];
+      };
+
+      const resolveUpdateRuleTargets = (
+        u: AiUpdateObjectSpec,
+        list: SceneNodeMeta[]
+      ): SceneNodeMeta[] => {
+        if (u.targetId) {
+          const hit = list.find((n) => n.id === u.targetId);
+          return hit ? [hit] : [];
+        }
+        if (u.targetSelected) {
+          const selSet = new Set(
+            baseSelectedAfterDelete.length > 0
+              ? baseSelectedAfterDelete
+              : selectedId
+              ? [selectedId]
+              : []
+          );
+          return list.filter((n) => selSet.has(n.id));
+        }
+        const q = u.targetName?.trim().toLowerCase();
+        if (!q) return [];
+        const exactMatches = list.filter((n) => n.name.trim().toLowerCase() === q);
+        if (exactMatches.length > 0) {
+          return u.matchAll ? exactMatches : [exactMatches[0]];
+        }
+        const partialMatches = list
+          .filter((n) => n.name.toLowerCase().includes(q))
+          .sort((a, b) => a.name.length - b.name.length);
+        if (partialMatches.length === 0) return [];
+        return u.matchAll ? partialMatches : [partialMatches[0]];
+      };
+
+      const shiftKeyframesDelta = (
+        kfs: Keyframe[],
+        oldPos: Vec3Tuple,
+        newPos: Vec3Tuple
+      ): Keyframe[] => {
+        if (kfs.length === 0) return kfs;
+        const dx = newPos[0] - oldPos[0];
+        const dy = newPos[1] - oldPos[1];
+        const dz = newPos[2] - oldPos[2];
+        if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4 && Math.abs(dz) < 1e-4) {
+          return kfs;
+        }
+        return kfs.map((k) => ({
+          ...k,
+          position: k.position
+            ? ([
+                Number((k.position[0] + dx).toFixed(3)),
+                Number((k.position[1] + dy).toFixed(3)),
+                Number((k.position[2] + dz).toFixed(3)),
+              ] as Vec3Tuple)
+            : undefined,
+        }));
+      };
+
+      interface PendingParentOp {
+        childId: string;
+        parentName: string;
+        preserveWorld: boolean;
+      }
+      interface PendingLookAtOp {
+        nodeId: string;
+        targetName: string;
+        hadExplicitCamTarget: boolean;
+      }
+      interface PendingSpatialOp {
+        nodeId: string;
+        isUpdate: boolean;
+        oldPosBeforeAll: Vec3Tuple;
+        worldPosition?: Vec3Tuple;
+        relativePlacement?: AiRelativePlacementSpec;
+        snapToFloor?: boolean;
+        floorY?: number;
+        motionPreset?: MotionPresetId;
+        hadExplicitKfs: boolean;
+      }
+
+      const pendingParents: PendingParentOp[] = [];
+      const pendingLookAts: PendingLookAtOp[] = [];
+      const pendingSpatialOps: PendingSpatialOp[] = [];
+
       // 2. Update existing objects (modify_scene)
       if (!isReplace && Array.isArray(plan.updateObjects) && plan.updateObjects.length > 0) {
+        const updateTrack = new Map<string, AiUpdateObjectSpec>();
+        for (const u of plan.updateObjects) {
+          const targets = resolveUpdateRuleTargets(u, workingNodes);
+          for (const t of targets) {
+            updateTrack.set(t.id, u);
+          }
+        }
+
         workingNodes = workingNodes.map((n) => {
-          const match = plan.updateObjects!.find((u) => {
-            if (u.targetId && u.targetId === n.id) return true;
-            if (u.targetName && n.name.toLowerCase().includes(u.targetName.toLowerCase())) return true;
-            return false;
-          });
+          const match = updateTrack.get(n.id);
           if (!match) return n;
 
           const obj = vp.getObject(n.id);
+          const oldPos: Vec3Tuple = [...n.position];
           const nextMatPatch = sanitizeMaterialPatch(match.material);
           const nextMat =
             Object.keys(nextMatPatch).length > 0 ? { ...n.material, ...nextMatPatch } : n.material;
 
+          const hasExplicitKfs = Array.isArray(match.keyframes) && match.keyframes.length > 0;
           let nextKfs = n.keyframes;
-          if (Array.isArray(match.keyframes) && match.keyframes.length > 0) {
+          if (hasExplicitKfs) {
             nextKfs = sanitizeKeyframes(match.keyframes, nextDuration, makeId);
             totalKeyframes += nextKfs.length;
+          }
+
+          let nextPivotOffset = n.pivotOffset;
+          if (Array.isArray(match.pivotOffset) && obj) {
+            const pv = sanitizeVec3(match.pivotOffset, [0, 0, 0]);
+            applyPivotDeltaToObject(obj, pv);
+            nextPivotOffset = pv;
+          }
+
+          const hasDirectLocalPos = Boolean(match.localPosition || match.position);
+          const nextPos: Vec3Tuple = match.localPosition
+            ? sanitizeVec3(match.localPosition, n.position)
+            : match.position
+            ? sanitizeVec3(match.position, n.position)
+            : n.position;
+          const nextRot: Vec3Tuple = match.rotation ? sanitizeVec3(match.rotation, n.rotation) : n.rotation;
+          const nextScale: Vec3Tuple = match.scale ? sanitizeVec3(match.scale, n.scale) : n.scale;
+
+          if (!hasExplicitKfs && !match.motionPreset && hasDirectLocalPos && nextKfs.length > 0) {
+            nextKfs = shiftKeyframesDelta(nextKfs, oldPos, nextPos);
           }
 
           const updated: SceneNodeMeta = {
             ...n,
             name: typeof match.name === 'string' && match.name.trim() ? match.name.trim() : n.name,
+            pivotOffset: nextPivotOffset,
             visible: typeof match.visible === 'boolean' ? match.visible : n.visible,
             locked: typeof match.locked === 'boolean' ? match.locked : n.locked,
             smoothPath: typeof match.smoothPath === 'boolean' ? match.smoothPath : n.smoothPath,
-            position: match.position ? sanitizeVec3(match.position, n.position) : n.position,
-            rotation: match.rotation ? sanitizeVec3(match.rotation, n.rotation) : n.rotation,
-            scale: match.scale ? sanitizeVec3(match.scale, n.scale) : n.scale,
+            position: nextPos,
+            rotation: nextRot,
+            scale: nextScale,
             material: nextMat,
             characterAction:
               sanitizeCharacterAction(match.characterAction) ?? n.characterAction,
@@ -1204,19 +1340,12 @@ export default function App() {
             keyframes: nextKfs,
           };
 
-          if (match.motionPreset && (!match.keyframes || match.keyframes.length === 0)) {
-            const presetKfs = generateMotionPresetKeyframes(updated, match.motionPreset, nextDuration);
-            if (presetKfs.length > 0) {
-              updated.keyframes = presetKfs;
-              totalKeyframes += presetKfs.length;
-            }
-          }
-
           if (obj) {
             obj.position.set(updated.position[0], updated.position[1], updated.position[2]);
             obj.rotation.set(updated.rotation[0], updated.rotation[1], updated.rotation[2]);
             obj.scale.set(updated.scale[0], updated.scale[1], updated.scale[2]);
             obj.visible = updated.visible;
+            obj.updateMatrixWorld(true);
             if (Object.keys(nextMatPatch).length > 0 && updated.kind !== 'light' && updated.kind !== 'camera') {
               applyMaterialConfigToObject(obj, nextMat, webglCaps.isSoftwareGl, webglCaps.maxAniso, true);
             }
@@ -1226,22 +1355,60 @@ export default function App() {
             syncLightObjectProps(obj, updated);
           }
 
+          if (typeof match.parentName === 'string') {
+            pendingParents.push({
+              childId: updated.id,
+              parentName: match.parentName.trim(),
+              preserveWorld: !hasDirectLocalPos,
+            });
+          }
+          if (typeof match.lookAtTargetName === 'string' && match.lookAtTargetName.trim()) {
+            pendingLookAts.push({
+              nodeId: updated.id,
+              targetName: match.lookAtTargetName.trim(),
+              hadExplicitCamTarget: Boolean(match.cameraTarget),
+            });
+          }
+
+          const explicitWorldPos =
+            match.worldPosition && !match.localPosition
+              ? sanitizeVec3(match.worldPosition, updated.position)
+              : match.useCursorPosition
+              ? ([...cursor3D] as Vec3Tuple)
+              : undefined;
+
+          if (
+            explicitWorldPos ||
+            match.relativePlacement ||
+            typeof match.snapToFloor === 'boolean' ||
+            (match.motionPreset && !hasExplicitKfs)
+          ) {
+            pendingSpatialOps.push({
+              nodeId: updated.id,
+              isUpdate: true,
+              oldPosBeforeAll: updated.position,
+              worldPosition: explicitWorldPos,
+              relativePlacement: match.relativePlacement,
+              snapToFloor: match.snapToFloor,
+              floorY: match.floorY,
+              motionPreset: match.motionPreset,
+              hadExplicitKfs: hasExplicitKfs,
+            });
+          }
+
           updatedCount++;
           return updated;
         });
       }
 
-      // 3. Spawn new objects (with optional parentName, pivotOffset, lookAtTargetName, smoothPath)
-      const pendingParents: Array<{ childId: string; parentName: string }> = [];
-      const pendingLookAts: Array<{ nodeId: string; targetName: string }> = [];
-
+      // 3. Spawn new objects (with optional parentName, pivotOffset, relativePlacement, snapToFloor, lookAtTargetName, smoothPath)
       if (Array.isArray(plan.spawnObjects) && plan.spawnObjects.length > 0) {
         for (const spec of plan.spawnObjects.slice(0, 48)) {
           const built = buildObjectFromAiSpec(spec, webglCaps.isSoftwareGl, webglCaps.maxAniso);
           const id = makeId('ai');
           const pos: Vec3Tuple = spec.useCursorPosition
             ? [...cursor3D]
-            : sanitizeVec3(spec.position, [0, 0, 0]);
+            : sanitizeVec3(spec.localPosition ?? spec.position ?? spec.worldPosition, [0, 0, 0]);
           const rot: Vec3Tuple = sanitizeVec3(spec.rotation, [0, 0, 0]);
           const scl: Vec3Tuple = sanitizeVec3(spec.scale, [1, 1, 1]);
           const pivotOffset = Array.isArray(spec.pivotOffset)
@@ -1254,12 +1421,14 @@ export default function App() {
           built.object.position.set(pos[0], pos[1], pos[2]);
           built.object.rotation.set(rot[0], rot[1], rot[2]);
           built.object.scale.set(scl[0], scl[1], scl[2]);
+          built.object.updateMatrixWorld(true);
 
           const isLight = built.kind === 'light';
           const isCam = built.kind === 'camera';
           const isHuman = built.assetKey === 'realistic_human';
 
           const kfs = sanitizeKeyframes(spec.keyframes, nextDuration, makeId);
+          totalKeyframes += kfs.length;
 
           const newNode: SceneNodeMeta = {
             id,
@@ -1323,48 +1492,152 @@ export default function App() {
             keyframes: kfs,
           };
 
-          if (spec.motionPreset && kfs.length === 0) {
-            const presetKfs = generateMotionPresetKeyframes(newNode, spec.motionPreset, nextDuration);
-            if (presetKfs.length > 0) {
-              newNode.keyframes = presetKfs;
-            }
-          }
-
-          totalKeyframes += newNode.keyframes.length;
           syncLightObjectProps(built.object, newNode);
           vp.registerObject(id, built.object);
           workingNodes.push(newNode);
+
+          const hasWorldOverride = Boolean(
+            (spec.worldPosition && !spec.localPosition) || spec.useCursorPosition
+          );
           if (typeof spec.parentName === 'string' && spec.parentName.trim()) {
-            pendingParents.push({ childId: id, parentName: spec.parentName.trim() });
+            pendingParents.push({
+              childId: id,
+              parentName: spec.parentName.trim(),
+              preserveWorld: hasWorldOverride,
+            });
           }
           if (typeof spec.lookAtTargetName === 'string' && spec.lookAtTargetName.trim()) {
-            pendingLookAts.push({ nodeId: id, targetName: spec.lookAtTargetName.trim() });
+            pendingLookAts.push({
+              nodeId: id,
+              targetName: spec.lookAtTargetName.trim(),
+              hadExplicitCamTarget: Boolean(spec.cameraTarget),
+            });
           }
+
+          if (
+            hasWorldOverride ||
+            spec.relativePlacement ||
+            spec.snapToFloor ||
+            (spec.motionPreset && kfs.length === 0)
+          ) {
+            pendingSpatialOps.push({
+              nodeId: id,
+              isUpdate: false,
+              oldPosBeforeAll: pos,
+              worldPosition:
+                spec.worldPosition && !spec.localPosition
+                  ? sanitizeVec3(spec.worldPosition, pos)
+                  : spec.useCursorPosition
+                  ? ([...cursor3D] as Vec3Tuple)
+                  : undefined,
+              relativePlacement: spec.relativePlacement,
+              snapToFloor: spec.snapToFloor,
+              floorY: spec.floorY,
+              motionPreset: spec.motionPreset,
+              hadExplicitKfs: kfs.length > 0,
+            });
+          }
+
           spawnedCount++;
           lastSpawnedId = id;
           if (isCam) camNodeId = id;
         }
       }
 
-      // Resolve hierarchical parents & lookAt targets by name
-      if (pendingParents.length > 0 || pendingLookAts.length > 0) {
-        const findByName = (q: string) =>
-          workingNodes.find((n) => n.name.toLowerCase() === q.toLowerCase()) ??
-          workingNodes.find((n) => n.name.toLowerCase().includes(q.toLowerCase()));
-
-        for (const { childId, parentName } of pendingParents) {
-          const parentNode = findByName(parentName);
+      // 3.5 Resolve hierarchical parents
+      if (pendingParents.length > 0) {
+        for (const { childId, parentName, preserveWorld } of pendingParents) {
           const childNode = workingNodes.find((n) => n.id === childId);
-          if (parentNode && childNode && parentNode.id !== childId) {
+          if (!childNode) continue;
+          if (!parentName || parentName.toLowerCase() === 'root' || parentName.toLowerCase() === 'scene') {
+            const tf = vp.setObjectParent(childId, null, true);
+            childNode.parentId = undefined;
+            if (tf) {
+              childNode.position = tf.position;
+              childNode.rotation = tf.rotation;
+              childNode.scale = tf.scale;
+            }
+            continue;
+          }
+          const parentNode = findNodeBestMatch(workingNodes, undefined, parentName);
+          if (parentNode && parentNode.id !== childId) {
+            const tf = vp.setObjectParent(childId, parentNode.id, preserveWorld);
             childNode.parentId = parentNode.id;
-            vp.setObjectParent(childId, parentNode.id, false);
+            if (tf) {
+              childNode.position = tf.position;
+              childNode.rotation = tf.rotation;
+              childNode.scale = tf.scale;
+            }
           }
         }
-        for (const { nodeId, targetName } of pendingLookAts) {
-          const targetNode = findByName(targetName);
+      }
+
+      // 3.6 Resolve worldPosition, relativePlacement (Box3), snapToFloor, keyframe shifts, and motionPresets in order
+      if (pendingSpatialOps.length > 0) {
+        for (const op of pendingSpatialOps) {
+          const node = workingNodes.find((n) => n.id === op.nodeId);
+          const obj = vp.getObject(op.nodeId);
+          if (!node || !obj) continue;
+
+          const startPos: Vec3Tuple = [...node.position];
+          let resolvedPos: Vec3Tuple = [...node.position];
+
+          if (op.worldPosition && !op.relativePlacement) {
+            resolvedPos = setObjectWorldPosition(obj, op.worldPosition);
+          }
+
+          if (op.relativePlacement) {
+            const tgtNode = findNodeBestMatch(
+              workingNodes,
+              op.relativePlacement.targetId,
+              op.relativePlacement.targetName
+            );
+            const tgtObj = tgtNode ? vp.getObject(tgtNode.id) : undefined;
+            if (tgtNode && tgtObj && tgtNode.id !== node.id) {
+              resolvedPos = placeObjectRelativeTo(obj, tgtObj, {
+                relation: op.relativePlacement.relation,
+                gap: op.relativePlacement.gap,
+                offset: op.relativePlacement.offset
+                  ? sanitizeVec3(op.relativePlacement.offset, [0, 0, 0])
+                  : undefined,
+                align: op.relativePlacement.align,
+              });
+            }
+          }
+
+          if (op.snapToFloor) {
+            resolvedPos = placeObjectOnFloor(obj, op.floorY ?? 0);
+          }
+
+          node.position = resolvedPos;
+          if (op.isUpdate && !op.hadExplicitKfs && !op.motionPreset && node.keyframes.length > 0) {
+            node.keyframes = shiftKeyframesDelta(node.keyframes, startPos, resolvedPos);
+          }
+
+          if (op.motionPreset && !op.hadExplicitKfs) {
+            const presetKfs = generateMotionPresetKeyframes(node, op.motionPreset, nextDuration);
+            if (presetKfs.length > 0) {
+              node.keyframes = presetKfs;
+              totalKeyframes += presetKfs.length;
+            }
+          }
+        }
+      }
+
+      // 3.7 Resolve lookAt targets
+      if (pendingLookAts.length > 0) {
+        for (const { nodeId, targetName, hadExplicitCamTarget } of pendingLookAts) {
+          const targetNode = findNodeBestMatch(workingNodes, undefined, targetName);
           const node = workingNodes.find((n) => n.id === nodeId);
           if (targetNode && node && targetNode.id !== nodeId) {
             node.lookAtTargetId = targetNode.id;
+            if (node.kind === 'camera' && !hadExplicitCamTarget) {
+              const tObj = vp.getObject(targetNode.id);
+              if (tObj) {
+                const wb = computeObjectWorldBounds(tObj);
+                node.cameraTarget = wb.hasGeometry ? wb.center : wb.worldPosition;
+              }
+            }
           }
         }
       }
@@ -1574,21 +1847,36 @@ export default function App() {
           cursor3D,
           selectedId,
           selectedIds,
-          nodes: nodes.map((n) => ({
-            id: n.id,
-            name: n.name,
-            kind: n.kind,
-            assetKey: n.assetKey,
-            ...(n.parentId ? { parentId: n.parentId } : {}),
-            visible: n.visible,
-            position: n.position.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
-            rotation: n.rotation.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
-            scale: n.scale.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
-            color: n.material.color,
-            keyframeCount: n.keyframes.length,
-            characterAction: n.characterAction,
-            characterSpeed: n.characterSpeed,
-          })),
+          nodes: nodes.map((n): AiSceneContextNode => {
+            const obj = viewportRef.current?.getObject(n.id);
+            const wb = obj ? computeObjectWorldBounds(obj) : null;
+            return {
+              id: n.id,
+              name: n.name,
+              kind: n.kind,
+              assetKey: n.assetKey,
+              ...(n.parentId ? { parentId: n.parentId } : {}),
+              visible: n.visible,
+              position: n.position.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
+              ...(wb ? { worldPosition: wb.worldPosition } : {}),
+              ...(wb && wb.hasGeometry
+                ? {
+                    worldBounds: {
+                      min: wb.min,
+                      max: wb.max,
+                      center: wb.center,
+                      size: wb.size,
+                    },
+                  }
+                : {}),
+              rotation: n.rotation.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
+              scale: n.scale.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
+              color: n.material.color,
+              keyframeCount: n.keyframes.length,
+              characterAction: n.characterAction,
+              characterSpeed: n.characterSpeed,
+            };
+          }),
         };
 
         const plan = await requestAiScenePlan(

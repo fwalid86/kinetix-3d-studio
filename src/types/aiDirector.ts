@@ -73,6 +73,26 @@ export interface AiBannerSpec {
   height?: number;
 }
 
+export type AiRelativeRelation =
+  | 'on_top'
+  | 'under'
+  | 'left'
+  | 'right'
+  | 'front'
+  | 'back'
+  | 'above'
+  | 'next_to'
+  | 'center';
+
+export interface AiRelativePlacementSpec {
+  targetId?: string;
+  targetName?: string;
+  relation: AiRelativeRelation;
+  gap?: number;
+  offset?: Vec3Tuple;
+  align?: 'center' | 'min' | 'max' | 'floor';
+}
+
 export interface AiSpawnObjectSpec {
   name: string;
   assetKey?: string;
@@ -84,6 +104,11 @@ export interface AiSpawnObjectSpec {
   customSketch?: AiSketchSpec;
   customBanner?: AiBannerSpec;
   position?: Vec3Tuple;
+  localPosition?: Vec3Tuple;
+  worldPosition?: Vec3Tuple;
+  relativePlacement?: AiRelativePlacementSpec;
+  snapToFloor?: boolean;
+  floorY?: number;
   rotation?: Vec3Tuple; // radians
   scale?: Vec3Tuple;
   material?: AiMaterialPatch;
@@ -107,6 +132,8 @@ export interface AiSpawnObjectSpec {
 export interface AiUpdateObjectSpec {
   targetId?: string;
   targetName?: string;
+  matchAll?: boolean;
+  targetSelected?: boolean;
   name?: string;
   parentName?: string;
   pivotOffset?: Vec3Tuple;
@@ -115,6 +142,12 @@ export interface AiUpdateObjectSpec {
   visible?: boolean;
   locked?: boolean;
   position?: Vec3Tuple;
+  localPosition?: Vec3Tuple;
+  worldPosition?: Vec3Tuple;
+  relativePlacement?: AiRelativePlacementSpec;
+  snapToFloor?: boolean;
+  floorY?: number;
+  useCursorPosition?: boolean;
   rotation?: Vec3Tuple;
   scale?: Vec3Tuple;
   material?: AiMaterialPatch;
@@ -171,6 +204,13 @@ export interface AiSceneContextNode {
   parentId?: string;
   visible: boolean;
   position: Vec3Tuple;
+  worldPosition?: Vec3Tuple;
+  worldBounds?: {
+    min: Vec3Tuple;
+    max: Vec3Tuple;
+    center: Vec3Tuple;
+    size: Vec3Tuple;
+  };
   rotation: Vec3Tuple;
   scale: Vec3Tuple;
   color: string;
