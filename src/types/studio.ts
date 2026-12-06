@@ -66,6 +66,8 @@ export interface SceneNodeMeta {
   kind: NodeKind;
   assetKey: string;
   parentId?: string;
+  pivotOffset?: Vec3Tuple;
+  lookAtTargetId?: string;
   visible: boolean;
   locked: boolean;
   position: Vec3Tuple;
@@ -292,6 +294,11 @@ export type MeshOperationId =
   | 'poke_face'
   | 'subdivide_faces'
   | 'delete_face'
+  | 'delete_vertices'
+  | 'dissolve_vertices'
+  | 'merge_vertices'
+  | 'delete_edges'
+  | 'collapse_edges'
   | 'flip_normals'
   | 'center_pivot';
 

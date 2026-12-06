@@ -1151,7 +1151,7 @@ Format JSON output:
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
+      server: { middlewareMode: true, hmr: false, ws: false, allowedHosts: true },
       appType: 'spa',
     });
     // Keep all @vite/client exports (updateStyle, removeStyle, createHotContext, etc.)

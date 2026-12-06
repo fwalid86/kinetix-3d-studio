@@ -20,7 +20,9 @@ import {
   BUILTIN_ASSET_CATALOG,
   DEFAULT_MATERIAL_CONFIG,
   applyMaterialConfigToObject,
+  applyPivotDeltaToObject,
   buildBuiltinObject,
+  getObjectLocalBounds,
 } from './realisticModels';
 import {
   DEFAULT_CALLOUT_CONFIG,
@@ -70,6 +72,8 @@ export interface ScriptAddOptions {
   visible?: boolean;
   locked?: boolean;
   parent?: string | ScriptNodeHandle | null;
+  lookAtTarget?: string | ScriptNodeHandle | null;
+  pivotOffset?: Vec3Tuple;
   cameraTarget?: Vec3Tuple;
   cameraFov?: number;
   characterAction?: CharacterActionId;
@@ -113,6 +117,8 @@ export interface ScriptNodeHandle {
   setVisible: (visible: boolean) => ScriptNodeHandle;
   setLocked: (locked: boolean) => ScriptNodeHandle;
   setParent: (parent: string | ScriptNodeHandle | null) => ScriptNodeHandle;
+  setLookAt: (target: string | ScriptNodeHandle | null) => ScriptNodeHandle;
+  shiftPivot: (mode: 'top' | 'center' | 'bottom' | Vec3Tuple) => ScriptNodeHandle;
   setAction: (action: CharacterActionId, speed?: number) => ScriptNodeHandle;
   setCamera: (target: Vec3Tuple, fov?: number) => ScriptNodeHandle;
   keyframe: (time: number, opts?: ScriptKeyframeOptions) => ScriptNodeHandle;
@@ -134,6 +140,13 @@ export interface ScriptHostContext {
     parentId: string | null,
     preserveWorld?: boolean
   ) => { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple } | null;
+  shiftObjectPivotToWorld: (
+    id: string,
+    worldPoint: Vec3Tuple
+  ) => { position: Vec3Tuple; pivotDelta: Vec3Tuple } | null;
+  getObjectLocalBounds: (
+    id: string
+  ) => { min: Vec3Tuple; max: Vec3Tuple; center: Vec3Tuple } | null;
   syncLightProps: (obj: THREE.Object3D, node: SceneNodeMeta) => void;
   commitNodes: (nodes: SceneNodeMeta[], selectedIds: string[]) => void;
   setDuration: (sec: number) => void;
@@ -658,6 +671,7 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'kx.setSubtitles([{ startTime, endTime, text }])', desc: 'Ganti seluruh daftar subtitle sekaligus' },
   { sig: 'kx.group(name, [obj1, obj2, ...])', desc: 'Kelompokkan objek dalam 1 grup hierarki' },
   { sig: 'obj.setPosition(x,y,z) / setRotation(x,y,z) / setScale(x,y,z)', desc: 'Ubah transform objek secara fluent (chaining)' },
+  { sig: 'obj.setLookAt(targetOrNull) / obj.shiftPivot("top" | "center" | "bottom")', desc: 'Arahkan (+Z) menatap target & pindah engsel/pivot' },
   { sig: 'obj.keyframe(time, { position, rotation, scale, color, opacity, emissiveIntensity, easing })', desc: 'Sisipkan keyframe transform & material' },
   { sig: 'kx.get(idOrName) / kx.list() / kx.selected()', desc: 'Cari dan baca objek yang sudah ada di scene' },
   { sig: "kx.setEnvironment('studio_dark' | 'daylight_world' | 'night_world')", desc: 'Ubah lingkungan & pencahayaan' },
@@ -754,7 +768,13 @@ export function executeStudioScript(
       host.removeObject(rid);
       removedCount += 1;
     });
-    workingNodes = workingNodes.filter((n) => !toRemove.has(n.id));
+    workingNodes = workingNodes
+      .filter((n) => !toRemove.has(n.id))
+      .map((n) =>
+        n.lookAtTargetId && toRemove.has(n.lookAtTargetId)
+          ? { ...n, lookAtTargetId: undefined }
+          : n
+      );
     workingSelected = workingSelected.filter((sid) => !toRemove.has(sid));
   };
 
@@ -828,7 +848,8 @@ export function executeStudioScript(
         return handle;
       },
       setParent(parent) {
-        const pid = resolveId(parent);
+        const raw = resolveId(parent);
+        const pid = raw ? (findNode(raw)?.id ?? raw) : null;
         const node = workingNodes.find((n) => n.id === id);
         if (!node || pid === id) return handle;
         const tf = host.setObjectParent(id, pid, true);
@@ -838,6 +859,61 @@ export function executeStudioScript(
           node.rotation = tf.rotation;
           node.scale = tf.scale;
         }
+        return handle;
+      },
+      setLookAt(target) {
+        const raw = resolveId(target);
+        const tid = raw ? (findNode(raw)?.id ?? raw) : null;
+        const node = workingNodes.find((n) => n.id === id);
+        if (!node || tid === id) return handle;
+        node.lookAtTargetId = tid ?? undefined;
+        return handle;
+      },
+      shiftPivot(mode) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        let targetWorld: Vec3Tuple;
+        if (Array.isArray(mode)) {
+          targetWorld = toVec3(mode, node.position);
+        } else {
+          const localB = host.getObjectLocalBounds(id) ?? getObjectLocalBounds(obj);
+          if (!localB) return handle;
+          const localPt: Vec3Tuple =
+            mode === 'top'
+              ? [localB.center[0], localB.max[1], localB.center[2]]
+              : mode === 'bottom'
+              ? [localB.center[0], localB.min[1], localB.center[2]]
+              : localB.center;
+          obj.updateMatrixWorld(true);
+          const wp = new THREE.Vector3(localPt[0], localPt[1], localPt[2]).applyMatrix4(obj.matrixWorld);
+          targetWorld = [wp.x, wp.y, wp.z];
+        }
+        const oldPos: Vec3Tuple = [obj.position.x, obj.position.y, obj.position.z];
+        const res = host.shiftObjectPivotToWorld(id, targetWorld);
+        if (!res) return handle;
+        const dPos: Vec3Tuple = [
+          res.position[0] - oldPos[0],
+          res.position[1] - oldPos[1],
+          res.position[2] - oldPos[2],
+        ];
+        const prevPivot = node.pivotOffset ?? [0, 0, 0];
+        node.position = res.position;
+        node.pivotOffset = [
+          Number((prevPivot[0] + res.pivotDelta[0]).toFixed(4)),
+          Number((prevPivot[1] + res.pivotDelta[1]).toFixed(4)),
+          Number((prevPivot[2] + res.pivotDelta[2]).toFixed(4)),
+        ];
+        node.keyframes = node.keyframes.map((k) => ({
+          ...k,
+          position: k.position
+            ? ([
+                Number((k.position[0] + dPos[0]).toFixed(3)),
+                Number((k.position[1] + dPos[1]).toFixed(3)),
+                Number((k.position[2] + dPos[2]).toFixed(3)),
+              ] as Vec3Tuple)
+            : undefined,
+        }));
         return handle;
       },
       setAction(action, speed) {
@@ -970,14 +1046,21 @@ export function executeStudioScript(
       customFlowArrow,
     };
 
+    if (opts.pivotOffset) {
+      const pv = toVec3(opts.pivotOffset, [0, 0, 0]);
+      applyPivotDeltaToObject(built.object, pv);
+      node.pivotOffset = pv;
+    }
+
     if (kind === 'light') host.syncLightProps(built.object, node);
     host.registerObject(id, built.object);
     workingNodes.push(node);
     createdCount += 1;
 
     if (opts.parent) {
-      const pid = resolveId(opts.parent);
-      if (pid) {
+      const rawPid = resolveId(opts.parent);
+      const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
+      if (pid && pid !== id) {
         const tf = host.setObjectParent(id, pid, true);
         node.parentId = pid;
         if (tf) {
@@ -985,6 +1068,14 @@ export function executeStudioScript(
           node.rotation = tf.rotation;
           node.scale = tf.scale;
         }
+      }
+    }
+
+    if (opts.lookAtTarget) {
+      const rawTid = resolveId(opts.lookAtTarget);
+      const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
+      if (tid && tid !== id) {
+        node.lookAtTargetId = tid;
       }
     }
 
@@ -1058,9 +1149,34 @@ export function executeStudioScript(
       material: matCfg,
       keyframes: [],
     };
+    if (opts.pivotOffset) {
+      const pv = toVec3(opts.pivotOffset, [0, 0, 0]);
+      applyPivotDeltaToObject(mesh, pv);
+      node.pivotOffset = pv;
+    }
     host.registerObject(id, mesh);
     workingNodes.push(node);
     createdCount += 1;
+    if (opts.parent) {
+      const rawPid = resolveId(opts.parent);
+      const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
+      if (pid && pid !== id) {
+        const tf = host.setObjectParent(id, pid, true);
+        node.parentId = pid;
+        if (tf) {
+          node.position = tf.position;
+          node.rotation = tf.rotation;
+          node.scale = tf.scale;
+        }
+      }
+    }
+    if (opts.lookAtTarget) {
+      const rawTid = resolveId(opts.lookAtTarget);
+      const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
+      if (tid && tid !== id) {
+        node.lookAtTargetId = tid;
+      }
+    }
     workingSelected = [id];
     return makeHandle(id);
   };

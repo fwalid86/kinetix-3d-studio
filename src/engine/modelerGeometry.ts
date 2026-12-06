@@ -1035,6 +1035,377 @@ export function deleteSelectedFaces(
   return out;
 }
 
+function buildGeometryFromVertArray(verts: number[]): THREE.BufferGeometry {
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts), 3));
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+function buildClusterMap(geo: THREE.BufferGeometry) {
+  const clusters = getVertexClusters(geo);
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const idxToCluster = new Int32Array(posAttr.count);
+  clusters.forEach((c) => {
+    c.indices.forEach((vi) => {
+      idxToCluster[vi] = c.id;
+    });
+  });
+  return { clusters, idxToCluster, posAttr };
+}
+
+/**
+ * Deletes all faces touching any selected vertex cluster (Blender: X -> Vertices).
+ */
+export function deleteSelectedVertices(
+  sourceGeo: THREE.BufferGeometry,
+  clusterIds: number[]
+): THREE.BufferGeometry {
+  const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  if (clusterIds.length === 0) return geo;
+  const { idxToCluster, posAttr } = buildClusterMap(geo);
+  const triCount = Math.floor(posAttr.count / 3);
+  const delSet = new Set(clusterIds);
+
+  const outVerts: number[] = [];
+  let kept = 0;
+  for (let t = 0; t < triCount; t++) {
+    const bi = t * 3;
+    if (
+      delSet.has(idxToCluster[bi]) ||
+      delSet.has(idxToCluster[bi + 1]) ||
+      delSet.has(idxToCluster[bi + 2])
+    ) {
+      continue;
+    }
+    kept++;
+    for (let k = 0; k < 3; k++) {
+      outVerts.push(posAttr.getX(bi + k), posAttr.getY(bi + k), posAttr.getZ(bi + k));
+    }
+  }
+
+  if (kept < 1) return geo;
+  return buildGeometryFromVertArray(outVerts);
+}
+
+/**
+ * Dissolves selected vertex clusters and retriangulates the surrounding neighborhood (Blender: X -> Dissolve Vertices).
+ */
+export function dissolveSelectedVertices(
+  sourceGeo: THREE.BufferGeometry,
+  clusterIds: number[]
+): THREE.BufferGeometry {
+  let geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  if (clusterIds.length === 0) return geo;
+
+  const initClusters = getVertexClusters(geo);
+  const targetKeys: string[] = [];
+  for (const cid of clusterIds) {
+    const c = initClusters[cid];
+    if (c) targetKeys.push(posKey(c.position.x, c.position.y, c.position.z));
+  }
+
+  for (const tKey of targetKeys) {
+    const { clusters, idxToCluster, posAttr } = buildClusterMap(geo);
+    const targetCluster = clusters.find(
+      (c) => posKey(c.position.x, c.position.y, c.position.z) === tKey
+    );
+    if (!targetCluster) continue;
+    const targetCid = targetCluster.id;
+    const triCount = Math.floor(posAttr.count / 3);
+
+    const outVerts: number[] = [];
+    const directedOppEdges: Array<[number, number]> = [];
+    const avgNormal = new THREE.Vector3();
+    let keptTris = 0;
+
+    for (let t = 0; t < triCount; t++) {
+      const bi = t * 3;
+      const ca = idxToCluster[bi];
+      const cb = idxToCluster[bi + 1];
+      const cc = idxToCluster[bi + 2];
+
+      if (ca !== targetCid && cb !== targetCid && cc !== targetCid) {
+        keptTris++;
+        for (let k = 0; k < 3; k++) {
+          outVerts.push(posAttr.getX(bi + k), posAttr.getY(bi + k), posAttr.getZ(bi + k));
+        }
+        continue;
+      }
+
+      const pa = clusters[ca].position;
+      const pb = clusters[cb].position;
+      const pc = clusters[cc].position;
+      const e1 = pb.clone().sub(pa);
+      const e2 = pc.clone().sub(pa);
+      avgNormal.add(e1.cross(e2));
+
+      if (ca === targetCid && cb !== targetCid && cc !== targetCid) {
+        directedOppEdges.push([cb, cc]);
+      } else if (cb === targetCid && cc !== targetCid && ca !== targetCid) {
+        directedOppEdges.push([cc, ca]);
+      } else if (cc === targetCid && ca !== targetCid && cb !== targetCid) {
+        directedOppEdges.push([ca, cb]);
+      }
+    }
+
+    if (directedOppEdges.length === 0) continue;
+
+    // Chain directed opposite edges into boundary loops / chains around targetCid
+    const nextMap = new Map<number, number[]>();
+    const inDeg = new Map<number, number>();
+    for (const [u, v] of directedOppEdges) {
+      if (!nextMap.has(u)) nextMap.set(u, []);
+      nextMap.get(u)!.push(v);
+      inDeg.set(v, (inDeg.get(v) ?? 0) + 1);
+      if (!inDeg.has(u)) inDeg.set(u, inDeg.get(u) ?? 0);
+    }
+
+    const used = new Set<string>();
+    const chains: number[][] = [];
+    const allStarts = Array.from(nextMap.keys()).sort(
+      (a, b) => (inDeg.get(a) ?? 0) - (inDeg.get(b) ?? 0)
+    );
+
+    for (const start of allStarts) {
+      const outs = nextMap.get(start) ?? [];
+      for (const firstNext of outs) {
+        const edgeId = `${start}_${firstNext}`;
+        if (used.has(edgeId)) continue;
+        used.add(edgeId);
+        const chain = [start, firstNext];
+        let curr = firstNext;
+        let guard = 0;
+        while (guard++ < directedOppEdges.length + 2) {
+          const cand = (nextMap.get(curr) ?? []).find((nxt) => !used.has(`${curr}_${nxt}`));
+          if (cand === undefined) break;
+          used.add(`${curr}_${cand}`);
+          if (cand === start) break;
+          chain.push(cand);
+          curr = cand;
+        }
+        chains.push(chain);
+      }
+    }
+
+    if (avgNormal.lengthSq() < 1e-10) {
+      avgNormal.set(0, 1, 0);
+    } else {
+      avgNormal.normalize();
+    }
+
+    const refAxis =
+      Math.abs(avgNormal.x) < 0.85 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const tangent = new THREE.Vector3().crossVectors(refAxis, avgNormal).normalize();
+    const bitangent = new THREE.Vector3().crossVectors(avgNormal, tangent).normalize();
+
+    let addedTris = 0;
+    for (const chain of chains) {
+      // Deduplicate consecutive identical clusters
+      const clean = chain.filter((cid, idx) => idx === 0 || cid !== chain[idx - 1]);
+      if (clean.length < 3) continue;
+
+      const contour2D = clean.map((cid) => {
+        const p = clusters[cid].position;
+        return new THREE.Vector2(p.dot(tangent), p.dot(bitangent));
+      });
+      const faces = THREE.ShapeUtils.triangulateShape(contour2D, []);
+      if (faces.length > 0) {
+        for (const [ia, ib, ic] of faces) {
+          const pa = clusters[clean[ia]].position;
+          const pb = clusters[clean[ib]].position;
+          const pc = clusters[clean[ic]].position;
+          const triN = pb.clone().sub(pa).cross(pc.clone().sub(pa));
+          const [p1, p2, p3] = triN.dot(avgNormal) >= 0 ? [pa, pb, pc] : [pa, pc, pb];
+          outVerts.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, p3.x, p3.y, p3.z);
+          addedTris++;
+        }
+      } else {
+        for (let i = 1; i < clean.length - 1; i++) {
+          const pa = clusters[clean[0]].position;
+          const pb = clusters[clean[i]].position;
+          const pc = clusters[clean[i + 1]].position;
+          const triN = pb.clone().sub(pa).cross(pc.clone().sub(pa));
+          const [p1, p2, p3] = triN.dot(avgNormal) >= 0 ? [pa, pb, pc] : [pa, pc, pb];
+          outVerts.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, p3.x, p3.y, p3.z);
+          addedTris++;
+        }
+      }
+    }
+
+    if (keptTris + addedTris < 1) continue;
+    const nextGeo = buildGeometryFromVertArray(outVerts);
+    geo.dispose();
+    geo = nextGeo;
+  }
+
+  return geo;
+}
+
+/**
+ * Merges all selected vertex clusters to their centroid and removes degenerate triangles.
+ */
+export function mergeSelectedVertices(
+  sourceGeo: THREE.BufferGeometry,
+  clusterIds: number[]
+): THREE.BufferGeometry {
+  const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  const { clusters, idxToCluster, posAttr } = buildClusterMap(geo);
+  const selSet = new Set(clusterIds.filter((id) => id >= 0 && id < clusters.length));
+  if (selSet.size < 2) return geo;
+
+  const centroid = new THREE.Vector3();
+  selSet.forEach((cid) => centroid.add(clusters[cid].position));
+  centroid.divideScalar(selSet.size);
+
+  const triCount = Math.floor(posAttr.count / 3);
+  const outVerts: number[] = [];
+  let kept = 0;
+
+  for (let t = 0; t < triCount; t++) {
+    const bi = t * 3;
+    const c0 = idxToCluster[bi];
+    const c1 = idxToCluster[bi + 1];
+    const c2 = idxToCluster[bi + 2];
+    const hits = (selSet.has(c0) ? 1 : 0) + (selSet.has(c1) ? 1 : 0) + (selSet.has(c2) ? 1 : 0);
+    if (hits >= 2) continue;
+
+    kept++;
+    for (let k = 0; k < 3; k++) {
+      const cid = idxToCluster[bi + k];
+      if (selSet.has(cid)) {
+        outVerts.push(centroid.x, centroid.y, centroid.z);
+      } else {
+        outVerts.push(posAttr.getX(bi + k), posAttr.getY(bi + k), posAttr.getZ(bi + k));
+      }
+    }
+  }
+
+  if (kept < 1) return geo;
+  return buildGeometryFromVertArray(outVerts);
+}
+
+/**
+ * Deletes all faces sharing any selected edge (Blender: X -> Edges).
+ */
+export function deleteSelectedEdges(
+  sourceGeo: THREE.BufferGeometry,
+  selectedVertexIds: number[]
+): THREE.BufferGeometry {
+  const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  const { clusters, idxToCluster, posAttr } = buildClusterMap(geo);
+  const edges = getUniqueEdges(geo, clusters);
+  const selSet = new Set(selectedVertexIds);
+  const selEdgeKeys = new Set<string>();
+  for (const e of edges) {
+    if (selSet.has(e.clusterA) && selSet.has(e.clusterB)) {
+      selEdgeKeys.add(`${Math.min(e.clusterA, e.clusterB)}_${Math.max(e.clusterA, e.clusterB)}`);
+    }
+  }
+  if (selEdgeKeys.size === 0) return geo;
+
+  const hasEdge = (a: number, b: number) =>
+    selEdgeKeys.has(`${Math.min(a, b)}_${Math.max(a, b)}`);
+
+  const triCount = Math.floor(posAttr.count / 3);
+  const outVerts: number[] = [];
+  let kept = 0;
+
+  for (let t = 0; t < triCount; t++) {
+    const bi = t * 3;
+    const ca = idxToCluster[bi];
+    const cb = idxToCluster[bi + 1];
+    const cc = idxToCluster[bi + 2];
+    if (hasEdge(ca, cb) || hasEdge(cb, cc) || hasEdge(cc, ca)) continue;
+
+    kept++;
+    for (let k = 0; k < 3; k++) {
+      outVerts.push(posAttr.getX(bi + k), posAttr.getY(bi + k), posAttr.getZ(bi + k));
+    }
+  }
+
+  if (kept < 1) return geo;
+  return buildGeometryFromVertArray(outVerts);
+}
+
+/**
+ * Collapses selected edges to their midpoint(s) without creating holes (Blender: Collapse Edges).
+ */
+export function collapseSelectedEdges(
+  sourceGeo: THREE.BufferGeometry,
+  selectedVertexIds: number[]
+): THREE.BufferGeometry {
+  const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  const { clusters, idxToCluster, posAttr } = buildClusterMap(geo);
+  const edges = getUniqueEdges(geo, clusters);
+  const selSet = new Set(selectedVertexIds);
+  const selEdges = edges.filter((e) => selSet.has(e.clusterA) && selSet.has(e.clusterB));
+  if (selEdges.length === 0) return geo;
+
+  // Union-Find over cluster IDs so connected selected edges merge cleanly to their shared centroid
+  const parent = new Int32Array(clusters.length);
+  for (let i = 0; i < clusters.length; i++) parent[i] = i;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    while (parent[x] !== r) {
+      const nxt = parent[x];
+      parent[x] = r;
+      x = nxt;
+    }
+    return r;
+  };
+  for (const e of selEdges) {
+    const ra = find(e.clusterA);
+    const rb = find(e.clusterB);
+    if (ra !== rb) parent[rb] = ra;
+  }
+
+  const groupMembers = new Map<number, number[]>();
+  for (let i = 0; i < clusters.length; i++) {
+    const r = find(i);
+    if (!groupMembers.has(r)) groupMembers.set(r, []);
+    groupMembers.get(r)!.push(i);
+  }
+
+  const groupPos = new Map<number, THREE.Vector3>();
+  groupMembers.forEach((members, root) => {
+    if (members.length <= 1) return;
+    const avg = new THREE.Vector3();
+    members.forEach((cid) => avg.add(clusters[cid].position));
+    avg.divideScalar(members.length);
+    groupPos.set(root, avg);
+  });
+
+  const triCount = Math.floor(posAttr.count / 3);
+  const outVerts: number[] = [];
+  let kept = 0;
+
+  for (let t = 0; t < triCount; t++) {
+    const bi = t * 3;
+    const r0 = find(idxToCluster[bi]);
+    const r1 = find(idxToCluster[bi + 1]);
+    const r2 = find(idxToCluster[bi + 2]);
+    if (r0 === r1 || r1 === r2 || r2 === r0) continue;
+
+    kept++;
+    const roots = [r0, r1, r2];
+    for (let k = 0; k < 3; k++) {
+      const override = groupPos.get(roots[k]);
+      if (override) {
+        outVerts.push(override.x, override.y, override.z);
+      } else {
+        outVerts.push(posAttr.getX(bi + k), posAttr.getY(bi + k), posAttr.getZ(bi + k));
+      }
+    }
+  }
+
+  if (kept < 1) return geo;
+  return buildGeometryFromVertArray(outVerts);
+}
+
 export function flipFaceNormals(
   sourceGeo: THREE.BufferGeometry,
   faceIndices?: number[]

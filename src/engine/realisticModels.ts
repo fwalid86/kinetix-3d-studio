@@ -1938,9 +1938,11 @@ export function applyMaterialConfigToObject(
   cfg: StudioMaterialConfig,
   isSoftwareGl: boolean,
   maxAnisotropy: number,
-  isSingleMeshOverride: boolean
+  isSingleMeshOverride: boolean,
+  patch?: Partial<StudioMaterialConfig>
 ) {
-  const tex = getProceduralTexture(cfg.texturePreset, maxAnisotropy);
+  const shouldLoadTex = isSingleMeshOverride || patch?.texturePreset !== undefined;
+  const tex = shouldLoadTex ? getProceduralTexture(cfg.texturePreset, maxAnisotropy) : null;
   obj.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh || mesh.userData.isHelperMesh) return;
@@ -1973,6 +1975,27 @@ export function applyMaterialConfigToObject(
         }
         if (typeof mat.clearcoat === 'number') {
           mat.clearcoat = cfg.clearcoat;
+          mat.transmission = isSoftwareGl ? 0 : cfg.transmission;
+        }
+      } else if (patch) {
+        if (patch.color !== undefined && mat.color) mat.color.set(cfg.color);
+        if (patch.roughness !== undefined && typeof mat.roughness === 'number') {
+          mat.roughness = cfg.roughness;
+        }
+        if (patch.metalness !== undefined && typeof mat.metalness === 'number') {
+          mat.metalness = cfg.metalness;
+        }
+        if (patch.emissive !== undefined && mat.emissive) mat.emissive.set(cfg.emissive);
+        if (patch.emissiveIntensity !== undefined && typeof mat.emissiveIntensity === 'number') {
+          mat.emissiveIntensity = cfg.emissiveIntensity;
+        }
+        if (patch.texturePreset !== undefined && 'map' in mat && !(mat.map instanceof THREE.CanvasTexture)) {
+          mat.map = tex;
+        }
+        if (patch.clearcoat !== undefined && typeof mat.clearcoat === 'number') {
+          mat.clearcoat = cfg.clearcoat;
+        }
+        if (patch.transmission !== undefined && typeof mat.transmission === 'number') {
           mat.transmission = isSoftwareGl ? 0 : cfg.transmission;
         }
       }
@@ -2043,3 +2066,56 @@ export function applyAnimatedMaterialOverrides(
     }
   });
 }
+
+export function applyPivotDeltaToObject(
+  obj: THREE.Object3D,
+  deltaLocal: [number, number, number]
+): void {
+  const [dx, dy, dz] = deltaLocal;
+  if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 && Math.abs(dz) < 1e-6) return;
+
+  const selfMesh = obj as THREE.Mesh;
+  if (selfMesh.isMesh && selfMesh.geometry) {
+    selfMesh.geometry.translate(-dx, -dy, -dz);
+    selfMesh.geometry.computeBoundingBox();
+    selfMesh.geometry.computeBoundingSphere();
+  }
+  for (const ch of obj.children) {
+    ch.position.set(ch.position.x - dx, ch.position.y - dy, ch.position.z - dz);
+  }
+  obj.updateMatrixWorld(true);
+}
+
+export function getObjectLocalBounds(obj: THREE.Object3D): {
+  min: [number, number, number];
+  max: [number, number, number];
+  center: [number, number, number];
+} | null {
+  obj.updateMatrixWorld(true);
+  const invRoot = obj.matrixWorld.clone().invert();
+  const box = new THREE.Box3();
+  const mRel = new THREE.Matrix4();
+  const meshBox = new THREE.Box3();
+  let found = false;
+
+  obj.traverse((child) => {
+    const m = child as THREE.Mesh;
+    if (!m.isMesh || m.userData.isHelperMesh || !m.geometry) return;
+    m.geometry.computeBoundingBox();
+    if (!m.geometry.boundingBox) return;
+    mRel.multiplyMatrices(invRoot, m.matrixWorld);
+    meshBox.copy(m.geometry.boundingBox).applyMatrix4(mRel);
+    box.union(meshBox);
+    found = true;
+  });
+
+  if (!found || box.isEmpty()) return null;
+  const c = new THREE.Vector3();
+  box.getCenter(c);
+  return {
+    min: [box.min.x, box.min.y, box.min.z],
+    max: [box.max.x, box.max.y, box.max.z],
+    center: [c.x, c.y, c.z],
+  };
+}
+

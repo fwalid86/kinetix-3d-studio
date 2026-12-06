@@ -52,6 +52,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Mode Editor & Tampilan',
     items: [
       { keys: ['E'], label: 'Ekstrusi face (mode Edit Mesh)' },
+      { keys: ['X', 'Del'], label: 'Hapus face / vertex / rusuk terpilih' },
       { keys: ['H'], label: 'Sembunyikan / tampilkan panel (Zen)' },
       { keys: ['Esc'], label: 'Tutup modal / batal seleksi / mode Objek' },
       { keys: ['?'], label: 'Buka panduan shortcut keyboard' },

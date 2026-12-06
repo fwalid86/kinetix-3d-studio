@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import {
   AudioClip,
   CameraViewMode,
+  DEFAULT_EFFECTS_CONFIG,
+  DEFAULT_SUBTITLE_CONFIG,
   EnvironmentPreset,
+  LIGHTING_PRESETS,
   SceneEffectsConfig,
   SceneLightingConfig,
   SceneNodeMeta,
@@ -13,7 +16,9 @@ import {
   Vec3Tuple,
 } from '../types/studio';
 import {
+  DEFAULT_MATERIAL_CONFIG,
   applyMaterialConfigToObject,
+  applyPivotDeltaToObject,
   buildBuiltinObject,
   buildPluginAssetObject,
 } from './realisticModels';
@@ -226,6 +231,15 @@ export function rebuildObjectFromProjectNode(
     obj = buildBuiltinObject(meta.assetKey, isSoftwareGl, maxAnisotropy).object;
   }
 
+  if (
+    meta.pivotOffset &&
+    (Math.abs(meta.pivotOffset[0]) > 1e-5 ||
+      Math.abs(meta.pivotOffset[1]) > 1e-5 ||
+      Math.abs(meta.pivotOffset[2]) > 1e-5)
+  ) {
+    applyPivotDeltaToObject(obj, meta.pivotOffset);
+  }
+
   if (meta.kind !== 'camera' && meta.kind !== 'light') {
     applyMaterialConfigToObject(
       obj,
@@ -318,10 +332,216 @@ export function downloadProjectJson(project: KinetixProjectData) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json|jsonc|kinetix3d)?\s*\n?([\s\S]*?)\n?```$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+function normalizeVec3(v: unknown, fallback: Vec3Tuple): Vec3Tuple {
+  if (Array.isArray(v) && v.length >= 3) {
+    const x = Number(v[0]);
+    const y = Number(v[1]);
+    const z = Number(v[2]);
+    return [
+      Number.isFinite(x) ? x : fallback[0],
+      Number.isFinite(y) ? y : fallback[1],
+      Number.isFinite(z) ? z : fallback[2],
+    ];
+  }
+  return [...fallback] as Vec3Tuple;
+}
+
+function normalizeSerializedNodes(rawNodes: unknown, prefix = 'node'): SerializedProjectNode[] {
+  if (!Array.isArray(rawNodes)) return [];
+  return rawNodes
+    .map((entry, idx): SerializedProjectNode | null => {
+      if (!entry || typeof entry !== 'object') return null;
+      const obj = entry as Record<string, unknown>;
+      const rawMeta = (obj.meta && typeof obj.meta === 'object' ? obj.meta : obj) as Record<
+        string,
+        unknown
+      >;
+      if (!rawMeta.assetKey && !rawMeta.kind) return null;
+      const assetKey = typeof rawMeta.assetKey === 'string' ? rawMeta.assetKey : 'box';
+      const kind = (typeof rawMeta.kind === 'string'
+        ? rawMeta.kind
+        : assetKey === 'director_camera'
+        ? 'camera'
+        : assetKey.endsWith('_light')
+        ? 'light'
+        : assetKey === 'group'
+        ? 'group'
+        : 'primitive') as SceneNodeMeta['kind'];
+      const id =
+        typeof rawMeta.id === 'string' && rawMeta.id.trim()
+          ? rawMeta.id
+          : `${prefix}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      const rawKfs = Array.isArray(rawMeta.keyframes) ? rawMeta.keyframes : [];
+      const keyframes = rawKfs
+        .filter((k): k is Record<string, unknown> => Boolean(k && typeof k === 'object'))
+        .map((k, kIdx) => ({
+          id: typeof k.id === 'string' && k.id.trim() ? k.id : `${id}_kf_${kIdx}`,
+          time: Math.max(0, Number(k.time) || 0),
+          ...(Array.isArray(k.position) ? { position: normalizeVec3(k.position, [0, 0, 0]) } : {}),
+          ...(Array.isArray(k.rotation) ? { rotation: normalizeVec3(k.rotation, [0, 0, 0]) } : {}),
+          ...(Array.isArray(k.scale) ? { scale: normalizeVec3(k.scale, [1, 1, 1]) } : {}),
+          ...(typeof k.opacity === 'number' ? { opacity: k.opacity } : {}),
+          ...(typeof k.emissiveIntensity === 'number'
+            ? { emissiveIntensity: k.emissiveIntensity }
+            : {}),
+          ...(typeof k.color === 'string' ? { color: k.color } : {}),
+          ...(typeof k.visible === 'boolean' ? { visible: k.visible } : {}),
+          ...(Array.isArray(k.cameraTarget)
+            ? { cameraTarget: normalizeVec3(k.cameraTarget, [0, 0.9, 0]) }
+            : {}),
+          ...(typeof k.cameraFov === 'number' ? { cameraFov: k.cameraFov } : {}),
+          easing: (typeof k.easing === 'string' ? k.easing : 'easeInOut') as SceneNodeMeta['keyframes'][number]['easing'],
+        }));
+
+      const meta: SceneNodeMeta = {
+        ...(rawMeta as unknown as SceneNodeMeta),
+        id,
+        name: typeof rawMeta.name === 'string' && rawMeta.name.trim() ? rawMeta.name : assetKey,
+        kind,
+        assetKey,
+        visible: typeof rawMeta.visible === 'boolean' ? rawMeta.visible : true,
+        locked: typeof rawMeta.locked === 'boolean' ? rawMeta.locked : false,
+        position: normalizeVec3(rawMeta.position, [0, 0, 0]),
+        rotation: normalizeVec3(rawMeta.rotation, [0, 0, 0]),
+        scale: normalizeVec3(rawMeta.scale, [1, 1, 1]),
+        material: {
+          ...DEFAULT_MATERIAL_CONFIG,
+          ...(rawMeta.material && typeof rawMeta.material === 'object'
+            ? (rawMeta.material as Partial<SceneNodeMeta['material']>)
+            : {}),
+        },
+        keyframes,
+      };
+      return {
+        meta,
+        ...(Array.isArray(obj.serializedParts)
+          ? { serializedParts: obj.serializedParts as SerializedMeshPart[] }
+          : {}),
+      };
+    })
+    .filter((item): item is SerializedProjectNode => item !== null);
+}
+
+function normalizeSubtitles(rawSubs: unknown, prefix = 'sub'): SubtitleCue[] {
+  if (!Array.isArray(rawSubs)) return [];
+  return rawSubs
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && typeof (s as Record<string, unknown>).text === 'string'))
+    .map((s, idx) => {
+      const startTime = Math.max(0, Number(s.startTime) || 0);
+      const endTime = Math.max(startTime + 0.2, Number(s.endTime) || startTime + 2);
+      return {
+        id: typeof s.id === 'string' && s.id.trim() ? s.id : `${prefix}_${idx}`,
+        startTime,
+        endTime,
+        text: String(s.text),
+      };
+    });
+}
+
 export function parseProjectJsonText(text: string): KinetixProjectData {
-  const parsed = JSON.parse(text) as KinetixProjectData;
-  if (!parsed || parsed.format !== 'kinetix3d-project' || !Array.isArray(parsed.nodes)) {
+  const cleaned = stripJsonCodeFences(text);
+  const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Isi JSON tidak valid.');
+  }
+  const hasNodes = Array.isArray(parsed.nodes);
+  const hasStoryboard = Array.isArray(parsed.storyboardScenes) && parsed.storyboardScenes.length > 0;
+  if (parsed.format !== 'kinetix3d-project' && !hasNodes && !hasStoryboard) {
     throw new Error('File bukan format project Kinetix 3D (.kinetix3d.json) yang valid.');
   }
-  return parsed;
+
+  const nowIso = new Date().toISOString();
+  const rootEnv = (typeof parsed.environmentPreset === 'string'
+    ? parsed.environmentPreset
+    : 'studio_dark') as EnvironmentPreset;
+
+  const storyboardScenes: StoryboardSceneRecord[] | undefined = Array.isArray(parsed.storyboardScenes)
+    ? parsed.storyboardScenes
+        .filter((sc): sc is Record<string, unknown> => Boolean(sc && typeof sc === 'object'))
+        .map((sc, sIdx) => {
+          const scEnv = (typeof sc.environmentPreset === 'string'
+            ? sc.environmentPreset
+            : rootEnv) as EnvironmentPreset;
+          const baseLighting = LIGHTING_PRESETS[scEnv] ?? LIGHTING_PRESETS.studio_dark;
+          return {
+            id: typeof sc.id === 'string' && sc.id.trim() ? sc.id : `scene_${sIdx + 1}`,
+            title: typeof sc.title === 'string' && sc.title.trim() ? sc.title : `Scene ${sIdx + 1}`,
+            duration: Math.max(1, Number(sc.duration) || Number(parsed.duration) || 8),
+            narrationScript: typeof sc.narrationScript === 'string' ? sc.narrationScript : '',
+            visualPrompt: typeof sc.visualPrompt === 'string' ? sc.visualPrompt : '',
+            cameraViewMode: (sc.cameraViewMode === 'orbit' ? 'orbit' : 'director') as CameraViewMode,
+            environmentPreset: scEnv,
+            lightingConfig: {
+              ...baseLighting,
+              ...(sc.lightingConfig && typeof sc.lightingConfig === 'object'
+                ? (sc.lightingConfig as Partial<SceneLightingConfig>)
+                : {}),
+            },
+            effectsConfig: {
+              ...DEFAULT_EFFECTS_CONFIG,
+              ...(sc.effectsConfig && typeof sc.effectsConfig === 'object'
+                ? (sc.effectsConfig as Partial<SceneEffectsConfig>)
+                : {}),
+            },
+            showGrid:
+              typeof sc.showGrid === 'boolean'
+                ? sc.showGrid
+                : scEnv === 'studio_dark' || scEnv === 'studio_light',
+            nodes: normalizeSerializedNodes(sc.nodes, `sc${sIdx}`),
+            audioClips: Array.isArray(sc.audioClips) ? (sc.audioClips as AudioClip[]) : [],
+            subtitles: normalizeSubtitles(sc.subtitles, `sc${sIdx}_sub`),
+            subtitleConfig: {
+              ...DEFAULT_SUBTITLE_CONFIG,
+              ...(sc.subtitleConfig && typeof sc.subtitleConfig === 'object'
+                ? (sc.subtitleConfig as Partial<SubtitleConfig>)
+                : {}),
+            },
+            updatedAt: typeof sc.updatedAt === 'string' ? sc.updatedAt : nowIso,
+          };
+        })
+    : undefined;
+
+  let nodes = normalizeSerializedNodes(parsed.nodes, 'obj');
+  let activeStoryboardSceneId =
+    typeof parsed.activeStoryboardSceneId === 'string' ? parsed.activeStoryboardSceneId : null;
+  if (nodes.length === 0 && storyboardScenes && storyboardScenes.length > 0) {
+    nodes = storyboardScenes[0].nodes;
+    activeStoryboardSceneId = activeStoryboardSceneId ?? storyboardScenes[0].id;
+  }
+
+  return {
+    format: 'kinetix3d-project',
+    version: 1,
+    id: typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id : `proj_${Date.now().toString(36)}`,
+    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : 'Project AI Eksternal',
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : nowIso,
+    duration: Math.max(1, Number(parsed.duration) || storyboardScenes?.[0]?.duration || 8),
+    cameraViewMode: (parsed.cameraViewMode === 'orbit' ? 'orbit' : 'director') as CameraViewMode,
+    environmentPreset: rootEnv,
+    lightingConfig:
+      parsed.lightingConfig && typeof parsed.lightingConfig === 'object'
+        ? { ...(LIGHTING_PRESETS[rootEnv] ?? LIGHTING_PRESETS.studio_dark), ...(parsed.lightingConfig as Partial<SceneLightingConfig>) }
+        : undefined,
+    effectsConfig:
+      parsed.effectsConfig && typeof parsed.effectsConfig === 'object'
+        ? { ...DEFAULT_EFFECTS_CONFIG, ...(parsed.effectsConfig as Partial<SceneEffectsConfig>) }
+        : undefined,
+    showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : undefined,
+    screenPreview: typeof parsed.screenPreview === 'string' ? (parsed.screenPreview as ScreenPreviewId) : undefined,
+    audioClips: Array.isArray(parsed.audioClips) ? (parsed.audioClips as AudioClip[]) : [],
+    subtitles: normalizeSubtitles(parsed.subtitles, 'sub'),
+    subtitleConfig:
+      parsed.subtitleConfig && typeof parsed.subtitleConfig === 'object'
+        ? { ...DEFAULT_SUBTITLE_CONFIG, ...(parsed.subtitleConfig as Partial<SubtitleConfig>) }
+        : undefined,
+    storyboardScenes: storyboardScenes && storyboardScenes.length > 0 ? storyboardScenes : undefined,
+    activeStoryboardSceneId,
+    nodes,
+  };
 }

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Code2,
   FilePlus2,
+  FileText,
   FolderOpen,
   Save,
   Trash2,
@@ -27,6 +29,7 @@ interface ProjectModalProps {
   onLoadProjectData: (data: KinetixProjectData) => void;
   onDeleteSavedProject: (id: string) => void;
   onLoadSampleProject: (id: SampleProjectId) => void;
+  onOpenAiPrompt?: () => void;
 }
 
 export const ProjectModal: React.FC<ProjectModalProps> = ({
@@ -42,18 +45,23 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
   onLoadProjectData,
   onDeleteSavedProject,
   onLoadSampleProject,
+  onOpenAiPrompt,
 }) => {
   const [tab, setTab] = useState<ProjectModalTab>(initialTab);
   const [newTitle, setNewTitle] = useState('Project 3D Baru');
   const [withStudioRig, setWithStudioRig] = useState(false);
   const [saveTitle, setSaveTitle] = useState(currentProjectTitle);
   const [loadError, setLoadError] = useState('');
+  const [showPasteJson, setShowPasteJson] = useState(false);
+  const [pastedJson, setPastedJson] = useState('');
 
   useEffect(() => {
     if (isOpen) {
       setTab(initialTab);
       setSaveTitle(currentProjectTitle || 'Project Kinetix 3D');
       setLoadError('');
+      setShowPasteJson(false);
+      setPastedJson('');
     }
   }, [isOpen, initialTab, currentProjectTitle]);
 
@@ -63,18 +71,34 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <div className="w-full max-w-xl rounded-xl bg-[#131720] border border-white/15 shadow-2xl overflow-hidden text-slate-100">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10 gap-2">
           <div className="flex items-center gap-2">
             <FolderOpen className="w-4 h-4 text-amber-400" />
             <h2 className="text-sm font-bold">Manajemen Project 3D</h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onOpenAiPrompt && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAiPrompt();
+                }}
+                title="Preview & Download Prompt Full Project untuk AI Eksternal"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-[11px] font-semibold transition-colors"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Prompt AI
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Mode Tabs */}
@@ -235,34 +259,95 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
           {tab === 'load' && (
             <div className="space-y-4">
-              {/* Load from Disk */}
-              <div className="p-3 rounded-lg bg-[#181d29] border border-white/10 flex items-center justify-between gap-3">
-                <div>
-                  <div className="font-semibold text-slate-200">Muat dari File Project</div>
-                  <div className="text-[11px] text-slate-400">Pilih file .kinetix3d.json dari komputer Anda</div>
+              {/* Load from Disk or Paste JSON */}
+              <div className="p-3 rounded-lg bg-[#181d29] border border-white/10 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-200">Muat Project JSON / AI Eksternal</div>
+                    <div className="text-[11px] text-slate-400">
+                      Pilih file .kinetix3d.json atau tempel JSON hasil dari ChatGPT / Claude / Gemini
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPasteJson((v) => !v);
+                        setLoadError('');
+                      }}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold whitespace-nowrap transition-colors ${
+                        showPasteJson
+                          ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                          : 'bg-[#10141e] hover:bg-[#1e2638] border-cyan-500/40 text-cyan-200'
+                      }`}
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      Paste JSON
+                    </button>
+                    <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer whitespace-nowrap">
+                      <Upload className="w-3.5 h-3.5" />
+                      Buka File
+                      <input
+                        type="file"
+                        accept=".json,.kinetix3d.json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          try {
+                            const text = await f.text();
+                            const data = parseProjectJsonText(text);
+                            onLoadProjectData(data);
+                            onClose();
+                          } catch (err) {
+                            setLoadError(err instanceof Error ? err.message : 'Gagal membaca file project.');
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
-                <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer whitespace-nowrap">
-                  <Upload className="w-3.5 h-3.5" />
-                  Buka File
-                  <input
-                    type="file"
-                    accept=".json,.kinetix3d.json"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0];
-                      if (!f) return;
-                      try {
-                        const text = await f.text();
-                        const data = parseProjectJsonText(text);
-                        onLoadProjectData(data);
-                        onClose();
-                      } catch (err) {
-                        setLoadError(err instanceof Error ? err.message : 'Gagal membaca file project.');
-                      }
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
+
+                {showPasteJson && (
+                  <div className="space-y-2 pt-2 border-t border-white/10">
+                    <textarea
+                      aria-label="Paste JSON Project dari AI Eksternal"
+                      value={pastedJson}
+                      onChange={(e) => {
+                        setPastedJson(e.target.value);
+                        if (loadError) setLoadError('');
+                      }}
+                      placeholder={'Tempel JSON project (.kinetix3d.json) di sini — boleh termasuk ```json ... ```'}
+                      spellCheck={false}
+                      rows={6}
+                      className="w-full rounded-lg bg-[#0b0e14] border border-white/15 p-2.5 font-mono text-[11px] text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-400"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-slate-400">
+                        Mendukung single-scene maupun multi-scene Storyboard.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!pastedJson.trim()}
+                        onClick={() => {
+                          try {
+                            const data = parseProjectJsonText(pastedJson);
+                            onLoadProjectData(data);
+                            onClose();
+                          } catch (err) {
+                            setLoadError(
+                              err instanceof Error ? err.message : 'Format JSON project tidak valid.'
+                            );
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-bold text-[11px]"
+                      >
+                        Muat JSON dari Teks
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
               {loadError && <p className="text-rose-400 text-[11px]">{loadError}</p>}
 

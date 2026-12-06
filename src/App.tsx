@@ -7,6 +7,7 @@ import {
   Crosshair,
   Eye,
   FilePlus2,
+  FileText,
   Film,
   FolderOpen,
   Grid3X3,
@@ -61,6 +62,7 @@ import {
   BUILTIN_ASSET_CATALOG,
   DEFAULT_MATERIAL_CONFIG,
   applyMaterialConfigToObject,
+  applyPivotDeltaToObject,
   buildBuiltinObject,
   buildPluginAssetObject,
 } from './engine/realisticModels';
@@ -80,14 +82,19 @@ import {
   buildGeometryFrom2DSketch,
   buildGeometryFrom3DPoints,
   centerAndGroundGeometry,
+  collapseSelectedEdges,
   createManualStarterGeometry,
+  deleteSelectedEdges,
   deleteSelectedFaces,
+  deleteSelectedVertices,
   displaceNoiseGeometry,
+  dissolveSelectedVertices,
   extrudeFaces,
   findEditableMesh,
   flipFaceNormals,
   insetFaces,
   mergeObjectsToGeometry,
+  mergeSelectedVertices,
   mirrorXGeometry,
   pokeFaces,
   smoothGeometry,
@@ -97,7 +104,11 @@ import {
   taperGeometry,
   twistGeometry,
 } from './engine/modelerGeometry';
-import { MotionPresetId, generateMotionPresetKeyframes } from './engine/animationEngine';
+import {
+  MotionPresetId,
+  evaluateNodeAtTime,
+  generateMotionPresetKeyframes,
+} from './engine/animationEngine';
 import {
   loadStoredPlugins,
   parsePluginInput,
@@ -149,6 +160,8 @@ import { AiDirectorModal } from './components/AiDirectorModal';
 import { AudioSubtitlePanel } from './components/AudioSubtitlePanel';
 import { GeneratedStoryboardPlan, StoryboardPanel } from './components/StoryboardPanel';
 import { ScriptEditorPanel } from './components/ScriptEditorPanel';
+import { AiPromptModal } from './components/AiPromptModal';
+import { ExternalAiPromptMode } from './engine/aiPromptExporter';
 import { ScriptExecutionResult, executeStudioScript } from './engine/scriptEngine';
 import {
   autoGenerateSubtitleCues,
@@ -189,10 +202,22 @@ export default function App() {
 
   // Global Scene Undo / Redo History (up to 40 snapshots + cached removed Three.js objects)
   const sceneUndoStackRef = useRef<
-    Array<{ nodes: SceneNodeMeta[]; selectedId: string | null; selectedIds: string[]; label: string }>
+    Array<{
+      nodes: SceneNodeMeta[];
+      selectedId: string | null;
+      selectedIds: string[];
+      studioMode?: StudioMode;
+      label: string;
+    }>
   >([]);
   const sceneRedoStackRef = useRef<
-    Array<{ nodes: SceneNodeMeta[]; selectedId: string | null; selectedIds: string[]; label: string }>
+    Array<{
+      nodes: SceneNodeMeta[];
+      selectedId: string | null;
+      selectedIds: string[];
+      studioMode?: StudioMode;
+      label: string;
+    }>
   >([]);
   const deletedObjectCacheRef = useRef<Map<string, THREE.Object3D>>(new Map());
   const lastDebouncedHistoryAtRef = useRef<number>(0);
@@ -205,6 +230,36 @@ export default function App() {
 
   // Studio Modes & Tools
   const [studioMode, setStudioMode] = useState<StudioMode>('animate');
+  const studioModeRef = useRef<StudioMode>('animate');
+  studioModeRef.current = studioMode;
+  const handleMeshOpRef = useRef<(op: MeshOperationId) => void>(() => {});
+
+  const cloneNodesSnapshot = (list: SceneNodeMeta[]): SceneNodeMeta[] =>
+    JSON.parse(JSON.stringify(list)) as SceneNodeMeta[];
+
+  const pushSceneHistory = useCallback((label: string, debounceMs = 0) => {
+    const now = Date.now();
+    if (debounceMs > 0 && now - lastDebouncedHistoryAtRef.current < debounceMs) {
+      return;
+    }
+    if (debounceMs > 0) {
+      lastDebouncedHistoryAtRef.current = now;
+    } else {
+      lastDebouncedHistoryAtRef.current = 0;
+    }
+    const snap = {
+      nodes: cloneNodesSnapshot(nodesRef.current),
+      selectedId: selectedIdRef.current,
+      selectedIds: [...selectedIdsRef.current],
+      studioMode: studioModeRef.current,
+      label,
+    };
+    const stack = sceneUndoStackRef.current;
+    stack.push(snap);
+    if (stack.length > 40) stack.shift();
+    sceneRedoStackRef.current = [];
+    setHistoryCounts({ undo: stack.length, redo: 0 });
+  }, []);
   const [editSubMode, setEditSubMode] = useState<EditSubMode>('face');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>('orbit');
@@ -246,6 +301,12 @@ export default function App() {
   const [loopPlayback, setLoopPlayback] = useState(true);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [autoKey, setAutoKey] = useState(false);
+  const [stagedPoseNodeIds, setStagedPoseNodeIds] = useState<string[]>([]);
+  const stagedPoseNodeIdsRef = useRef<string[]>([]);
+  stagedPoseNodeIdsRef.current = stagedPoseNodeIds;
+  const [stagedMaterialNodeIds, setStagedMaterialNodeIds] = useState<string[]>([]);
+  const stagedMaterialNodeIdsRef = useRef<string[]>([]);
+  stagedMaterialNodeIdsRef.current = stagedMaterialNodeIds;
 
   // Modals, Saved Projects & Toast Feedback
   const [currentProjectId, setCurrentProjectId] = useState<string>(() => makeId('proj'));
@@ -277,6 +338,8 @@ export default function App() {
   }));
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
+  const [aiPromptOpen, setAiPromptOpen] = useState(false);
+  const [aiPromptMode, setAiPromptMode] = useState<ExternalAiPromptMode>('full_project');
   const [storyboardScenes, setStoryboardScenes] = useState<StoryboardSceneRecord[]>([]);
   const [activeStoryboardSceneId, setActiveStoryboardSceneId] = useState<string | null>(null);
   const [storyboardPlayingAll, setStoryboardPlayingAll] = useState(false);
@@ -302,6 +365,12 @@ export default function App() {
       }
     }
   }, [currentTime, isPlaying, audioClips]);
+
+  // Discard unkeyed staged viewport poses/materials whenever the user scrubs the timeline or starts playback
+  useEffect(() => {
+    setStagedPoseNodeIds((prev) => (prev.length === 0 ? prev : []));
+    setStagedMaterialNodeIds((prev) => (prev.length === 0 ? prev : []));
+  }, [currentTime, isPlaying]);
 
   // Synchronized Web Audio API playback during studio timeline playback
   useEffect(() => {
@@ -511,19 +580,35 @@ export default function App() {
       if (!vp || !bp) return;
 
       vp.clearScene();
+      setStagedPoseNodeIds([]);
+      setStagedMaterialNodeIds([]);
       const builtNodes: SceneNodeMeta[] = [];
+      const refToNodeId = new Map<string, string>();
+      const pendingParents: Array<{ childId: string; parentRefId: string }> = [];
+      const pendingLookAts: Array<{ nodeId: string; targetRefId: string }> = [];
       let camNodeId: string | null = null;
 
       bp.items.forEach((item) => {
-        const built = buildBuiltinObject(item.assetKey, webglCaps.isSoftwareGl, webglCaps.maxAniso);
+        const isGroup = item.kind === 'group' || item.assetKey === 'group';
+        const built = isGroup
+          ? {
+              object: new THREE.Group(),
+              defaultMat: { ...DEFAULT_MATERIAL_CONFIG },
+            }
+          : buildBuiltinObject(item.assetKey, webglCaps.isSoftwareGl, webglCaps.maxAniso);
+        if (isGroup) built.object.name = item.name;
         const id = makeId('obj');
+        if (item.refId) refToNodeId.set(item.refId, id);
+        if (item.pivotOffset) {
+          applyPivotDeltaToObject(built.object, item.pivotOffset);
+        }
         built.object.position.set(item.position[0], item.position[1], item.position[2]);
         if (item.rotation) built.object.rotation.set(item.rotation[0], item.rotation[1], item.rotation[2]);
         if (item.scale) built.object.scale.set(item.scale[0], item.scale[1], item.scale[2]);
         const nextMat: StudioMaterialConfig = item.materialOverride
           ? { ...built.defaultMat, ...item.materialOverride }
           : built.defaultMat;
-        if (item.materialOverride) {
+        if (item.materialOverride && !isGroup) {
           applyMaterialConfigToObject(
             built.object,
             nextMat,
@@ -557,6 +642,7 @@ export default function App() {
           position: item.position,
           rotation: item.rotation ?? [0, 0, 0],
           scale: item.scale ?? [1, 1, 1],
+          pivotOffset: item.pivotOffset ? ([...item.pivotOffset] as Vec3Tuple) : undefined,
           material: nextMat,
           cameraTarget: item.cameraTarget,
           cameraFov: item.cameraFov,
@@ -568,7 +654,26 @@ export default function App() {
           keyframes: kfs,
         };
         builtNodes.push(node);
+        if (item.parentRefId) pendingParents.push({ childId: id, parentRefId: item.parentRefId });
+        if (item.lookAtTargetRefId) pendingLookAts.push({ nodeId: id, targetRefId: item.lookAtTargetRefId });
         if (item.kind === 'camera') camNodeId = id;
+      });
+
+      const nodeById = new Map(builtNodes.map((n) => [n.id, n]));
+      pendingParents.forEach(({ childId, parentRefId }) => {
+        const parentId = refToNodeId.get(parentRefId);
+        const childNode = nodeById.get(childId);
+        if (parentId && childNode) {
+          childNode.parentId = parentId;
+          vp.setObjectParent(childId, parentId, false);
+        }
+      });
+      pendingLookAts.forEach(({ nodeId, targetRefId }) => {
+        const targetId = refToNodeId.get(targetRefId);
+        const node = nodeById.get(nodeId);
+        if (targetId && node) {
+          node.lookAtTargetId = targetId;
+        }
       });
 
       const nextEnv: EnvironmentPreset = bp.environment ?? 'studio_dark';
@@ -1274,6 +1379,8 @@ export default function App() {
       const vp = viewportRef.current;
       if (!vp) return;
       vp.clearScene();
+      setStagedPoseNodeIds([]);
+      setStagedMaterialNodeIds([]);
 
       const restoredNodes: SceneNodeMeta[] = [];
       let camId: string | null = null;
@@ -1725,6 +1832,7 @@ export default function App() {
     (item: PersonalAssetItem) => {
       const vp = viewportRef.current;
       if (!vp) return;
+      pushSceneHistory('Tambah aset pribadi');
       const newId = makeId('paobj');
       const m = item.node.meta;
       const obj = rebuildObjectFromProjectNode(
@@ -1762,7 +1870,15 @@ export default function App() {
       window.setTimeout(() => viewportRef.current?.focusObject(newId), 40);
       showToast(`Aset "${item.name}" ditambahkan dari Pustaka Saya`);
     },
-    [cursor3D, plugins, showToast, syncLightObjectProps, webglCaps.isSoftwareGl, webglCaps.maxAniso]
+    [
+      cursor3D,
+      plugins,
+      pushSceneHistory,
+      showToast,
+      syncLightObjectProps,
+      webglCaps.isSoftwareGl,
+      webglCaps.maxAniso,
+    ]
   );
 
   const handleImportPersonalAssetFile = useCallback(
@@ -1798,6 +1914,8 @@ export default function App() {
       const vp = viewportRef.current;
       if (!vp) return;
       vp.clearScene();
+      setStagedPoseNodeIds([]);
+      setStagedMaterialNodeIds([]);
 
       const nextNodes: SceneNodeMeta[] = [];
       let nextSelected: string | null = null;
@@ -1932,6 +2050,8 @@ export default function App() {
       const vp = viewportRef.current;
       if (!vp) return;
       vp.clearScene();
+      setStagedPoseNodeIds([]);
+      setStagedMaterialNodeIds([]);
       sceneUndoStackRef.current = [];
       sceneRedoStackRef.current = [];
       deletedObjectCacheRef.current.clear();
@@ -2044,17 +2164,74 @@ export default function App() {
   }, [plugins]);
 
   const selectedNode = nodes.find((n) => n.id === selectedId) || null;
+  const inspectorSelectedNode = React.useMemo(() => {
+    if (!selectedNode || studioMode !== 'animate' || selectedNode.keyframes.length === 0) {
+      return selectedNode;
+    }
+    const isStagedPose = stagedPoseNodeIds.includes(selectedNode.id);
+    const isStagedMat = stagedMaterialNodeIds.includes(selectedNode.id);
+    if (isStagedPose && isStagedMat) {
+      return selectedNode;
+    }
+    const ev = evaluateNodeAtTime(selectedNode, currentTime);
+    const preserveMultiPartColor =
+      selectedNode.kind === 'realistic' ||
+      selectedNode.assetKey === 'callout_3d' ||
+      selectedNode.assetKey === 'counter_3d' ||
+      selectedNode.assetKey === 'flow_arrow_3d';
+    const nextMaterial =
+      !isStagedMat && ev.hasMaterialTrack
+        ? {
+            ...selectedNode.material,
+            opacity: ev.opacity ?? selectedNode.material.opacity,
+            emissiveIntensity: ev.emissiveIntensity ?? selectedNode.material.emissiveIntensity,
+            color: !preserveMultiPartColor && ev.color ? ev.color : selectedNode.material.color,
+          }
+        : selectedNode.material;
+    return {
+      ...selectedNode,
+      position: isStagedPose ? selectedNode.position : ev.position,
+      rotation: isStagedPose ? selectedNode.rotation : ev.rotation,
+      scale: isStagedPose ? selectedNode.scale : ev.scale,
+      cameraTarget: isStagedPose
+        ? selectedNode.cameraTarget
+        : (ev.cameraTarget ?? selectedNode.cameraTarget),
+      cameraFov: isStagedPose
+        ? selectedNode.cameraFov
+        : (ev.cameraFov ?? selectedNode.cameraFov),
+      material: nextMaterial,
+    };
+  }, [selectedNode, studioMode, stagedPoseNodeIds, stagedMaterialNodeIds, currentTime]);
 
   // Insert / Update keyframe helper
   const insertKeyframeAt = useCallback(
     (nodeId: string, time: number, pos?: Vec3Tuple, rot?: Vec3Tuple, scl?: Vec3Tuple) => {
       const snappedT = Number(Math.max(0, Math.min(duration, time)).toFixed(2));
+      const isStaged = stagedPoseNodeIdsRef.current.includes(nodeId);
+      const isStagedMat = stagedMaterialNodeIdsRef.current.includes(nodeId);
+      setStagedPoseNodeIds((prev) =>
+        prev.includes(nodeId) ? prev.filter((x) => x !== nodeId) : prev
+      );
+      setStagedMaterialNodeIds((prev) =>
+        prev.includes(nodeId) ? prev.filter((x) => x !== nodeId) : prev
+      );
       setNodes((prev) =>
         prev.map((n) => {
           if (n.id !== nodeId) return n;
-          const p = pos || n.position;
-          const r = rot || n.rotation;
-          const s = scl || n.scale;
+          const needsEval =
+            n.keyframes.length > 0 && ((!pos && !rot && !scl && !isStaged) || !isStagedMat);
+          const ev = needsEval ? evaluateNodeAtTime(n, snappedT) : null;
+          const p = pos || (!isStaged ? ev?.position : undefined) || n.position;
+          const r = rot || (!isStaged ? ev?.rotation : undefined) || n.rotation;
+          const s = scl || (!isStaged ? ev?.scale : undefined) || n.scale;
+          const camTarget =
+            n.kind === 'camera'
+              ? ((!isStaged ? ev?.cameraTarget : undefined) ?? n.cameraTarget)
+              : undefined;
+          const camFov =
+            n.kind === 'camera'
+              ? ((!isStaged ? ev?.cameraFov : undefined) ?? n.cameraFov)
+              : undefined;
           const isWidgetOrRich =
             n.kind === 'camera' ||
             n.kind === 'light' ||
@@ -2065,9 +2242,20 @@ export default function App() {
           const matFields = isWidgetOrRich
             ? {}
             : {
-                opacity: n.material.opacity,
-                emissiveIntensity: n.material.emissiveIntensity,
-                color: n.kind !== 'realistic' ? n.material.color : undefined,
+                opacity:
+                  !isStagedMat && ev?.hasMaterialTrack && ev.opacity !== undefined
+                    ? ev.opacity
+                    : n.material.opacity,
+                emissiveIntensity:
+                  !isStagedMat && ev?.hasMaterialTrack && ev.emissiveIntensity !== undefined
+                    ? ev.emissiveIntensity
+                    : n.material.emissiveIntensity,
+                color:
+                  n.kind !== 'realistic'
+                    ? !isStagedMat && ev?.hasMaterialTrack && ev.color
+                      ? ev.color
+                      : n.material.color
+                    : undefined,
               };
           const existingIdx = n.keyframes.findIndex((k) => Math.abs(k.time - snappedT) < 0.04);
           if (existingIdx >= 0) {
@@ -2078,8 +2266,8 @@ export default function App() {
               rotation: r,
               scale: s,
               ...matFields,
-              cameraTarget: n.kind === 'camera' ? n.cameraTarget : undefined,
-              cameraFov: n.kind === 'camera' ? n.cameraFov : undefined,
+              cameraTarget: camTarget,
+              cameraFov: camFov,
             };
             return { ...n, keyframes: copy };
           }
@@ -2090,8 +2278,8 @@ export default function App() {
             rotation: r,
             scale: s,
             ...matFields,
-            cameraTarget: n.kind === 'camera' ? n.cameraTarget : undefined,
-            cameraFov: n.kind === 'camera' ? n.cameraFov : undefined,
+            cameraTarget: camTarget,
+            cameraFov: camFov,
             easing: 'easeInOut',
           };
           return { ...n, keyframes: [...n.keyframes, kf].sort((a, b) => a.time - b.time) };
@@ -2190,9 +2378,6 @@ export default function App() {
     lastSelectedIdRef.current = null;
   }, []);
 
-  const cloneNodesSnapshot = (list: SceneNodeMeta[]): SceneNodeMeta[] =>
-    JSON.parse(JSON.stringify(list)) as SceneNodeMeta[];
-
   const cacheObjectForUndo = useCallback((id: string) => {
     const obj = viewportRef.current?.getObject(id);
     if (!obj) return;
@@ -2204,33 +2389,20 @@ export default function App() {
     }
   }, []);
 
-  const pushSceneHistory = useCallback((label: string, debounceMs = 0) => {
-    const now = Date.now();
-    if (debounceMs > 0 && now - lastDebouncedHistoryAtRef.current < debounceMs) {
-      return;
-    }
-    if (debounceMs > 0) {
-      lastDebouncedHistoryAtRef.current = now;
-    } else {
-      lastDebouncedHistoryAtRef.current = 0;
-    }
-    const snap = {
-      nodes: cloneNodesSnapshot(nodesRef.current),
-      selectedId: selectedIdRef.current,
-      selectedIds: [...selectedIdsRef.current],
-      label,
-    };
-    const stack = sceneUndoStackRef.current;
-    stack.push(snap);
-    if (stack.length > 40) stack.shift();
-    sceneRedoStackRef.current = [];
-    setHistoryCounts({ undo: stack.length, redo: 0 });
-  }, []);
-
   const applySceneSnapshot = useCallback(
-    (snap: { nodes: SceneNodeMeta[]; selectedId: string | null; selectedIds: string[]; label: string }) => {
+    (snap: {
+      nodes: SceneNodeMeta[];
+      selectedId: string | null;
+      selectedIds: string[];
+      studioMode?: StudioMode;
+      label: string;
+    }) => {
       const vp = viewportRef.current;
       if (!vp) return;
+      setStagedPoseNodeIds([]);
+      setStagedMaterialNodeIds([]);
+      setSelectedFaceIndices([]);
+      setSelectedVertexIds([]);
 
       const targetIds = new Set(snap.nodes.map((n) => n.id));
       // Cache & remove any currently live objects absent from the snapshot
@@ -2301,6 +2473,11 @@ export default function App() {
       setSelectedIds([...snap.selectedIds]);
       setSelectedId(snap.selectedId);
       lastSelectedIdRef.current = snap.selectedId;
+      if (snap.studioMode) {
+        setStudioMode(snap.studioMode);
+      } else if (!snap.selectedId && studioModeRef.current !== 'animate') {
+        setStudioMode('animate');
+      }
       vp.requestRender();
     },
     [cacheObjectForUndo, currentTime, webglCaps.isSoftwareGl, webglCaps.maxAniso]
@@ -2331,6 +2508,7 @@ export default function App() {
       nodes: cloneNodesSnapshot(nodesRef.current),
       selectedId: selectedIdRef.current,
       selectedIds: [...selectedIdsRef.current],
+      studioMode: studioModeRef.current,
       label: prevSnap.label,
     });
     if (sceneRedoStackRef.current.length > 40) sceneRedoStackRef.current.shift();
@@ -2351,6 +2529,7 @@ export default function App() {
       nodes: cloneNodesSnapshot(nodesRef.current),
       selectedId: selectedIdRef.current,
       selectedIds: [...selectedIdsRef.current],
+      studioMode: studioModeRef.current,
       label: nextSnap.label,
     });
     if (sceneUndoStackRef.current.length > 40) sceneUndoStackRef.current.shift();
@@ -2544,6 +2723,131 @@ export default function App() {
     [selectedId, nodes, pushSceneHistory, cacheObjectForUndo, showToast]
   );
 
+  const handleSetNodeParent = useCallback(
+    (childId: string, parentId: string | null) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const all = nodesRef.current;
+      const childMeta = all.find((n) => n.id === childId);
+      if (!childMeta || childId === parentId) return;
+      if ((childMeta.parentId ?? null) === parentId) return;
+
+      if (parentId) {
+        let cursor: string | undefined = parentId;
+        const visited = new Set<string>();
+        while (cursor && !visited.has(cursor)) {
+          if (cursor === childId) {
+            showToast('Tidak dapat menempelkan objek ke turunannya sendiri.');
+            return;
+          }
+          visited.add(cursor);
+          cursor = all.find((n) => n.id === cursor)?.parentId;
+        }
+      }
+
+      pushSceneHistory(parentId ? 'Pasang Parent Objek' : 'Lepas Parent Objek');
+      const tf = vp.setObjectParent(childId, parentId, true);
+      if (!tf) return;
+
+      const parentName = parentId
+        ? all.find((n) => n.id === parentId)?.name ?? 'Induk'
+        : 'Scene Utama';
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.id !== childId) return n;
+          return {
+            ...n,
+            parentId: parentId ?? undefined,
+            position: tf.position,
+            rotation: tf.rotation,
+            scale: tf.scale,
+          };
+        })
+      );
+      showToast(
+        parentId
+          ? `"${childMeta.name}" ditempel ke "${parentName}"`
+          : `"${childMeta.name}" dilepas ke Scene Utama`
+      );
+    },
+    [pushSceneHistory, showToast]
+  );
+
+  const handleShiftPivot = useCallback(
+    (nodeId: string, mode: 'cursor3d' | 'top' | 'center' | 'bottom') => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const meta = nodesRef.current.find((n) => n.id === nodeId);
+      const obj = vp.getObject(nodeId);
+      if (!meta || !obj) return;
+
+      let targetWorld: Vec3Tuple = cursor3D;
+      if (mode !== 'cursor3d') {
+        const localB = vp.getObjectLocalBounds(nodeId);
+        if (!localB) {
+          showToast('Objek ini tidak memiliki geometri untuk dipindah pivotnya.');
+          return;
+        }
+        const localPt: Vec3Tuple =
+          mode === 'top'
+            ? [localB.center[0], localB.max[1], localB.center[2]]
+            : mode === 'bottom'
+            ? [localB.center[0], localB.min[1], localB.center[2]]
+            : localB.center;
+        obj.updateMatrixWorld(true);
+        const wp = new THREE.Vector3(localPt[0], localPt[1], localPt[2]).applyMatrix4(obj.matrixWorld);
+        targetWorld = [wp.x, wp.y, wp.z];
+      }
+
+      pushSceneHistory('Pindah Titik Pivot');
+      const oldPos: Vec3Tuple = [obj.position.x, obj.position.y, obj.position.z];
+      const res = vp.shiftObjectPivotToWorld(nodeId, targetWorld);
+      if (!res) return;
+
+      const dPos: Vec3Tuple = [
+        res.position[0] - oldPos[0],
+        res.position[1] - oldPos[1],
+        res.position[2] - oldPos[2],
+      ];
+
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.id !== nodeId) return n;
+          const prevPivot = n.pivotOffset ?? [0, 0, 0];
+          const nextPivot: Vec3Tuple = [
+            Number((prevPivot[0] + res.pivotDelta[0]).toFixed(4)),
+            Number((prevPivot[1] + res.pivotDelta[1]).toFixed(4)),
+            Number((prevPivot[2] + res.pivotDelta[2]).toFixed(4)),
+          ];
+          return {
+            ...n,
+            position: res.position,
+            pivotOffset: nextPivot,
+            keyframes: n.keyframes.map((k) => ({
+              ...k,
+              position: k.position
+                ? ([
+                    Number((k.position[0] + dPos[0]).toFixed(3)),
+                    Number((k.position[1] + dPos[1]).toFixed(3)),
+                    Number((k.position[2] + dPos[2]).toFixed(3)),
+                  ] as Vec3Tuple)
+                : undefined,
+            })),
+          };
+        })
+      );
+
+      const labelMap = {
+        cursor3d: '3D Cursor',
+        top: 'Engsel Atas',
+        center: 'Tengah Objek',
+        bottom: 'Engsel Bawah',
+      } as const;
+      showToast(`Titik pivot dipindah ke ${labelMap[mode]}`);
+    },
+    [cursor3D, pushSceneHistory, showToast]
+  );
+
   const handleBatchDelete = useCallback(() => {
     const rawTargets = selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
     if (rawTargets.length === 0) return;
@@ -2554,7 +2858,15 @@ export default function App() {
       cacheObjectForUndo(id);
       viewportRef.current?.removeObject(id);
     });
-    setNodes((prev) => prev.filter((n) => !targetSet.has(n.id)));
+    setNodes((prev) =>
+      prev
+        .filter((n) => !targetSet.has(n.id))
+        .map((n) =>
+          n.lookAtTargetId && targetSet.has(n.lookAtTargetId)
+            ? { ...n, lookAtTargetId: undefined }
+            : n
+        )
+    );
     multiSelectSyncSkipRef.current = true;
     setSelectedIds([]);
     setSelectedId(null);
@@ -2709,6 +3021,10 @@ export default function App() {
         e.preventDefault();
         if (shortcutsOpen) {
           setShortcutsOpen(false);
+          return;
+        }
+        if (aiPromptOpen) {
+          setAiPromptOpen(false);
           return;
         }
         if (exportOpen) {
@@ -2879,6 +3195,17 @@ export default function App() {
           setTimelineCollapsed(next);
           return next;
         });
+      } else if ((e.key === 'Delete' || e.key === 'Backspace' || e.key === 'x' || e.key === 'X') && studioMode === 'model_edit' && selectedId) {
+        if (editSubMode === 'face' && selectedFaceIndices.length > 0) {
+          e.preventDefault();
+          handleMeshOpRef.current('delete_face');
+        } else if (editSubMode === 'vertex' && selectedVertexIds.length > 0) {
+          e.preventDefault();
+          handleMeshOpRef.current('delete_vertices');
+        } else if (editSubMode === 'edge' && selectedVertexIds.length >= 2) {
+          e.preventDefault();
+          handleMeshOpRef.current('delete_edges');
+        }
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && (selectedIds.length > 0 || selectedId) && studioMode === 'animate') {
         handleBatchDelete();
       }
@@ -2899,6 +3226,7 @@ export default function App() {
     placeCursorMode,
     showHomeScreen,
     shortcutsOpen,
+    aiPromptOpen,
     exportOpen,
     projectModalOpen,
     pluginOpen,
@@ -2960,12 +3288,20 @@ export default function App() {
   const handleTransformCommit = useCallback(
     (id: string, pos: Vec3Tuple, rot: Vec3Tuple, scl: Vec3Tuple) => {
       pushSceneHistory('Transform objek');
+      const hasExistingKfs = (nodesRef.current.find((n) => n.id === id)?.keyframes.length ?? 0) > 0;
       setNodes((prev) =>
         prev.map((n) => (n.id === id ? { ...n, position: pos, rotation: rot, scale: scl } : n))
       );
       if (autoKey) {
         insertKeyframeAt(id, currentTime, pos, rot, scl);
         showToast(`Auto-Key terekam pada ${currentTime.toFixed(2)}s`);
+      } else {
+        setStagedPoseNodeIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        if (hasExistingKfs) {
+          showToast(
+            `Posisi sementara pada ${currentTime.toFixed(2)}s — tekan I atau klik + Keyframe untuk menyimpan`
+          );
+        }
       }
     },
     [autoKey, currentTime, insertKeyframeAt, pushSceneHistory, showToast]
@@ -2987,6 +3323,17 @@ export default function App() {
           insertKeyframeAt(u.id, currentTime, u.position, u.rotation, u.scale)
         );
         showToast(`Auto-Key terekam untuk ${updates.length} objek pada ${currentTime.toFixed(2)}s`);
+      } else {
+        const ids = updates.map((u) => u.id);
+        setStagedPoseNodeIds((prev) => Array.from(new Set([...prev, ...ids])));
+        const anyHasKfs = updates.some(
+          (u) => (nodesRef.current.find((n) => n.id === u.id)?.keyframes.length ?? 0) > 0
+        );
+        if (anyHasKfs) {
+          showToast(
+            `Posisi sementara pada ${currentTime.toFixed(2)}s — tekan I atau klik + Keyframe untuk menyimpan`
+          );
+        }
       }
     },
     [autoKey, currentTime, insertKeyframeAt, pushSceneHistory, showToast]
@@ -2994,10 +3341,45 @@ export default function App() {
 
   const handleUpdateNodeMeta = useCallback((id: string, patch: Partial<SceneNodeMeta>) => {
     pushSceneHistory('Ubah properti objek', 400);
+    const hasTransformPatch =
+      patch.position !== undefined ||
+      patch.rotation !== undefined ||
+      patch.scale !== undefined ||
+      patch.cameraTarget !== undefined ||
+      patch.cameraFov !== undefined;
+    if (hasTransformPatch && !autoKey) {
+      setStagedPoseNodeIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    }
+    const prevNode = nodesRef.current.find((n) => n.id === id);
+    const prevEv =
+      hasTransformPatch &&
+      prevNode &&
+      prevNode.keyframes.length > 0 &&
+      studioMode === 'animate' &&
+      !stagedPoseNodeIdsRef.current.includes(id)
+        ? evaluateNodeAtTime(prevNode, currentTimeRef.current)
+        : null;
+    const effectivePatch: Partial<SceneNodeMeta> = prevEv
+      ? {
+          position: prevEv.position,
+          rotation: prevEv.rotation,
+          scale: prevEv.scale,
+          ...(prevNode?.kind === 'camera'
+            ? {
+                cameraTarget: prevEv.cameraTarget ?? prevNode.cameraTarget,
+                cameraFov: prevEv.cameraFov ?? prevNode.cameraFov,
+              }
+            : {}),
+          ...patch,
+        }
+      : patch;
+    const nextPos = effectivePatch.position ?? prevNode?.position;
+    const nextRot = effectivePatch.rotation ?? prevNode?.rotation;
+    const nextScl = effectivePatch.scale ?? prevNode?.scale;
     setNodes((prev) =>
       prev.map((n) => {
         if (n.id !== id) return n;
-        const updated = { ...n, ...patch };
+        const updated = { ...n, ...effectivePatch };
         const obj = viewportRef.current?.getObject(id);
         if (obj) {
           obj.position.set(updated.position[0], updated.position[1], updated.position[2]);
@@ -3026,25 +3408,109 @@ export default function App() {
               if (bm && bm.isMeshBasicMaterial) bm.color.set(updated.lightColor);
             }
           });
-          if (patch.customCallout) {
-            updateCallout3DTexture(obj, patch.customCallout);
+          if (effectivePatch.customCallout) {
+            updateCallout3DTexture(obj, effectivePatch.customCallout);
           }
-          if (patch.customCounter) {
-            updateAnimatedCounterAtTime(obj, patch.customCounter, currentTimeRef.current);
+          if (effectivePatch.customCounter) {
+            updateAnimatedCounterAtTime(obj, effectivePatch.customCounter, currentTimeRef.current);
           }
         }
         return updated;
       })
     );
+    if (hasTransformPatch && autoKey && studioMode === 'animate' && nextPos && nextRot && nextScl) {
+      insertKeyframeAt(id, currentTimeRef.current, nextPos, nextRot, nextScl);
+    }
     viewportRef.current?.requestRender();
-  }, [webglCaps.isSoftwareGl]);
+  }, [autoKey, insertKeyframeAt, studioMode, webglCaps.isSoftwareGl]);
 
   const handleUpdateMaterial = useCallback(
     (id: string, patch: Partial<StudioMaterialConfig>) => {
+      pushSceneHistory('Ubah material objek', 400);
+      const prevNode = nodesRef.current.find((n) => n.id === id);
+      const prevEv =
+        prevNode &&
+        prevNode.keyframes.length > 0 &&
+        studioMode === 'animate' &&
+        !stagedMaterialNodeIdsRef.current.includes(id)
+          ? evaluateNodeAtTime(prevNode, currentTimeRef.current)
+          : null;
+      const preserveMultiPartColor =
+        prevNode?.kind === 'realistic' ||
+        prevNode?.assetKey === 'callout_3d' ||
+        prevNode?.assetKey === 'counter_3d' ||
+        prevNode?.assetKey === 'flow_arrow_3d';
+      const baseMaterial: StudioMaterialConfig | undefined = prevNode
+        ? {
+            ...prevNode.material,
+            ...(prevEv?.hasMaterialTrack
+              ? {
+                  opacity: prevEv.opacity ?? prevNode.material.opacity,
+                  emissiveIntensity:
+                    prevEv.emissiveIntensity ?? prevNode.material.emissiveIntensity,
+                  color:
+                    !preserveMultiPartColor && prevEv.color
+                      ? prevEv.color
+                      : prevNode.material.color,
+                }
+              : {}),
+          }
+        : undefined;
+      const effectivePatch: Partial<StudioMaterialConfig> = { ...patch };
+      if (
+        effectivePatch.emissiveIntensity !== undefined &&
+        effectivePatch.emissiveIntensity > 0 &&
+        effectivePatch.emissive === undefined &&
+        baseMaterial &&
+        baseMaterial.emissive.toLowerCase() === '#000000'
+      ) {
+        effectivePatch.emissive =
+          baseMaterial.color && baseMaterial.color.toLowerCase() !== '#000000'
+            ? baseMaterial.color
+            : '#ffffff';
+      }
+
+      const touchesAnimatedField =
+        effectivePatch.color !== undefined ||
+        effectivePatch.opacity !== undefined ||
+        effectivePatch.emissiveIntensity !== undefined;
+
+      let shouldStageMaterial = false;
+      if (prevNode && prevNode.keyframes.length > 0 && touchesAnimatedField) {
+        if (autoKey && studioMode === 'animate') {
+          stagedMaterialNodeIdsRef.current = stagedMaterialNodeIdsRef.current.includes(id)
+            ? stagedMaterialNodeIdsRef.current
+            : [...stagedMaterialNodeIdsRef.current, id];
+        } else {
+          const isFieldAnimated = (field: 'color' | 'opacity' | 'emissiveIntensity') => {
+            const vals = new Set(
+              prevNode.keyframes
+                .map((k) => k[field])
+                .filter((v) => v !== undefined)
+            );
+            return vals.size > 1;
+          };
+          shouldStageMaterial =
+            (effectivePatch.opacity !== undefined && isFieldAnimated('opacity')) ||
+            (effectivePatch.emissiveIntensity !== undefined &&
+              isFieldAnimated('emissiveIntensity')) ||
+            (effectivePatch.color !== undefined &&
+              !preserveMultiPartColor &&
+              isFieldAnimated('color'));
+        }
+      }
+
+      if (shouldStageMaterial) {
+        setStagedMaterialNodeIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      }
+
       setNodes((prev) =>
         prev.map((n) => {
           if (n.id !== id) return n;
-          const nextMat = { ...n.material, ...patch };
+          const nextMat: StudioMaterialConfig = {
+            ...(baseMaterial ?? n.material),
+            ...effectivePatch,
+          };
           const obj = viewportRef.current?.getObject(id);
           if (obj) {
             applyMaterialConfigToObject(
@@ -3052,15 +3518,51 @@ export default function App() {
               nextMat,
               webglCaps.isSoftwareGl,
               webglCaps.maxAniso,
-              n.kind !== 'realistic' || patch.color !== undefined || patch.texturePreset !== undefined
+              n.kind !== 'realistic',
+              effectivePatch
             );
           }
-          return { ...n, material: nextMat };
+
+          let nextKeyframes = n.keyframes;
+          if (n.keyframes.length > 0 && touchesAnimatedField && !(autoKey && studioMode === 'animate')) {
+            const isUniformField = (field: 'color' | 'opacity' | 'emissiveIntensity') => {
+              const vals = new Set(
+                n.keyframes
+                  .map((k) => k[field])
+                  .filter((v) => v !== undefined)
+              );
+              return vals.size <= 1;
+            };
+            const syncOpacity =
+              effectivePatch.opacity !== undefined && isUniformField('opacity');
+            const syncEmissive =
+              effectivePatch.emissiveIntensity !== undefined &&
+              isUniformField('emissiveIntensity');
+            const syncColor =
+              effectivePatch.color !== undefined &&
+              n.kind !== 'realistic' &&
+              isUniformField('color');
+            if (syncOpacity || syncEmissive || syncColor) {
+              nextKeyframes = n.keyframes.map((k) => ({
+                ...k,
+                ...(syncOpacity ? { opacity: nextMat.opacity } : {}),
+                ...(syncEmissive ? { emissiveIntensity: nextMat.emissiveIntensity } : {}),
+                ...(syncColor ? { color: nextMat.color } : {}),
+              }));
+            }
+          }
+
+          return { ...n, material: nextMat, keyframes: nextKeyframes };
         })
       );
+
+      if (autoKey && studioMode === 'animate' && touchesAnimatedField && prevNode && prevNode.keyframes.length > 0) {
+        insertKeyframeAt(id, currentTimeRef.current);
+      }
+
       viewportRef.current?.requestRender();
     },
-    [webglCaps]
+    [autoKey, insertKeyframeAt, pushSceneHistory, studioMode, webglCaps]
   );
 
   const handleImportFiles = useCallback(
@@ -3094,6 +3596,7 @@ export default function App() {
 
         try {
           const res = await importThreeAssetFromFile(file);
+          pushSceneHistory('Impor objek 3D');
           const id = makeId('imp');
           const offsetPos: Vec3Tuple = [dropPos[0] + i * 1.2, dropPos[1], dropPos[2]];
           res.object.position.set(offsetPos[0], offsetPos[1], offsetPos[2]);
@@ -3123,12 +3626,13 @@ export default function App() {
         }
       }
     },
-    [showToast, handleLoadProjectData]
+    [showToast, handleLoadProjectData, pushSceneHistory]
   );
 
   const handleImportUrl = useCallback(
     async (url: string) => {
       const res = await importThreeAssetFromUrl(url);
+      pushSceneHistory('Impor objek URL');
       const id = makeId('url');
       const pos: Vec3Tuple = [...cursor3D];
       res.object.position.set(pos[0], pos[1], pos[2]);
@@ -3154,11 +3658,12 @@ export default function App() {
       window.setTimeout(() => viewportRef.current?.focusObject(id), 40);
       showToast(`Aset "${res.name}" dimuat dari URL`);
     },
-    [showToast, cursor3D]
+    [showToast, cursor3D, pushSceneHistory]
   );
 
   const handleGenerateSketchModel = useCallback(
     (pts: Point2D[], opts: SketchBuildOptions, name: string) => {
+      pushSceneHistory('Buat model sketsa');
       const geo = buildGeometryFrom2DSketch(pts, opts);
       const matCfg: StudioMaterialConfig = {
         ...DEFAULT_MATERIAL_CONFIG,
@@ -3202,11 +3707,12 @@ export default function App() {
       window.setTimeout(() => viewportRef.current?.focusObject(id), 40);
       showToast(`Model "${name}" (${opts.mode}) dibuat!`);
     },
-    [showToast, cursor3D]
+    [showToast, cursor3D, pushSceneHistory]
   );
 
   const handleQuickCreateManualMesh = useCallback(
     (starter: ManualStarterKind) => {
+      pushSceneHistory('Buat model manual');
       const geo = createManualStarterGeometry(starter);
       const labelMap: Record<ManualStarterKind, string> = {
         cube: 'Model Kubus Manual',
@@ -3262,11 +3768,12 @@ export default function App() {
       window.setTimeout(() => viewportRef.current?.focusObject(id), 40);
       showToast(`${labelMap[starter]} dibuat di 3D Cursor — langsung edit!`);
     },
-    [showToast, cursor3D]
+    [showToast, cursor3D, pushSceneHistory]
   );
 
   const handleCommitPolyDraw = useCallback(() => {
     if (polyDrawPoints.length < 2) return;
+    pushSceneHistory('Buat model Poly-Pen');
     const vecs = polyDrawPoints.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
     const geo = buildGeometryFrom3DPoints(vecs, polyDrawOutput, polyDrawParam);
     const matCfg: StudioMaterialConfig = {
@@ -3308,7 +3815,7 @@ export default function App() {
     setStudioMode('model_edit');
     setEditSubMode('vertex');
     showToast('Model Poly-Pen 3D berhasil dibuat!');
-  }, [polyDrawPoints, polyDrawOutput, polyDrawParam, showToast]);
+  }, [polyDrawPoints, polyDrawOutput, polyDrawParam, pushSceneHistory, showToast]);
 
   const handleJoinNodeWith = useCallback(
     (otherNodeId: string) => {
@@ -3320,6 +3827,7 @@ export default function App() {
         showToast('Pastikan kedua objek memiliki mesh 3D yang valid.');
         return;
       }
+      pushSceneHistory('Gabung mesh');
       viewportRef.current?.pushGeoSnapshot(selectedId);
       const merged = mergeObjectsToGeometry(primaryObj, [otherObj]);
       primaryMesh.geometry.dispose();
@@ -3358,6 +3866,19 @@ export default function App() {
         op === 'delete_face';
       if (needsFaces && selectedFaceIndices.length === 0) {
         showToast('Klik salah satu bidang (face) di mode Edit Mesh terlebih dahulu.');
+        return;
+      }
+
+      if ((op === 'delete_vertices' || op === 'dissolve_vertices') && selectedVertexIds.length === 0) {
+        showToast('Pilih minimal 1 vertex di mode Edit Mesh terlebih dahulu.');
+        return;
+      }
+      if (op === 'merge_vertices' && selectedVertexIds.length < 2) {
+        showToast('Pilih minimal 2 vertex (Shift+Klik) untuk digabung.');
+        return;
+      }
+      if ((op === 'delete_edges' || op === 'collapse_edges') && selectedVertexIds.length < 2) {
+        showToast('Pilih minimal 1 rusuk (edge) di mode Edit Mesh terlebih dahulu.');
         return;
       }
 
@@ -3423,11 +3944,90 @@ export default function App() {
         setSelectedFaceIndices([]);
         showToast('Face dipilih disubdivisi ×4');
       } else if (op === 'delete_face') {
+        const prevTris = mesh.geometry.index
+          ? mesh.geometry.index.count / 3
+          : mesh.geometry.attributes.position.count / 3;
         const nextGeo = deleteSelectedFaces(mesh.geometry, selectedFaceIndices);
+        const nextTris = nextGeo.attributes.position.count / 3;
+        if (nextTris >= prevTris) {
+          nextGeo.dispose();
+          showToast('Minimal 1 segitiga harus tersisa pada mesh.');
+          return;
+        }
         mesh.geometry.dispose();
         mesh.geometry = nextGeo;
         setSelectedFaceIndices([]);
         showToast('Face dihapus');
+      } else if (op === 'delete_vertices') {
+        const prevTris = mesh.geometry.index
+          ? mesh.geometry.index.count / 3
+          : mesh.geometry.attributes.position.count / 3;
+        const nextGeo = deleteSelectedVertices(mesh.geometry, selectedVertexIds);
+        const nextTris = nextGeo.attributes.position.count / 3;
+        if (nextTris >= prevTris) {
+          nextGeo.dispose();
+          showToast('Minimal 1 segitiga harus tersisa pada mesh.');
+          return;
+        }
+        mesh.geometry.dispose();
+        mesh.geometry = nextGeo;
+        showToast('Vertex & face terhubung dihapus');
+      } else if (op === 'dissolve_vertices') {
+        const prevTris = mesh.geometry.index
+          ? mesh.geometry.index.count / 3
+          : mesh.geometry.attributes.position.count / 3;
+        const nextGeo = dissolveSelectedVertices(mesh.geometry, selectedVertexIds);
+        const nextTris = nextGeo.attributes.position.count / 3;
+        if (nextTris >= prevTris) {
+          nextGeo.dispose();
+          showToast('Tidak dapat men-dissolve seluruh mesh (minimal 1 segitiga).');
+          return;
+        }
+        mesh.geometry.dispose();
+        mesh.geometry = nextGeo;
+        showToast('Vertex di-dissolve & bidang disambung ulang');
+      } else if (op === 'merge_vertices') {
+        const prevTris = mesh.geometry.index
+          ? mesh.geometry.index.count / 3
+          : mesh.geometry.attributes.position.count / 3;
+        const nextGeo = mergeSelectedVertices(mesh.geometry, selectedVertexIds);
+        const nextTris = nextGeo.attributes.position.count / 3;
+        if (nextTris >= prevTris) {
+          nextGeo.dispose();
+          showToast('Minimal 1 segitiga harus tersisa pada mesh.');
+          return;
+        }
+        mesh.geometry.dispose();
+        mesh.geometry = nextGeo;
+        showToast('Vertex terpilih digabung ke titik tengah');
+      } else if (op === 'delete_edges') {
+        const prevTris = mesh.geometry.index
+          ? mesh.geometry.index.count / 3
+          : mesh.geometry.attributes.position.count / 3;
+        const nextGeo = deleteSelectedEdges(mesh.geometry, selectedVertexIds);
+        const nextTris = nextGeo.attributes.position.count / 3;
+        if (nextTris >= prevTris) {
+          nextGeo.dispose();
+          showToast('Pilih rusuk yang valid & sisakan minimal 1 segitiga.');
+          return;
+        }
+        mesh.geometry.dispose();
+        mesh.geometry = nextGeo;
+        showToast('Rusuk & face terkait dihapus');
+      } else if (op === 'collapse_edges') {
+        const prevTris = mesh.geometry.index
+          ? mesh.geometry.index.count / 3
+          : mesh.geometry.attributes.position.count / 3;
+        const nextGeo = collapseSelectedEdges(mesh.geometry, selectedVertexIds);
+        const nextTris = nextGeo.attributes.position.count / 3;
+        if (nextTris >= prevTris) {
+          nextGeo.dispose();
+          showToast('Pilih rusuk yang valid & sisakan minimal 1 segitiga.');
+          return;
+        }
+        mesh.geometry.dispose();
+        mesh.geometry = nextGeo;
+        showToast('Rusuk di-collapse tanpa meninggalkan lubang');
       } else if (op === 'flip_normals') {
         const nextGeo = flipFaceNormals(mesh.geometry, selectedFaceIndices);
         mesh.geometry.dispose();
@@ -3435,6 +4035,9 @@ export default function App() {
         showToast('Normal permukaan dibalik');
       } else if (op === 'center_pivot') {
         centerAndGroundGeometry(mesh.geometry);
+        setNodes((prev) =>
+          prev.map((n) => (n.id === selectedId ? { ...n, pivotOffset: undefined } : n))
+        );
         showToast('Pivot disetel ke dasar tengah');
       }
 
@@ -3443,13 +4046,23 @@ export default function App() {
       viewportRef.current?.refreshEditHandles();
       viewportRef.current?.requestRender();
     },
-    [selectedId, selectedFaceIndices, extrudeDist, insetRatio, showToast, markNodeCustomGeometry]
+    [
+      selectedId,
+      selectedFaceIndices,
+      selectedVertexIds,
+      extrudeDist,
+      insetRatio,
+      showToast,
+      markNodeCustomGeometry,
+    ]
   );
+  handleMeshOpRef.current = handleMeshOp;
 
   const handleDuplicateNode = useCallback(
     (id: string) => {
       const orig = nodes.find((n) => n.id === id);
       if (!orig) return;
+      pushSceneHistory('Duplikat objek');
       const pos: Vec3Tuple = [orig.position[0] + 1.1, orig.position[1], orig.position[2] + 0.8];
       if (orig.kind === 'imported' || orig.kind === 'custom_mesh') {
         const origObj = viewportRef.current?.getObject(id);
@@ -3467,7 +4080,7 @@ export default function App() {
         spawnAsset(orig.assetKey, pos, [], `${orig.name} (Salinan)`);
       }
     },
-    [nodes, spawnAsset]
+    [nodes, pushSceneHistory, spawnAsset]
   );
 
   const handleDeleteNode = useCallback(
@@ -3479,7 +4092,15 @@ export default function App() {
         cacheObjectForUndo(rid);
         viewportRef.current?.removeObject(rid);
       });
-      setNodes((prev) => prev.filter((n) => !removeSet.has(n.id)));
+      setNodes((prev) =>
+        prev
+          .filter((n) => !removeSet.has(n.id))
+          .map((n) =>
+            n.lookAtTargetId && removeSet.has(n.lookAtTargetId)
+              ? { ...n, lookAtTargetId: undefined }
+              : n
+          )
+      );
       if (selectedId && removeSet.has(selectedId)) setSelectedId(null);
     },
     [selectedId, pushSceneHistory, collectWithDescendants, cacheObjectForUndo]
@@ -3666,6 +4287,22 @@ export default function App() {
 
         {/* Zone 3: Storyboard + Audio & Subtitle + AI Studio Director + Primary Export CTA */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setAiPromptMode('full_project');
+              setAiPromptOpen(true);
+            }}
+            title="Preview & Download Raw Prompt untuk AI Eksternal (Full Project & Script)"
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold text-xs whitespace-nowrap shrink-0 transition-colors ${
+              aiPromptOpen
+                ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                : 'bg-[#1a202e] hover:bg-[#242c3f] border-cyan-500/40 text-cyan-300'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            Prompt AI
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -4098,6 +4735,8 @@ export default function App() {
             subtitleConfig={subtitleConfig}
             audioClips={audioClips}
             effectsConfig={effectsConfig}
+            stagedPoseNodeIds={stagedPoseNodeIds}
+            stagedMaterialNodeIds={stagedMaterialNodeIds}
             screenPreview={screenPreview}
             currentTime={currentTime}
             duration={duration}
@@ -4124,6 +4763,7 @@ export default function App() {
             onTransformCommit={handleTransformCommit}
             onMultiTransformCommit={handleMultiTransformCommit}
             onDropAssetKey={(key, pos) => {
+              pushSceneHistory('Tambah objek');
               setCursor3D(pos);
               const isLight = key.endsWith('_light');
               const spawnPos: Vec3Tuple = isLight
@@ -4160,7 +4800,7 @@ export default function App() {
           collapsed={rightCollapsed}
           onToggleCollapse={() => setRightCollapsed((c) => !c)}
           nodes={nodes}
-          selectedNode={selectedNode}
+          selectedNode={inspectorSelectedNode}
           studioMode={studioMode}
           editSubMode={editSubMode}
           sculptBrush={sculptBrush}
@@ -4217,11 +4857,15 @@ export default function App() {
           onUndoGeo={() => {
             if (selectedId && viewportRef.current?.undoGeo(selectedId)) {
               showToast('Undo geometri');
+            } else {
+              handleSceneUndo();
             }
           }}
           onRedoGeo={() => {
             if (selectedId && viewportRef.current?.redoGeo(selectedId)) {
               showToast('Redo geometri');
+            } else {
+              handleSceneRedo();
             }
           }}
           onQuickCreateManualMesh={handleQuickCreateManualMesh}
@@ -4241,6 +4885,7 @@ export default function App() {
             setEffectsConfig((prev) => ({ ...prev, ...patch }))
           }
           onAddLight={(lightKey) => {
+            pushSceneHistory('Tambah lampu');
             spawnAsset(lightKey, [
               cursor3D[0],
               Number((cursor3D[1] + 3.5).toFixed(2)),
@@ -4254,6 +4899,9 @@ export default function App() {
           onGenerateSketchModel={handleGenerateSketchModel}
           onMeshOp={handleMeshOp}
           onExportSelected={handleExportSelectedModel}
+          cursor3D={cursor3D}
+          onSetNodeParent={handleSetNodeParent}
+          onShiftPivot={handleShiftPivot}
         />
       </div>
 
@@ -4315,6 +4963,8 @@ export default function App() {
           }
         }}
         onUpdateKeyframe={(nodeId, kfId, patch) => {
+          setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
+          setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
           setNodes((prev) =>
             prev.map((n) => {
               if (n.id !== nodeId) return n;
@@ -4326,6 +4976,8 @@ export default function App() {
           );
         }}
         onDeleteKeyframe={(nodeId, kfId) => {
+          setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
+          setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
           setNodes((prev) =>
             prev.map((n) =>
               n.id === nodeId ? { ...n, keyframes: n.keyframes.filter((k) => k.id !== kfId) } : n
@@ -4334,6 +4986,8 @@ export default function App() {
         }}
         onPasteKeyframe={(nodeId, kf) => {
           pushSceneHistory('Tempel keyframe');
+          setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
+          setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
           const t = Number(Math.max(0, Math.min(duration, kf.time)).toFixed(2));
           setNodes((prev) =>
             prev.map((n) => {
@@ -4352,6 +5006,8 @@ export default function App() {
         onApplyPreset={(nodeId, preset) => {
           const target = nodes.find((n) => n.id === nodeId);
           if (!target) return;
+          setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
+          setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
           const kfs = generateMotionPresetKeyframes(target, preset, duration);
           setNodes((prev) =>
             prev.map((n) => (n.id === nodeId ? { ...n, keyframes: kfs } : n))
@@ -4603,6 +5259,10 @@ export default function App() {
           autoSaveActiveCustomProject();
           loadSampleProject(id);
         }}
+        onOpenAiPrompt={() => {
+          setAiPromptMode('full_project');
+          setAiPromptOpen(true);
+        }}
       />
 
       {/* Home / Welcome Screen Overlay (editor stays mounted cleanly underneath for instant launch) */}
@@ -4804,6 +5464,10 @@ export default function App() {
         onClose={() => setScriptOpen(false)}
         canUndo={historyCounts.undo > 0}
         onUndoLastRun={() => handleSceneUndo()}
+        onOpenAiPrompt={() => {
+          setAiPromptMode('script');
+          setAiPromptOpen(true);
+        }}
         onRunScript={(code): ScriptExecutionResult => {
           const vp = viewportRef.current;
           if (!vp) {
@@ -4836,6 +5500,8 @@ export default function App() {
             getObject: (id) => vp.getObject(id),
             setObjectParent: (cid, pid, preserve = true) =>
               vp.setObjectParent(cid, pid, preserve),
+            shiftObjectPivotToWorld: (id, wp) => vp.shiftObjectPivotToWorld(id, wp),
+            getObjectLocalBounds: (id) => vp.getObjectLocalBounds(id),
             syncLightProps: (obj, node) => syncLightObjectProps(obj, node),
             commitNodes: (nextNodes, nextSelected) => {
               setNodes(nextNodes);
@@ -4871,6 +5537,19 @@ export default function App() {
           }
           return result;
         }}
+      />
+
+      {/* External LLM Raw Prompt Preview & Download Modal */}
+      <AiPromptModal
+        open={aiPromptOpen}
+        initialMode={aiPromptMode}
+        projectTitle={currentProjectTitle}
+        nodes={nodes}
+        storyboardScenes={storyboardScenes}
+        duration={duration}
+        environmentPreset={environmentPreset}
+        screenPreview={screenPreview}
+        onClose={() => setAiPromptOpen(false)}
       />
     </div>
   );

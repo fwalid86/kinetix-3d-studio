@@ -16,6 +16,9 @@ import {
   Sun,
   Plus,
   RotateCcw,
+  Link2,
+  Crosshair,
+  Eye,
 } from 'lucide-react';
 import {
   CharacterActionId,
@@ -103,6 +106,9 @@ interface InspectorSidebarProps {
   onGenerateSketchModel: (pts: Point2D[], opts: SketchBuildOptions, name: string) => void;
   onMeshOp: (op: MeshOperationId) => void;
   onExportSelected: (fmt: 'glb' | 'obj' | 'stl') => void;
+  cursor3D: Vec3Tuple;
+  onSetNodeParent: (childId: string, parentId: string | null) => void;
+  onShiftPivot: (nodeId: string, mode: 'cursor3d' | 'top' | 'center' | 'bottom') => void;
 }
 
 const TEXTURE_PRESETS: Array<{ id: ProceduralTextureId; label: string }> = [
@@ -182,6 +188,9 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   onGenerateSketchModel,
   onMeshOp,
   onExportSelected,
+  cursor3D,
+  onSetNodeParent,
+  onShiftPivot,
 }) => {
   const [tab, setTab] = useState<'properties' | 'lighting' | 'blender'>('lighting');
   const [joinTargetId, setJoinTargetId] = useState<string>('');
@@ -770,6 +779,120 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   </label>
                 )}
 
+                {(() => {
+                  const forbiddenParentIds = new Set<string>([selectedNode.id]);
+                  let added = true;
+                  while (added) {
+                    added = false;
+                    for (const n of nodes) {
+                      if (n.parentId && forbiddenParentIds.has(n.parentId) && !forbiddenParentIds.has(n.id)) {
+                        forbiddenParentIds.add(n.id);
+                        added = true;
+                      }
+                    }
+                  }
+                  const validParents = nodes.filter((n) => !forbiddenParentIds.has(n.id));
+                  const validTargets = nodes.filter((n) => n.id !== selectedNode.id);
+                  return (
+                    <div className="p-3 rounded-lg bg-[#171c28] border border-cyan-500/30 space-y-2.5">
+                      <div className="font-semibold text-cyan-300 flex items-center gap-1.5">
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>Hierarki & Target Pandang</span>
+                      </div>
+                      <label className="block space-y-1 text-[10px] text-slate-400">
+                        <span>Parent (Tempel ke Induk / Ikut Bergerak)</span>
+                        <select
+                          value={selectedNode.parentId ?? ''}
+                          onChange={(e) => onSetNodeParent(selectedNode.id, e.target.value || null)}
+                          className="w-full px-2 py-1.5 rounded bg-[#0d1017] border border-white/10 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400"
+                        >
+                          <option value="">-- Tidak Ada (Scene Utama) --</option>
+                          {validParents.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.kind === 'group' ? 'Grup' : p.kind})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block space-y-1 text-[10px] text-slate-400">
+                        <span className="flex items-center gap-1">
+                          <Eye className="w-3 h-3 text-amber-300" />
+                          Target Pandang Otomatis (LookAt +Z)
+                        </span>
+                        <select
+                          value={selectedNode.lookAtTargetId ?? ''}
+                          onChange={(e) =>
+                            onUpdateNodeMeta(selectedNode.id, {
+                              lookAtTargetId: e.target.value || undefined,
+                            })
+                          }
+                          className="w-full px-2 py-1.5 rounded bg-[#0d1017] border border-white/10 text-[11px] text-slate-100 focus:outline-none focus:border-amber-400"
+                        >
+                          <option value="">-- Nonaktif (Rotasi Manual) --</option>
+                          {validTargets.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {selectedNode.lookAtTargetId && (
+                        <div className="text-[10px] text-amber-200/80 leading-relaxed">
+                          Sumbu depan (+Z) objek terus menoleh mengikuti posisi target saat animasi atau saat target digeser.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {selectedNode.kind !== 'camera' && selectedNode.kind !== 'light' && selectedNode.kind !== 'group' && (
+                  <div className="p-3 rounded-lg bg-[#171c28] border border-amber-500/30 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-amber-300 flex items-center gap-1.5">
+                        <Crosshair className="w-3.5 h-3.5" />
+                        Titik Pivot / Engsel
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        Cursor ({cursor3D[0]}, {cursor3D[1]}, {cursor3D[2]})
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-400 leading-relaxed">
+                      Pindahkan titik tumpu putaran tanpa menggeser bentuk objek—misalnya ke pangkal bahu agar satu sisi menempel dan sisi lain bebas berayun.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onShiftPivot(selectedNode.id, 'cursor3d')}
+                      className="w-full py-1.5 px-2.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Crosshair className="w-3.5 h-3.5" />
+                      Pindah Pivot ke 3D Cursor
+                    </button>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onShiftPivot(selectedNode.id, 'top')}
+                        className="py-1 px-1.5 rounded bg-[#0d1017] hover:bg-white/10 border border-white/10 text-[10px] text-slate-200 font-medium transition-colors"
+                      >
+                        Engsel Atas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onShiftPivot(selectedNode.id, 'center')}
+                        className="py-1 px-1.5 rounded bg-[#0d1017] hover:bg-white/10 border border-white/10 text-[10px] text-slate-200 font-medium transition-colors"
+                      >
+                        Tengah
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onShiftPivot(selectedNode.id, 'bottom')}
+                        className="py-1 px-1.5 rounded bg-[#0d1017] hover:bg-white/10 border border-white/10 text-[10px] text-slate-200 font-medium transition-colors"
+                      >
+                        Engsel Bawah
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {selectedNode.kind === 'camera' ? (
                   <div className="p-3 rounded-lg bg-[#171c28] border border-sky-500/30 space-y-3">
                     <div className="font-semibold text-sky-300">Pengaturan Kamera Dinamis</div>
@@ -1218,6 +1341,69 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     <span className="font-mono text-slate-200 w-8 text-right">{proportionalRadius.toFixed(2)}</span>
                   </div>
 
+                  {/* Vertex Operations */}
+                  {editSubMode === 'vertex' && (
+                    <div className="p-2 rounded bg-[#0f131b] border border-sky-500/20 space-y-1.5">
+                      <div className="text-[10px] font-medium text-slate-300">Operasi Vertex</div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          disabled={selectedVertexIds.length === 0}
+                          onClick={() => onMeshOp('dissolve_vertices')}
+                          title="Hapus vertex sambil menyambung kembali bidang di sekitarnya"
+                          className="py-1.5 px-2 rounded bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold"
+                        >
+                          Dissolve Vertex
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedVertexIds.length === 0}
+                          onClick={() => onMeshOp('delete_vertices')}
+                          title="Hapus vertex beserta face yang terhubung (Del / X)"
+                          className="py-1.5 px-2 rounded bg-rose-500/20 hover:bg-rose-500/35 disabled:opacity-40 text-rose-300 border border-rose-500/30 font-medium"
+                        >
+                          Hapus Vertex
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedVertexIds.length < 2}
+                          onClick={() => onMeshOp('merge_vertices')}
+                          title="Gabungkan 2+ vertex terpilih menjadi satu titik tengah"
+                          className="col-span-2 py-1 px-2 rounded bg-[#1d2433] hover:bg-[#273145] disabled:opacity-40 text-slate-200 border border-white/10"
+                        >
+                          Gabung Vertex ke Tengah (Merge)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Edge Operations */}
+                  {editSubMode === 'edge' && (
+                    <div className="p-2 rounded bg-[#0f131b] border border-sky-500/20 space-y-1.5">
+                      <div className="text-[10px] font-medium text-slate-300">Operasi Rusuk (Edge)</div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          disabled={selectedVertexIds.length < 2}
+                          onClick={() => onMeshOp('collapse_edges')}
+                          title="Ciutkan & lebur rusuk terpilih tanpa meninggalkan lubang"
+                          className="py-1.5 px-2 rounded bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold"
+                        >
+                          Collapse Rusuk
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedVertexIds.length < 2}
+                          onClick={() => onMeshOp('delete_edges')}
+                          title="Hapus rusuk beserta face yang berbagi rusuk ini (Del / X)"
+                          className="py-1.5 px-2 rounded bg-rose-500/20 hover:bg-rose-500/35 disabled:opacity-40 text-rose-300 border border-rose-500/30 font-medium"
+                        >
+                          Hapus Rusuk
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Face Operations */}
                   {editSubMode === 'face' && (
                     <div className="p-2 rounded bg-[#0f131b] border border-sky-500/20 space-y-2">
@@ -1303,7 +1489,8 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 
                   <p className="text-[10px] text-slate-400 leading-relaxed">
                     Tips: Tahan <span className="text-slate-200">Shift+Klik</span> untuk pilih banyak · Tekan{' '}
-                    <span className="text-slate-200">G / R / S</span> untuk Geser / Putar / Skala elemen.
+                    <span className="text-slate-200">G / R / S</span> untuk Geser / Putar / Skala ·{' '}
+                    <span className="text-slate-200">Del / X</span> untuk hapus elemen terpilih.
                   </p>
                 </div>
               )}

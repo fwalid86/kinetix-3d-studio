@@ -31,7 +31,11 @@ import {
   updateCallout3DTexture,
   updateFlowArrowAtTime,
 } from '../engine/explainerWidgets';
-import { applyAnimatedMaterialOverrides } from '../engine/realisticModels';
+import {
+  applyAnimatedMaterialOverrides,
+  applyPivotDeltaToObject,
+  getObjectLocalBounds,
+} from '../engine/realisticModels';
 import { updateRealisticTreeWind } from '../engine/realisticTree';
 import { computeVoiceoverAmplitudeAtTime } from '../engine/proceduralSfx';
 import {
@@ -65,6 +69,13 @@ export interface ViewportHandle {
     parentId: string | null,
     keepWorldTransform?: boolean
   ) => { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple } | null;
+  shiftObjectPivotToWorld: (
+    id: string,
+    worldPoint: Vec3Tuple
+  ) => { position: Vec3Tuple; pivotDelta: Vec3Tuple } | null;
+  getObjectLocalBounds: (
+    id: string
+  ) => { min: Vec3Tuple; max: Vec3Tuple; center: Vec3Tuple } | null;
   clearScene: () => void;
   getObject: (id: string) => THREE.Object3D | undefined;
   getAllSceneGroup: () => THREE.Group | null;
@@ -140,6 +151,8 @@ interface ViewportCanvasProps {
   subtitleConfig?: SubtitleConfig;
   audioClips?: AudioClip[];
   effectsConfig?: SceneEffectsConfig;
+  stagedPoseNodeIds?: string[];
+  stagedMaterialNodeIds?: string[];
   onWebGLInfo?: (isSoftwareGl: boolean, maxAniso: number) => void;
 }
 
@@ -207,6 +220,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       subtitleConfig,
       audioClips = [],
       effectsConfig,
+      stagedPoseNodeIds = [],
+      stagedMaterialNodeIds = [],
       onWebGLInfo,
     },
     ref
@@ -1126,6 +1141,23 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             );
           }
         }
+        if (mode === 'animate' && !eng.isDraggingSubObj) {
+          const curNodes = propsRef.current.nodes;
+          if (curNodes.some((n) => Boolean(n.lookAtTargetId))) {
+            eng.userRoot.updateMatrixWorld(true);
+            curNodes.forEach((n) => {
+              if (!n.lookAtTargetId || n.lookAtTargetId === n.id) return;
+              const o = eng.objectMap.get(n.id);
+              const tObj = eng.objectMap.get(n.lookAtTargetId);
+              if (!o || !tObj) return;
+              tObj.getWorldPosition(_vec3A);
+              o.getWorldPosition(_vec3B);
+              if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
+              o.lookAt(_vec3A);
+              o.updateMatrixWorld(true);
+            });
+          }
+        }
         requestRender();
       });
 
@@ -1677,7 +1709,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       const eng = engineRef.current;
       if (!eng) return;
 
-      let activeCamEval: { pos: Vec3Tuple; target: Vec3Tuple; fov: number } | null = null;
+      const activeCamState: {
+        eval: { pos: Vec3Tuple; target: Vec3Tuple; fov: number } | null;
+        nodeId: string | null;
+      } = { eval: null, nodeId: null };
       const isDirectorActive = cameraViewMode === 'director' && studioMode === 'animate';
 
       // Sync parent-child hierarchy from node.parentId (for project load, storyboard switch, undo/redo)
@@ -1696,13 +1731,28 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         const obj = eng.objectMap.get(node.id);
         if (!obj) return;
 
+        const isStagedPose = !isPlaying && stagedPoseNodeIds.includes(node.id);
+        const isStagedMaterial = !isPlaying && stagedMaterialNodeIds.includes(node.id);
         if (node.keyframes.length > 0 && studioMode === 'animate') {
           const ev = evaluateNodeAtTime(node, currentTime);
-          obj.position.set(ev.position[0], ev.position[1], ev.position[2]);
-          obj.rotation.set(ev.rotation[0], ev.rotation[1], ev.rotation[2]);
-          obj.scale.set(ev.scale[0], ev.scale[1], ev.scale[2]);
-          obj.visible = ev.visible ?? node.visible;
-          if (ev.hasMaterialTrack && node.kind !== 'camera' && node.kind !== 'light' && node.kind !== 'group') {
+          if (!isStagedPose) {
+            obj.position.set(ev.position[0], ev.position[1], ev.position[2]);
+            obj.rotation.set(ev.rotation[0], ev.rotation[1], ev.rotation[2]);
+            obj.scale.set(ev.scale[0], ev.scale[1], ev.scale[2]);
+            obj.visible = ev.visible ?? node.visible;
+          } else {
+            obj.position.set(node.position[0], node.position[1], node.position[2]);
+            obj.rotation.set(node.rotation[0], node.rotation[1], node.rotation[2]);
+            obj.scale.set(node.scale[0], node.scale[1], node.scale[2]);
+            obj.visible = node.visible;
+          }
+          if (
+            !isStagedMaterial &&
+            ev.hasMaterialTrack &&
+            node.kind !== 'camera' &&
+            node.kind !== 'light' &&
+            node.kind !== 'group'
+          ) {
             applyAnimatedMaterialOverrides(
               obj,
               ev.opacity,
@@ -1716,14 +1766,19 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           }
 
           if (node.kind === 'camera') {
-            const tgt = ev.cameraTarget ?? node.cameraTarget ?? [0, 0.9, 0];
+            const tgt = isStagedPose
+              ? (node.cameraTarget ?? [0, 0.9, 0])
+              : (ev.cameraTarget ?? node.cameraTarget ?? [0, 0.9, 0]);
             obj.lookAt(tgt[0], tgt[1], tgt[2]);
-            if (isDirectorActive && !activeCamEval) {
-              activeCamEval = {
-                pos: ev.position,
+            if (isDirectorActive && !activeCamState.eval) {
+              activeCamState.eval = {
+                pos: isStagedPose ? node.position : ev.position,
                 target: tgt,
-                fov: ev.cameraFov ?? node.cameraFov ?? 45,
+                fov: isStagedPose
+                  ? (node.cameraFov ?? 45)
+                  : (ev.cameraFov ?? node.cameraFov ?? 45),
               };
+              activeCamState.nodeId = node.id;
               obj.visible = false;
             }
           }
@@ -1736,12 +1791,13 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           if (node.kind === 'camera') {
             const tgt = node.cameraTarget ?? [0, 0.9, 0];
             obj.lookAt(tgt[0], tgt[1], tgt[2]);
-            if (isDirectorActive && !activeCamEval) {
-              activeCamEval = {
+            if (isDirectorActive && !activeCamState.eval) {
+              activeCamState.eval = {
                 pos: node.position,
                 target: tgt,
                 fov: node.cameraFov ?? 45,
               };
+              activeCamState.nodeId = node.id;
               obj.visible = false;
             }
           }
@@ -1778,8 +1834,34 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         }
       });
 
-      if (activeCamEval !== null && !isUserMovingDirectorRef.current) {
-        const cam = activeCamEval as { pos: Vec3Tuple; target: Vec3Tuple; fov: number };
+      // Pass 2: Evaluate LookAt constraints in world space after parent/child transforms & keyframes
+      eng.userRoot.updateMatrixWorld(true);
+      nodes.forEach((node) => {
+        if (!node.lookAtTargetId || node.lookAtTargetId === node.id) return;
+        const obj = eng.objectMap.get(node.id);
+        const targetObj = eng.objectMap.get(node.lookAtTargetId);
+        if (!obj || !targetObj) return;
+        targetObj.getWorldPosition(_vec3A);
+        obj.getWorldPosition(_vec3B);
+        if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
+        obj.lookAt(_vec3A);
+        obj.updateMatrixWorld(true);
+        if (
+          node.kind === 'camera' &&
+          isDirectorActive &&
+          activeCamState.eval &&
+          activeCamState.nodeId === node.id
+        ) {
+          activeCamState.eval.target = [
+            Number(_vec3A.x.toFixed(3)),
+            Number(_vec3A.y.toFixed(3)),
+            Number(_vec3A.z.toFixed(3)),
+          ];
+        }
+      });
+
+      if (activeCamState.eval !== null && !isUserMovingDirectorRef.current) {
+        const cam = activeCamState.eval;
         const [sx, sy, sz] = computeCameraShakeOffset(
           currentTime,
           effectsConfig?.cameraShake ?? 0,
@@ -1811,7 +1893,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       }
 
       eng.requestRender();
-    }, [currentTime, nodes, selectedId, showMotionPath, cameraViewMode, studioMode, effectsConfig, audioClips]);
+    }, [currentTime, nodes, selectedId, showMotionPath, cameraViewMode, studioMode, effectsConfig, audioClips, stagedPoseNodeIds, stagedMaterialNodeIds, isPlaying]);
 
     // Smooth Keyboard Camera Movement (WASD / Arrow keys / Q-E, Shift for boost) in Kamera Sinema mode
     useEffect(() => {
@@ -2113,6 +2195,44 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           ],
         };
       },
+      shiftObjectPivotToWorld: (id, worldPoint) => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const obj = eng.objectMap.get(id);
+        if (!obj) return null;
+        eng.userRoot.updateMatrixWorld(true);
+        const worldTarget = new THREE.Vector3(worldPoint[0], worldPoint[1], worldPoint[2]);
+        const deltaLocalVec = obj.worldToLocal(worldTarget.clone());
+        const deltaLocal: Vec3Tuple = [
+          Number(deltaLocalVec.x.toFixed(4)),
+          Number(deltaLocalVec.y.toFixed(4)),
+          Number(deltaLocalVec.z.toFixed(4)),
+        ];
+        if (deltaLocalVec.lengthSq() >= 1e-10) {
+          applyPivotDeltaToObject(obj, deltaLocal);
+          const parent = obj.parent ?? eng.userRoot;
+          const nextLocalPos = parent.worldToLocal(worldTarget.clone());
+          obj.position.copy(nextLocalPos);
+          obj.updateMatrixWorld(true);
+        }
+        rebuildEditHandles();
+        eng.requestRender();
+        return {
+          position: [
+            Number(obj.position.x.toFixed(3)),
+            Number(obj.position.y.toFixed(3)),
+            Number(obj.position.z.toFixed(3)),
+          ],
+          pivotDelta: deltaLocal,
+        };
+      },
+      getObjectLocalBounds: (id) => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const obj = eng.objectMap.get(id);
+        if (!obj) return null;
+        return getObjectLocalBounds(obj);
+      },
       clearScene: () => {
         const eng = engineRef.current;
         if (!eng) return;
@@ -2362,7 +2482,21 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             const fx = ov ? ov.effectsConfig : propsRef.current.effectsConfig;
             const activeAudio = ov?.audioClips ?? propsRef.current.audioClips;
 
-            let camEval: { pos: Vec3Tuple; target: Vec3Tuple; fov: number } | null = null;
+            const exportCamState: {
+              eval: { pos: Vec3Tuple; target: Vec3Tuple; fov: number } | null;
+              nodeId: string | null;
+            } = { eval: null, nodeId: null };
+
+            activeNodes.forEach((node) => {
+              const obj = eng.objectMap.get(node.id);
+              if (!obj) return;
+              const desiredParent = node.parentId
+                ? eng.objectMap.get(node.parentId) ?? eng.userRoot
+                : eng.userRoot;
+              if (desiredParent !== obj && obj.parent !== desiredParent) {
+                desiredParent.add(obj);
+              }
+            });
 
             activeNodes.forEach((node) => {
               const obj = eng.objectMap.get(node.id);
@@ -2385,21 +2519,37 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                       node.assetKey !== 'flow_arrow_3d'
                   );
                 }
-                if (node.kind === 'camera' && useDirector && !camEval) {
-                  camEval = {
-                    pos: ev.position,
-                    target: ev.cameraTarget ?? node.cameraTarget ?? [0, 0.9, 0],
-                    fov: ev.cameraFov ?? node.cameraFov ?? 45,
-                  };
-                  obj.visible = false;
+                if (node.kind === 'camera') {
+                  const tgt = ev.cameraTarget ?? node.cameraTarget ?? [0, 0.9, 0];
+                  obj.lookAt(tgt[0], tgt[1], tgt[2]);
+                  if (useDirector && !exportCamState.eval) {
+                    exportCamState.eval = {
+                      pos: ev.position,
+                      target: tgt,
+                      fov: ev.cameraFov ?? node.cameraFov ?? 45,
+                    };
+                    exportCamState.nodeId = node.id;
+                    obj.visible = false;
+                  }
                 }
-              } else if (node.kind === 'camera' && useDirector && !camEval) {
-                camEval = {
-                  pos: node.position,
-                  target: node.cameraTarget ?? [0, 0.9, 0],
-                  fov: node.cameraFov ?? 45,
-                };
-                obj.visible = false;
+              } else {
+                obj.position.set(node.position[0], node.position[1], node.position[2]);
+                obj.rotation.set(node.rotation[0], node.rotation[1], node.rotation[2]);
+                obj.scale.set(node.scale[0], node.scale[1], node.scale[2]);
+                obj.visible = node.visible;
+                if (node.kind === 'camera') {
+                  const tgt = node.cameraTarget ?? [0, 0.9, 0];
+                  obj.lookAt(tgt[0], tgt[1], tgt[2]);
+                  if (useDirector && !exportCamState.eval) {
+                    exportCamState.eval = {
+                      pos: node.position,
+                      target: tgt,
+                      fov: node.cameraFov ?? 45,
+                    };
+                    exportCamState.nodeId = node.id;
+                    obj.visible = false;
+                  }
+                }
               }
               const mixer = eng.mixerMap.get(node.id);
               if (mixer) mixer.setTime(t);
@@ -2426,8 +2576,33 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               }
             });
 
-            if (camEval !== null) {
-              const c = camEval as { pos: Vec3Tuple; target: Vec3Tuple; fov: number };
+            eng.userRoot.updateMatrixWorld(true);
+            activeNodes.forEach((node) => {
+              if (!node.lookAtTargetId || node.lookAtTargetId === node.id) return;
+              const obj = eng.objectMap.get(node.id);
+              const targetObj = eng.objectMap.get(node.lookAtTargetId);
+              if (!obj || !targetObj) return;
+              targetObj.getWorldPosition(_vec3A);
+              obj.getWorldPosition(_vec3B);
+              if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
+              obj.lookAt(_vec3A);
+              obj.updateMatrixWorld(true);
+              if (
+                node.kind === 'camera' &&
+                useDirector &&
+                exportCamState.eval &&
+                exportCamState.nodeId === node.id
+              ) {
+                exportCamState.eval.target = [
+                  Number(_vec3A.x.toFixed(3)),
+                  Number(_vec3A.y.toFixed(3)),
+                  Number(_vec3A.z.toFixed(3)),
+                ];
+              }
+            });
+
+            if (exportCamState.eval !== null) {
+              const c = exportCamState.eval;
               const [sx, sy, sz] = computeCameraShakeOffset(
                 t,
                 fx?.cameraShake ?? 0,
