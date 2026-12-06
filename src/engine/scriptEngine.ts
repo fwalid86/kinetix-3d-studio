@@ -15,6 +15,7 @@ import {
   StudioMaterialConfig,
   SubtitleCue,
   Vec3Tuple,
+  normalizeEnvironmentPreset,
 } from '../types/studio';
 import {
   BUILTIN_ASSET_CATALOG,
@@ -1391,7 +1392,7 @@ export function executeStudioScript(
       host.setIsPlaying(false);
     },
     setEnvironment(preset: EnvironmentPreset) {
-      host.setEnvironment(preset);
+      host.setEnvironment(normalizeEnvironmentPreset(preset));
     },
     setCameraMode(mode: CameraViewMode) {
       host.setCameraViewMode(mode);

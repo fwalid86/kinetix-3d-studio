@@ -16,8 +16,22 @@ import {
 import { StoryboardSceneRecord } from '../engine/projectStorage';
 import {
   ExternalAiPromptMode,
+  ExternalPromptFocusPreset,
   buildExternalAiContextPrompt,
 } from '../engine/aiPromptExporter';
+
+const FOCUS_PRESETS: Array<{
+  id: ExternalPromptFocusPreset;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'auto', label: 'Pintar (Auto)', hint: 'Otomatis tentukan rigging, objek, dan kamera terbaik' },
+  { id: 'vehicle_machine', label: 'Kendaraan / Mesin', hint: 'Roda/rotor berputar linear, sumbu sejajar, menapak Y=0' },
+  { id: 'character_story', label: 'Karakter & Cerita', hint: 'Engsel bahu/kepala, aksi karakter, & subtitle' },
+  { id: 'diorama_world', label: 'Diorama Dunia', hint: 'Lanskap menyatu di Y=0, pohon, partikel & orbit kamera' },
+  { id: 'explainer_2d_3d', label: 'Explainer 2D/3D', hint: 'Callout, counter, panah aliran & kamera frontal terbaca' },
+  { id: 'product_showcase', label: 'Showcase Produk', hint: 'Bentuk kurva Lathe/Extrude halus & pencahayaan studio' },
+];
 
 interface AiPromptModalProps {
   open: boolean;
@@ -43,6 +57,7 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
   onClose,
 }) => {
   const [mode, setMode] = useState<ExternalAiPromptMode>(initialMode);
+  const [focusPreset, setFocusPreset] = useState<ExternalPromptFocusPreset>('auto');
   const [includeCurrentScene, setIncludeCurrentScene] = useState(false);
   const [includeExamples, setIncludeExamples] = useState(true);
   const [userIdea, setUserIdea] = useState('');
@@ -62,6 +77,7 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
     () =>
       buildExternalAiContextPrompt({
         mode,
+        focusPreset,
         projectTitle,
         nodes,
         storyboardScenes,
@@ -74,6 +90,7 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
       }),
     [
       mode,
+      focusPreset,
       projectTitle,
       nodes,
       storyboardScenes,
@@ -157,10 +174,15 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
             }`}
           >
             <FileJson className="w-4 h-4 text-cyan-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-bold">Full Project (.kinetix3d.json)</div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap">
+                <span>Full Project (.kinetix3d.json)</span>
+                <span className="px-1.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/40 text-[9px] font-semibold text-cyan-200">
+                  Utama · Output JSON
+                </span>
+              </div>
               <div className="text-[10px] text-slate-400 truncate">
-                Multi-scene Storyboard, kamera, efek, subtitle, animasi & rigging
+                Geometri 3D kurva, rigging, Storyboard multi-scene, kamera &amp; subtitle
               </div>
             </div>
           </button>
@@ -177,10 +199,10 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
             }`}
           >
             <Code2 className="w-4 h-4 text-violet-400 shrink-0" />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-xs font-bold">Script Animasi (kx.* / JS)</div>
               <div className="text-[10px] text-slate-400 truncate">
-                Kode JavaScript ringkas, perulangan, geometri THREE & SFX
+                Opsional · Output kode JavaScript untuk Scripting Editor
               </div>
             </div>
           </button>
@@ -235,8 +257,30 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
             </span>
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-slate-400 shrink-0 mr-1">Fokus Objek:</span>
+            {FOCUS_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                title={preset.hint}
+                onClick={() => {
+                  setFocusPreset(preset.id);
+                  setEditedPrompt(null);
+                }}
+                className={`px-2 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                  focusPreset === preset.id
+                    ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                    : 'bg-[#0a0d13] border-white/10 text-slate-400 hover:text-slate-200 hover:border-white/20'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
           <div className="flex items-center gap-2">
-            <span className="text-slate-400 shrink-0">Ide Animasi (Opsional):</span>
+            <span className="text-slate-400 shrink-0">Ide Singkat (Opsional):</span>
             <input
               type="text"
               value={userIdea}
@@ -244,7 +288,7 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
                 setUserIdea(e.target.value);
                 setEditedPrompt(null);
               }}
-              placeholder="Contoh: Buatkan animasi 3 scene proses hujan dengan narasi, awan bergerak & kamera sinematik..."
+              placeholder="Ketik ide singkat saja (misal: 'helikopter lepas landas' atau 'botol parfum berputar') — aturan anti-ngaco & blueprint otomatis aktif..."
               className="flex-1 min-w-0 px-2.5 py-1 rounded bg-[#0a0d13] border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-400"
             />
           </div>

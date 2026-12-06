@@ -8,8 +8,17 @@ import { BUILTIN_ASSET_CATALOG } from './realisticModels';
 
 export type ExternalAiPromptMode = 'full_project' | 'script';
 
+export type ExternalPromptFocusPreset =
+  | 'auto'
+  | 'vehicle_machine'
+  | 'character_story'
+  | 'diorama_world'
+  | 'explainer_2d_3d'
+  | 'product_showcase';
+
 export interface ExternalPromptBuildOptions {
   mode: ExternalAiPromptMode;
+  focusPreset?: ExternalPromptFocusPreset;
   projectTitle?: string;
   nodes: SceneNodeMeta[];
   storyboardScenes?: StoryboardSceneRecord[];
@@ -59,7 +68,8 @@ function buildCoordinateAndDimensionsSection(): string {
 - **Aturan Rigging & Engsel**:
   - Gunakan induk \`kind: "group"\` (\`assetKey: "group"\`, \`scale: [1, 1, 1]\`) untuk menggabungkan bagian karakter/mesin; hindari menempelkan anak yang berotasi ke induk dengan \`scale\` non-seragam agar anak tidak terdistorsi.
   - Untuk engsel satu sisi (lengan di bahu, pintu di kusen), gunakan \`pivotOffset: [0, 1.38, 0]\` pada kapsul agar pangkal atas menjadi titik putar.
-  - \`lookAtTargetId\` (atau \`setLookAt(target)\` di script) selalu mengarahkan sumbu lokal \`+Z\` objek menatap \`target\` selama animasi dan export video — letakkan mata/visor/lensa di sisi \`+Z\`.`;
+  - \`lookAtTargetId\` (atau \`setLookAt(target)\` di script) selalu mengarahkan sumbu lokal \`+Z\` objek menatap \`target\` selama animasi dan export video — letakkan mata/visor/lensa di sisi \`+Z\`.
+  - Khusus \`kx.addCustomMesh(geo, opts)\`: titik origin geometri mengikuti koordinat vertex \`THREE.BufferGeometry\` buatan Anda sendiri (tidak otomatis digeser ke \`y = 0\` seperti primitif bawaan), jadi atur vertex/profil \`LatheGeometry\`/\`ExtrudeGeometry\` agar simetris atau menapak rapi di \`y = 0\`.`;
 }
 
 function buildCompactProjectJsonForPrompt(opts: ExternalPromptBuildOptions): string {
@@ -555,12 +565,16 @@ Tugas Anda adalah merancang dan menghasilkan **1 file JSON project lengkap (\`.k
 - \`activeStoryboardSceneId\` *(opsional)*: ID scene pertama
 
 ### B. Struktur \`meta\` per Objek (\`SceneNodeMeta\`)
-- Wajib: \`id\`, \`name\`, \`kind\` (\`"primitive" | "shape2d" | "realistic" | "light" | "camera" | "group"\`), \`assetKey\`, \`visible\`, \`locked\`, \`position: [x,y,z]\`, \`rotation: [rx,ry,rz]\`, \`scale: [sx,sy,sz]\`, \`material\`, \`keyframes\`
+- Wajib: \`id\`, \`name\`, \`kind\` (\`"primitive" | "shape2d" | "custom_mesh" | "realistic" | "light" | "camera" | "group"\`), \`assetKey\`, \`visible\`, \`locked\`, \`position: [x,y,z]\`, \`rotation: [rx,ry,rz]\`, \`scale: [sx,sy,sz]\`, \`material\`, \`keyframes\`
 - Hierarki & Rigging (opsional):
   - \`parentId\`: ID induk (transform anak menjadi lokal terhadap induk)
   - \`pivotOffset\`: \`[dx, dy, dz]\` menggeser titik tumpu lokal objek (misal \`[0, 1.38, 0]\` untuk engsel atas kapsul, \`[0, 0.75, 0]\` untuk pusat bola, \`[0, 0.6, 0]\` untuk pusat kubus)
   - \`lookAtTargetId\`: ID target yang terus ditatap sisi \`+Z\` objek (atau kamera)
   - \`smoothPath\`: boolean (haluskan lintasan keyframe spline bila >= 3 keyframe)
+- Geometri 3D Kurva / Custom langsung di JSON (\`proceduralGeometry\`, opsional — set \`kind: "custom_mesh"\` & \`assetKey: "procedural_lathe" | "procedural_extrude" | "procedural_tube"\`):
+  - Putar 360° (vas, botol, roket, kubah, cangkir, pelek): \`{ "type": "lathe", "points": [[radius0, y0], [radius1, y1], ...], "segments": 28 }\` (mulai dari \`y = 0\` ke atas agar menapak lantai)
+  - Ekstrusi siluet 2D -> 3D (bodi mobil samping, sayap pesawat, sirip, roda gigi, perisai): \`{ "type": "extrude", "outline": [[x0, y0], [x1, y1], ...], "depth": 0.8, "bevel": true, "bevelThickness": 0.04, "centerZ": true }\`
+  - Pipa / lengkungan / kabel 3D: \`{ "type": "tube", "path": [[x0,y0,z0], [x1,y1,z1], ...], "radius": 0.08, "tubularSegments": 32, "closed": false }\`
 - Material PBR (\`material\`): \`{ color: "#hex", roughness: 0..1, metalness: 0..1, clearcoat: 0..1, transmission: 0..1, opacity: 0..1, emissive: "#hex", emissiveIntensity: 0..5, wireframe: boolean, flatShading: boolean, doubleSided: boolean, texturePreset: "none"|"brushed_metal"|"carbon_fiber"|"wood_grain"|"marble"|"grid_tech"|"checker" }\`
 - Keyframe (\`keyframes\`): \`Array<{ id, time, position?, rotation?, scale?, opacity?, emissiveIntensity?, color?, visible?, cameraTarget?, cameraFov?, easing: "linear"|"easeIn"|"easeOut"|"easeInOut"|"bounce"|"elastic" }>\`
 - Properti Khusus berdasarkan \`kind\` / \`assetKey\`:
@@ -570,7 +584,11 @@ Tugas Anda adalah merancang dan menghasilkan **1 file JSON project lengkap (\`.k
   - \`assetKey: "callout_3d"\`: \`customCallout: { title, subtitle?, accentColor, bgColor, textColor, billboard, pointerEnabled? }\`
   - \`assetKey: "counter_3d"\`: \`customCounter: { label, startValue, endValue, prefix?, suffix?, decimals?, startTime, endTime, accentColor, bgColor, textColor, billboard }\`
   - \`assetKey: "flow_arrow_3d"\`: \`customFlowArrow: { length, thickness, color, bgColor, speed, style: "chevron"|"dots"|"dashed", showHead, label? }\`
-  - \`assetKey: "banner_2d"\`: \`customBanner: { title, subtitle?, bgColor?, bgColorEnd?, accentColor?, textColor?, width?, height? }\``);
+  - \`assetKey: "banner_2d"\`: \`customBanner: { title, subtitle?, bgColor?, bgColorEnd?, accentColor?, textColor?, width?, height? }\`
+- **Bundel Multi-File \`.zip\` *(opsional jika AI menghasilkan ZIP berisi JSON + aset eksternal)***:
+  - Simpan manifest sebagai \`project.kinetix3d.json\` di root ZIP dan taruh model (\`.glb\`, \`.gltf\`, \`.obj\`, \`.fbx\`, \`.stl\`, \`.svg\`) atau audio (\`.mp3\`, \`.wav\`, \`.ogg\`) di folder \`assets/\`.
+  - Pada node 3D eksternal, isi \`"kind": "imported"\` dan \`"assetPath": "assets/nama_model.glb"\`.
+  - Pada item \`audioClips\`, isi \`"dataUrl": ""\` dan \`"assetPath": "assets/narasi.mp3"\`.`);
 
   sections.push(`## 4. Katalog Aset Bawaan Valid (\`assetKey\`)\n\n${buildAssetCatalogSection()}`);
 
@@ -582,14 +600,68 @@ Tugas Anda adalah merancang dan menghasilkan **1 file JSON project lengkap (\`.k
     sections.push(buildCompactProjectJsonForPrompt(opts));
   }
 
+  const focusPreset = opts.focusPreset ?? 'auto';
   const trimmedIdea = opts.userIdea?.trim();
+  sections.push(buildAntiNgacoRulesSection('full_project', focusPreset, trimmedIdea));
+
   if (trimmedIdea) {
-    sections.push(`---\n## Permintaan Project Saya\n${trimmedIdea}\n\nHasilkan 1 file JSON \`.kinetix3d.json\` lengkap sesuai skema di atas.`);
+    sections.push(`---\n## Permintaan Project Saya\n${trimmedIdea}\n\nLangsung hasilkan 1 JSON \`.kinetix3d.json\` lengkap & valid sesuai blueprint spasial dan skema di atas.`);
   } else {
-    sections.push(`---\nSekarang tunggu ide project animasi dari saya. Saat saya memberi topik/cerita animasi, langsung hasilkan 1 JSON \`.kinetix3d.json\` lengkap sesuai skema di atas.`);
+    sections.push(`---\nSekarang tunggu ide project animasi dari saya. Saat saya memberi topik/cerita animasi singkat maupun detail, kembangkan menjadi 1 JSON \`.kinetix3d.json\` lengkap sesuai blueprint spasial dan skema di atas.`);
   }
 
   return sections.join('\n\n');
+}
+
+function getFocusPresetDirective(focusPreset: ExternalPromptFocusPreset, mode: ExternalAiPromptMode): string {
+  switch (focusPreset) {
+    case 'vehicle_machine':
+      return `- **Fokus Kendaraan / Mesin**: Pisahkan bodi utama (cab/fuselage/chassis) dari roda, baling-baling, rotor ekor, atau lengan mekanik. Pastikan roda berada di \`Y = radius_roda\` agar menyentuh lantai \`Y = 0\`, dan putar roda/rotor secara kontinu dengan \`easing: 'linear'\` di parent \`group\` berskala \`[1, 1, 1]\`.${mode === 'script' ? ' Gunakan `THREE.ExtrudeGeometry` / `LatheGeometry` untuk bentuk aerodinamis (bodi, sayap, knalpot).' : ' Gunakan `proceduralGeometry` (`extrude`/`lathe`/`tube`) pada bodi/sayap/pipa agar siluet kendaraan halus, bukan sekadar tumpukan kotak.'}`;
+    case 'character_story':
+      return `- **Fokus Karakter & Cerita**: Gunakan \`realistic_human\` (dengan \`characterAction\` yang berubah sesuai alur) atau rakit robot/karakter artikulasi memakai \`group\` + engsel \`shiftPivot('top')\` / \`pivotOffset\`. Arahkan kepala atau kamera dengan \`lookAtTarget\`, lengkapi subtitle terstruktur, dan jaga kaki menapak \`Y = 0\`.`;
+    case 'diorama_world':
+      return `- **Fokus Diorama & Lingkungan**: Bangun alas tanah/lantai yang menyatu di \`Y = 0\`, tata elemen alam (\`realistic_tree_hd\`, \`pine_tree\`, \`rock\`, \`mountain\`, \`cloud\`, \`building\`) dengan variasi skala & ketinggian natural agar tidak saling bertabrakan (tumpang-tindih aneh), tambahkan partikel suasana (\`dust\`/\`snow\`/\`rain\`), serta kamera gerak lambat (orbit/pan sinematik).`;
+    case 'explainer_2d_3d':
+      return `- **Fokus Video Explainer 2D/3D**: Kombinasikan objek fokus utama dengan widget \`callout_3d\`, \`counter_3d\`, \`flow_arrow_3d\`, dan \`banner_2d\` yang terpisah rapi (tidak menutupi objek utama). Arahkan \`director_camera\` agak frontal agar seluruh teks terbaca jelas, dan sertakan subtitle singkat yang sinkron.`;
+    case 'product_showcase':
+      return `- **Fokus Showcase Produk**: Tempatkan produk di atas alas/pedestal studio di pusat \`(0, 0, 0)\` dengan \`studio_dark\` atau \`studio_light\`, material PBR kontras (\`metalness\`, \`roughness\`, \`clearcoat\`), 1–2 lampu aksen (\`spot_light\`/\`point_light\`), serta rotasi turntable halus atau orbit kamera \`360°\` dekat produk.${mode === 'script' ? ' Wajib gunakan `THREE.LatheGeometry` atau `THREE.ExtrudeGeometry` via `kx.addCustomMesh` agar siluet produk melengkung halus (botol, gadget, jam, vas, dll), bukan kotak kasar.' : ' Wajib gunakan `proceduralGeometry` (`lathe` atau `extrude`) agar siluet produk melengkung halus (botol, vas, gadget, gelas, dll), bukan kotak kasar.'}`;
+    default:
+      return `- **Fokus Pintar (Auto)**: Pilih otomatis antara objek artikulasi (kendaraan/robot/mesin), diorama lingkungan, atau showcase/explainer paling cocok sesuai konteks permintaan user.`;
+  }
+}
+
+function buildAntiNgacoRulesSection(
+  mode: ExternalAiPromptMode,
+  focusPreset: ExternalPromptFocusPreset,
+  trimmedIdea?: string
+): string {
+  const wordCount = trimmedIdea ? trimmedIdea.split(/\s+/).filter(Boolean).length : 0;
+  const isShortOrEmpty = !trimmedIdea || wordCount <= 18;
+
+  const shortPromptBlock = isShortOrEmpty
+    ? `### Ekspansi Otomatis untuk Prompt Singkat
+- Permintaan pengguna singkat/ringkas — **JANGAN menghasilkan objek kotak seadanya atau animasi kaku**.
+- Jabarkan otomatis menjadi adegan utuh berkualitas tinggi: proporsi realistis dalam meter, minimal 5–12 bagian/elemen pendukung yang saling terhubung rapi, material PBR yang kontras, pencahayaan dramatis, animasi berkelanjutan (minimal 2–3 gerakan berbeda yang harmonis), dan framing \`director_camera\` yang pas.`
+    : '';
+
+  const modeSpecificBlock =
+    mode === 'script'
+      ? `### Checklist Kualitas Script (\`kx.*\` + \`THREE.*\`)
+1. **Wajib awali kode dengan komentar singkat \`// BLUEPRINT SPASIAL:\`** (3–5 baris) yang menetapkan: ukuran total subjek (meter), titik sentuh lantai (\`Y = 0\`), arah depan (\`+Z\`), daftar part yang dipisah untuk bergerak & sumbu engselnya, serta koordinat kamera (\`~2.2x\` ukuran terbesar).
+2. **Bentuk Halus & Custom**: Untuk benda melengkung, botol, bodi mobil, pesawat, sayap, kabel, atau furnitur, **prioritaskan \`kx.addCustomMesh(new THREE.LatheGeometry / ExtrudeGeometry / TubeGeometry(...))\`** daripada menumpuk kubus kasar.
+3. **Artikulasi & Pivot**: Gabungkan satu entitas ke \`const root = kx.group('Nama_Root', [])\` berskala \`[1, 1, 1]\`. Setiap part yang berputar (roda, baling-baling, pintu, lengan) WAJIB jadi node anak tersendiri dengan \`shiftPivot('center'|'top'|'bottom')\` agar tidak berputar melenceng.
+4. **Animasi & Kamera**: Semua objek bergerak wajib punya \`.keyframe(0, ...)\`. Gunakan \`easing: 'linear'\` untuk putaran roda/baling-baling/orbit terus-menerus, \`easing: 'easeInOut'\` untuk gerak perpindahan & kamera, serta \`smoothPath: true\` jika ada 3+ titik lintasan.`
+      : `### Checklist Kualitas JSON Project (\`.kinetix3d.json\`)
+1. **Rencanakan Blueprint Spasial secara internal lebih dulu sebelum menulis JSON**: tentukan ukuran total objek (meter), pastikan dasar objek menapak \`Y = 0\` (tidak melayang/tenggelam), arah depan ke \`+Z\`, posisi relatif anak terhadap induk (\`parentId\` + \`pivotOffset\`), dan jarak kamera \`~2.2x\` ukuran subjek.
+2. **Bentuk Halus di JSON (\`proceduralGeometry\`)**: Untuk objek melengkung atau siluet khusus (botol, vas, roket, bodi mobil/pesawat, sayap, pipa, gagang), **gunakan \`kind: "custom_mesh"\` + \`proceduralGeometry\` (\`lathe\` / \`extrude\` / \`tube\`)** daripada menumpuk banyak \`box\` kasar!
+3. **Hierarki & Rigging**: Buat node induk \`kind: "group", assetKey: "group", scale: [1, 1, 1]\` lalu tempelkan sub-bagian via \`parentId\`. Atur \`pivotOffset\` pada bola (\`[0, 0.75, 0]\`), kubus (\`[0, 0.6, 0]\`), atau engsel atas kapsul (\`[0, 1.38, 0]\`) sebelum memutarnya.
+4. **Animasi, Kamera & Validitas JSON**: Setiap node beranimasi wajib punya keyframe di \`time: 0\`. Gunakan \`easing: "linear"\` untuk rotasi kontinu (roda/rotor/planet) dan \`smoothPath: true\` untuk jalur lengkung 3+ keyframe. Sertakan \`director_camera\` dengan \`cameraTarget\` tepat ke pusat objek utama. **Output akhir WAJIB 1 blok \`\`\`json ... \`\`\` valid tanpa kode JavaScript atau komentar \`//\`.**`;
+
+  return `## 7. Aturan Wajib Anti-Ngaco & Blueprint Spasial (Baca Sebelum Menjawab!)
+${shortPromptBlock}
+${getFocusPresetDirective(focusPreset, mode)}
+${modeSpecificBlock}
+- **Validasi Akhir**: Pastikan tidak ada dua objek solid bertabrakan secara tidak sengaja, tidak ada objek yang keluar dari pandangan \`director_camera\`, dan semua rotasi memakai satuan **radian** (atau \`kx.deg(...)\` di script).`.trim();
 }
 
 function buildScriptPrompt(opts: ExternalPromptBuildOptions): string {
@@ -668,11 +740,14 @@ Tugas Anda adalah menerjemahkan ide animasi pengguna menjadi **script JavaScript
     );
   }
 
+  const focusPreset = opts.focusPreset ?? 'auto';
   const trimmedIdea = opts.userIdea?.trim();
+  sections.push(buildAntiNgacoRulesSection('script', focusPreset, trimmedIdea));
+
   if (trimmedIdea) {
-    sections.push(`---\n## Permintaan Animasi Saya\n${trimmedIdea}\n\nLangsung hasilkan 1 blok kode JavaScript siap jalan sesuai panduan di atas.`);
+    sections.push(`---\n## Permintaan Animasi Saya\n${trimmedIdea}\n\nLangsung hasilkan 1 blok kode JavaScript siap jalan (diawali komentar \`// BLUEPRINT SPASIAL:\`) sesuai panduan & checklist di atas.`);
   } else {
-    sections.push(`---\nSekarang tunggu instruksi atau ide animasi dari saya. Saat saya memberi ide animasi, langsung hasilkan script JavaScript yang rapi, terstruktur, lengkap dengan kamera sinematik dan keyframe sesuai panduan di atas.`);
+    sections.push(`---\nSekarang tunggu instruksi atau ide animasi dari saya (meskipun hanya 2–5 kata). Langsung hasilkan script JavaScript yang rapi, proporsional, terartikulasi, lengkap dengan komentar \`// BLUEPRINT SPASIAL:\`, kamera sinematik, dan keyframe sesuai panduan di atas.`);
   }
 
   return sections.join('\n\n');

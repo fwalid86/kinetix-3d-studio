@@ -148,7 +148,7 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
   };
 
   return (
-    <div className="fixed top-12 right-0 bottom-0 w-full max-w-[445px] z-40 bg-[#12161f] border-l border-white/10 shadow-2xl flex flex-col">
+    <div className="fixed top-20 right-0 bottom-0 w-full max-w-[445px] z-40 bg-[#12161f] border-l border-white/10 shadow-2xl flex flex-col">
       {/* Header */}
       <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between bg-[#151a26]">
         <div className="flex items-center gap-2">

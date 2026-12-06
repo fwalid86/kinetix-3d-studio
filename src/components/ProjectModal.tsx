@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Archive,
   Code2,
   FilePlus2,
   FileText,
@@ -12,6 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { KinetixProjectData, parseProjectJsonText } from '../engine/projectStorage';
+import { importProjectZipBundle } from '../engine/projectZipBundle';
 import { SAMPLE_PROJECTS, SampleProjectId } from '../engine/sampleProjects';
 
 export type ProjectModalTab = 'new' | 'save' | 'load';
@@ -26,6 +28,7 @@ interface ProjectModalProps {
   onCreateNewProject: (title: string, withStudioRig: boolean) => void;
   onSaveToBrowser: (title: string) => void;
   onDownloadProjectFile: (title: string) => void;
+  onDownloadProjectZip?: (title: string) => Promise<void> | void;
   onLoadProjectData: (data: KinetixProjectData) => void;
   onDeleteSavedProject: (id: string) => void;
   onLoadSampleProject: (id: SampleProjectId) => void;
@@ -42,6 +45,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
   onCreateNewProject,
   onSaveToBrowser,
   onDownloadProjectFile,
+  onDownloadProjectZip,
   onLoadProjectData,
   onDeleteSavedProject,
   onLoadSampleProject,
@@ -52,6 +56,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
   const [withStudioRig, setWithStudioRig] = useState(false);
   const [saveTitle, setSaveTitle] = useState(currentProjectTitle);
   const [loadError, setLoadError] = useState('');
+  const [zipBusy, setZipBusy] = useState(false);
   const [showPasteJson, setShowPasteJson] = useState(false);
   const [pastedJson, setPastedJson] = useState('');
 
@@ -60,6 +65,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
       setTab(initialTab);
       setSaveTitle(currentProjectTitle || 'Project Kinetix 3D');
       setLoadError('');
+      setZipBusy(false);
       setShowPasteJson(false);
       setPastedJson('');
     }
@@ -231,7 +237,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                 Menyimpan seluruh objek, posisi, material PBR, keyframe animasi, kamera dinamis, serta geometri 3D hasil editing/sculpting manual Anda.
               </p>
 
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className={`grid gap-2.5 pt-1 ${onDownloadProjectZip ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
                 <button
                   type="button"
                   onClick={() => {
@@ -251,21 +257,39 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                   className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#1f2636] hover:bg-[#293246] border border-white/10 text-slate-200 font-semibold"
                 >
                   <Download className="w-4 h-4 text-sky-400" />
-                  Unduh File (.json)
+                  Unduh JSON
                 </button>
+                {onDownloadProjectZip && (
+                  <button
+                    type="button"
+                    disabled={zipBusy}
+                    onClick={async () => {
+                      setZipBusy(true);
+                      try {
+                        await onDownloadProjectZip(saveTitle.trim() || 'Project Tanpa Judul');
+                      } finally {
+                        setZipBusy(false);
+                      }
+                    }}
+                    className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#1f2636] hover:bg-[#293246] disabled:opacity-50 border border-cyan-500/30 text-cyan-200 font-semibold"
+                  >
+                    <Archive className="w-4 h-4 text-cyan-400" />
+                    {zipBusy ? 'Mengemas...' : 'Unduh Bundel .zip'}
+                  </button>
+                )}
               </div>
             </div>
           )}
 
           {tab === 'load' && (
             <div className="space-y-4">
-              {/* Load from Disk or Paste JSON */}
+              {/* Load from Disk (.json / .zip) or Paste JSON */}
               <div className="p-3 rounded-lg bg-[#181d29] border border-white/10 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="font-semibold text-slate-200">Muat Project JSON / AI Eksternal</div>
+                    <div className="font-semibold text-slate-200">Muat Project JSON / Bundel ZIP</div>
                     <div className="text-[11px] text-slate-400">
-                      Pilih file .kinetix3d.json atau tempel JSON hasil dari ChatGPT / Claude / Gemini
+                      Pilih file .kinetix3d.json, bundel .zip (berisi JSON + aset .glb/.obj/audio), atau tempel JSON dari AI Eksternal
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -284,23 +308,37 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                       <Code2 className="w-3.5 h-3.5" />
                       Paste JSON
                     </button>
-                    <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer whitespace-nowrap">
+                    <label
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer whitespace-nowrap ${
+                        zipBusy ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
                       <Upload className="w-3.5 h-3.5" />
-                      Buka File
+                      {zipBusy ? 'Mengekstrak...' : 'Buka JSON / ZIP'}
                       <input
                         type="file"
-                        accept=".json,.kinetix3d.json"
+                        accept=".json,.kinetix3d.json,.zip,application/json,application/zip"
                         className="hidden"
                         onChange={async (e) => {
                           const f = e.target.files?.[0];
                           if (!f) return;
+                          setLoadError('');
                           try {
-                            const text = await f.text();
-                            const data = parseProjectJsonText(text);
-                            onLoadProjectData(data);
-                            onClose();
+                            if (f.name.toLowerCase().endsWith('.zip')) {
+                              setZipBusy(true);
+                              const result = await importProjectZipBundle(f);
+                              onLoadProjectData(result.project);
+                              onClose();
+                            } else {
+                              const text = await f.text();
+                              const data = parseProjectJsonText(text);
+                              onLoadProjectData(data);
+                              onClose();
+                            }
                           } catch (err) {
                             setLoadError(err instanceof Error ? err.message : 'Gagal membaca file project.');
+                          } finally {
+                            setZipBusy(false);
                           }
                           e.target.value = '';
                         }}

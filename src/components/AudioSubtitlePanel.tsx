@@ -101,6 +101,7 @@ export const AudioSubtitlePanel: React.FC<AudioSubtitlePanelProps> = ({
   const [generating, setGenerating] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewingId, setPreviewingId] = useState<string | null>(null);
+  const [batchTtsStatus, setBatchTtsStatus] = useState<string | null>(null);
 
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -174,8 +175,6 @@ export const AudioSubtitlePanel: React.FC<AudioSubtitlePanelProps> = ({
       setGenerating(false);
     }
   };
-
-  const [batchTtsStatus, setBatchTtsStatus] = useState<string | null>(null);
 
   const handleGenerateBatchTtsFromSubtitles = async () => {
     if (generating || subtitles.length === 0) return;
@@ -302,7 +301,7 @@ export const AudioSubtitlePanel: React.FC<AudioSubtitlePanelProps> = ({
   return (
     <aside
       aria-label="Audio, Voiceover TTS & Subtitle"
-      className="fixed top-14 right-4 bottom-4 w-[420px] max-w-[calc(100vw-2rem)] z-40 rounded-xl bg-[#12161f] border border-emerald-500/35 shadow-2xl flex flex-col overflow-hidden"
+      className="fixed top-[88px] right-4 bottom-4 w-[420px] max-w-[calc(100vw-2rem)] z-40 rounded-xl bg-[#12161f] border border-emerald-500/35 shadow-2xl flex flex-col overflow-hidden"
     >
       {/* Header */}
       <div className="px-4 py-3 bg-[#171c28] border-b border-white/10 flex items-center justify-between gap-2 shrink-0">

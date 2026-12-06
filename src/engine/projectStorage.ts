@@ -6,6 +6,7 @@ import {
   DEFAULT_SUBTITLE_CONFIG,
   EnvironmentPreset,
   LIGHTING_PRESETS,
+  ProceduralGeometrySpec,
   SceneEffectsConfig,
   SceneLightingConfig,
   SceneNodeMeta,
@@ -14,6 +15,8 @@ import {
   SubtitleConfig,
   SubtitleCue,
   Vec3Tuple,
+  normalizeEnvironmentPreset,
+  sanitizeLightingConfig,
 } from '../types/studio';
 import {
   DEFAULT_MATERIAL_CONFIG,
@@ -120,6 +123,74 @@ export function serializeObjectParts(obj: THREE.Object3D): SerializedMeshPart[] 
   return parts;
 }
 
+function buildProceduralBufferGeometry(spec: ProceduralGeometrySpec): THREE.BufferGeometry | null {
+  try {
+    if (spec.type === 'lathe') {
+      const pts = (Array.isArray(spec.points) ? spec.points : [])
+        .filter((p) => Array.isArray(p) && p.length >= 2)
+        .map(([r, y]) => new THREE.Vector2(Math.max(0, Number(r) || 0), Number(y) || 0));
+      if (pts.length < 2) return null;
+      const segments = Math.max(8, Math.min(64, Math.round(Number(spec.segments) || 28)));
+      const geo = new THREE.LatheGeometry(pts, segments);
+      geo.computeVertexNormals();
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+      return geo;
+    }
+
+    if (spec.type === 'extrude') {
+      const outline = (Array.isArray(spec.outline) ? spec.outline : []).filter(
+        (p) => Array.isArray(p) && p.length >= 2
+      );
+      if (outline.length < 3) return null;
+      const shape = new THREE.Shape();
+      shape.moveTo(Number(outline[0][0]) || 0, Number(outline[0][1]) || 0);
+      for (let i = 1; i < outline.length; i += 1) {
+        shape.lineTo(Number(outline[i][0]) || 0, Number(outline[i][1]) || 0);
+      }
+      shape.closePath();
+
+      const depth = Math.max(0.02, Number(spec.depth) || 0.4);
+      const bevelEnabled = Boolean(spec.bevel);
+      const bevelThickness = bevelEnabled ? Math.max(0.005, Number(spec.bevelThickness) || 0.03) : 0;
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth,
+        bevelEnabled,
+        bevelThickness,
+        bevelSize: bevelThickness * 0.85,
+        bevelSegments: bevelEnabled ? 3 : 1,
+        curveSegments: 16,
+      });
+      if (spec.centerZ !== false) {
+        geo.translate(0, 0, -depth / 2);
+      }
+      geo.computeVertexNormals();
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+      return geo;
+    }
+
+    if (spec.type === 'tube') {
+      const pts = (Array.isArray(spec.path) ? spec.path : [])
+        .filter((p) => Array.isArray(p) && p.length >= 3)
+        .map(([x, y, z]) => new THREE.Vector3(Number(x) || 0, Number(y) || 0, Number(z) || 0));
+      if (pts.length < 2) return null;
+      const curve = new THREE.CatmullRomCurve3(pts, Boolean(spec.closed));
+      const tubularSegments = Math.max(8, Math.min(128, Math.round(Number(spec.tubularSegments) || 32)));
+      const radius = Math.max(0.01, Number(spec.radius) || 0.1);
+      const radialSegments = Math.max(6, Math.min(32, Math.round(Number(spec.radialSegments) || 14)));
+      const geo = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, Boolean(spec.closed));
+      geo.computeVertexNormals();
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+      return geo;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function rebuildObjectFromProjectNode(
   item: SerializedProjectNode,
   plugins: StudioPluginDefinition[],
@@ -184,6 +255,14 @@ export function rebuildObjectFromProjectNode(
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      if (
+        meta.pivotOffset &&
+        (Math.abs(meta.pivotOffset[0]) > 1e-5 ||
+          Math.abs(meta.pivotOffset[1]) > 1e-5 ||
+          Math.abs(meta.pivotOffset[2]) > 1e-5)
+      ) {
+        applyPivotDeltaToObject(mesh, meta.pivotOffset);
+      }
       applyMaterialConfigToObject(mesh, meta.material, isSoftwareGl, maxAnisotropy, true);
       return mesh;
     }
@@ -215,7 +294,42 @@ export function rebuildObjectFromProjectNode(
       m.receiveShadow = true;
       grp.add(m);
     });
+    if (
+      meta.pivotOffset &&
+      (Math.abs(meta.pivotOffset[0]) > 1e-5 ||
+        Math.abs(meta.pivotOffset[1]) > 1e-5 ||
+        Math.abs(meta.pivotOffset[2]) > 1e-5)
+    ) {
+      applyPivotDeltaToObject(grp, meta.pivotOffset);
+    }
     return grp;
+  }
+
+  // Rebuild declarative procedural geometry from External AI JSON when serializedParts is not present
+  if (meta.proceduralGeometry) {
+    const procGeo = buildProceduralBufferGeometry(meta.proceduralGeometry);
+    if (procGeo) {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: meta.material.color,
+        roughness: meta.material.roughness,
+        metalness: meta.material.metalness,
+        clearcoat: meta.material.clearcoat,
+        side: meta.material.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+      });
+      const mesh = new THREE.Mesh(procGeo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      if (
+        meta.pivotOffset &&
+        (Math.abs(meta.pivotOffset[0]) > 1e-5 ||
+          Math.abs(meta.pivotOffset[1]) > 1e-5 ||
+          Math.abs(meta.pivotOffset[2]) > 1e-5)
+      ) {
+        applyPivotDeltaToObject(mesh, meta.pivotOffset);
+      }
+      applyMaterialConfigToObject(mesh, meta.material, isSoftwareGl, maxAnisotropy, true);
+      return mesh;
+    }
   }
 
   // Otherwise rebuild from plugin or built-in asset catalog
@@ -334,8 +448,19 @@ export function downloadProjectJson(project: KinetixProjectData) {
 
 function stripJsonCodeFences(raw: string): string {
   const trimmed = raw.trim();
-  const fenced = trimmed.match(/^```(?:json|jsonc|kinetix3d)?\s*\n?([\s\S]*?)\n?```$/i);
-  return fenced ? fenced[1].trim() : trimmed;
+  const exactFenced = trimmed.match(/^```(?:json|jsonc|kinetix3d)?\s*\n?([\s\S]*?)\n?```$/i);
+  if (exactFenced) return exactFenced[1].trim();
+
+  // Tolerate LLM responses that add brief intro/outro prose around a ```json ... ``` block
+  const innerFenced = trimmed.match(/```(?:json|jsonc|kinetix3d)?\s*\n([\s\S]*?)\n```/i);
+  if (innerFenced) return innerFenced[1].trim();
+
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1).trim();
+  }
+  return trimmed;
 }
 
 function normalizeVec3(v: unknown, fallback: Vec3Tuple): Vec3Tuple {
@@ -362,10 +487,23 @@ function normalizeSerializedNodes(rawNodes: unknown, prefix = 'node'): Serialize
         string,
         unknown
       >;
-      if (!rawMeta.assetKey && !rawMeta.kind) return null;
-      const assetKey = typeof rawMeta.assetKey === 'string' ? rawMeta.assetKey : 'box';
+      const hasProceduralGeo = Boolean(
+        rawMeta.proceduralGeometry && typeof rawMeta.proceduralGeometry === 'object'
+      );
+      if (!rawMeta.assetKey && !rawMeta.kind && !hasProceduralGeo) return null;
+      const procType = hasProceduralGeo
+        ? String((rawMeta.proceduralGeometry as Record<string, unknown>).type || 'mesh')
+        : 'mesh';
+      const assetKey =
+        typeof rawMeta.assetKey === 'string' && rawMeta.assetKey.trim()
+          ? rawMeta.assetKey
+          : hasProceduralGeo
+          ? `procedural_${procType}`
+          : 'box';
       const kind = (typeof rawMeta.kind === 'string'
         ? rawMeta.kind
+        : hasProceduralGeo
+        ? 'custom_mesh'
         : assetKey === 'director_camera'
         ? 'camera'
         : assetKey.endsWith('_light')
@@ -405,6 +543,7 @@ function normalizeSerializedNodes(rawNodes: unknown, prefix = 'node'): Serialize
         name: typeof rawMeta.name === 'string' && rawMeta.name.trim() ? rawMeta.name : assetKey,
         kind,
         assetKey,
+        ...(hasProceduralGeo ? { hasCustomGeometry: true } : {}),
         visible: typeof rawMeta.visible === 'boolean' ? rawMeta.visible : true,
         locked: typeof rawMeta.locked === 'boolean' ? rawMeta.locked : false,
         position: normalizeVec3(rawMeta.position, [0, 0, 0]),
@@ -457,18 +596,13 @@ export function parseProjectJsonText(text: string): KinetixProjectData {
   }
 
   const nowIso = new Date().toISOString();
-  const rootEnv = (typeof parsed.environmentPreset === 'string'
-    ? parsed.environmentPreset
-    : 'studio_dark') as EnvironmentPreset;
+  const rootEnv = normalizeEnvironmentPreset(parsed.environmentPreset, 'studio_dark');
 
   const storyboardScenes: StoryboardSceneRecord[] | undefined = Array.isArray(parsed.storyboardScenes)
     ? parsed.storyboardScenes
         .filter((sc): sc is Record<string, unknown> => Boolean(sc && typeof sc === 'object'))
         .map((sc, sIdx) => {
-          const scEnv = (typeof sc.environmentPreset === 'string'
-            ? sc.environmentPreset
-            : rootEnv) as EnvironmentPreset;
-          const baseLighting = LIGHTING_PRESETS[scEnv] ?? LIGHTING_PRESETS.studio_dark;
+          const scEnv = normalizeEnvironmentPreset(sc.environmentPreset, rootEnv);
           return {
             id: typeof sc.id === 'string' && sc.id.trim() ? sc.id : `scene_${sIdx + 1}`,
             title: typeof sc.title === 'string' && sc.title.trim() ? sc.title : `Scene ${sIdx + 1}`,
@@ -477,12 +611,12 @@ export function parseProjectJsonText(text: string): KinetixProjectData {
             visualPrompt: typeof sc.visualPrompt === 'string' ? sc.visualPrompt : '',
             cameraViewMode: (sc.cameraViewMode === 'orbit' ? 'orbit' : 'director') as CameraViewMode,
             environmentPreset: scEnv,
-            lightingConfig: {
-              ...baseLighting,
-              ...(sc.lightingConfig && typeof sc.lightingConfig === 'object'
+            lightingConfig: sanitizeLightingConfig(
+              sc.lightingConfig && typeof sc.lightingConfig === 'object'
                 ? (sc.lightingConfig as Partial<SceneLightingConfig>)
-                : {}),
-            },
+                : undefined,
+              scEnv
+            ),
             effectsConfig: {
               ...DEFAULT_EFFECTS_CONFIG,
               ...(sc.effectsConfig && typeof sc.effectsConfig === 'object'
@@ -526,7 +660,7 @@ export function parseProjectJsonText(text: string): KinetixProjectData {
     environmentPreset: rootEnv,
     lightingConfig:
       parsed.lightingConfig && typeof parsed.lightingConfig === 'object'
-        ? { ...(LIGHTING_PRESETS[rootEnv] ?? LIGHTING_PRESETS.studio_dark), ...(parsed.lightingConfig as Partial<SceneLightingConfig>) }
+        ? sanitizeLightingConfig(parsed.lightingConfig as Partial<SceneLightingConfig>, rootEnv)
         : undefined,
     effectsConfig:
       parsed.effectsConfig && typeof parsed.effectsConfig === 'object'

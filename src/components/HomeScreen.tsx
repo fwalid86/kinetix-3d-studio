@@ -131,7 +131,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".json,.kinetix.json,application/json"
+        accept=".json,.kinetix.json,.kinetix3d.json,.zip,application/json,application/zip"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -155,10 +155,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
+            title="Buka file .kinetix3d.json atau bundel .zip (JSON + aset 3D/audio)"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#181d29] hover:bg-[#202738] border border-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0"
           >
             <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
-            Buka File
+            Buka JSON / ZIP
           </button>
           <button
             type="button"

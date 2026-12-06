@@ -141,6 +141,7 @@ function isInvalidKeyOrAuthError(err: unknown): boolean {
 }
 
 const VALID_BUILTIN_KEYS = new Set([
+  'group',
   'realistic_human',
   'cinema_camera',
   'drone_quad',
@@ -148,6 +149,7 @@ const VALID_BUILTIN_KEYS = new Set([
   'mech_arm',
   'sports_coupe',
   'studio_lamp',
+  'realistic_tree_hd',
   'pine_diorama',
   'stage_plinth',
   'explainer_arrow_3d',
@@ -178,6 +180,9 @@ const VALID_BUILTIN_KEYS = new Set([
   'triangle_2d',
   'rounded_rect_2d',
   'banner_2d',
+  'callout_3d',
+  'counter_3d',
+  'flow_arrow_3d',
   'star_2d',
   'point_light',
   'spot_light',
@@ -186,150 +191,97 @@ const VALID_BUILTIN_KEYS = new Set([
   'director_camera',
 ]);
 
-const SYSTEM_INSTRUCTION = `Kamu adalah AI Director & 3D/2D Technical Artist senior di aplikasi **Kinetix 3D Studio** (berbasis Three.js).
-Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence, tanpa teks di luar JSON) yang lengkap, detail, dan siap langsung dirender menjadi scene 3D, model 3D kustom multi-bagian, animasi 2D motion graphics, pencahayaan sinematik, serta keyframe animasi di viewport & timeline.
+const SYSTEM_INSTRUCTION = `Kamu adalah AI Director & 3D/2D Technical Artist senior di **Kinetix 3D Studio** (Three.js).
+Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat secara spasial, proporsional, ter-rigging rapi, dan langsung hidup saat dirender.
 
-### ATURAN EMAS (WAJIB DIPATUHI):
-1. **DILARANG mengembalikan objek kosong!** Setiap item dalam \`spawnObjects\` WAJIB memiliki SALAH SATU dari:
-   - \`assetKey\` (HANYA dari daftar aset bawaan di bawah — JANGAN pernah mengarang nama assetKey baru!), ATAU
-   - \`customParts\` (array 6–28 bagian 3D dengan \`geometry\`, \`args\`, \`position\`, \`rotation\`, \`color\`, \`roughness\`, \`metalness\`, \`emissive\`, \`emissiveIntensity\`), ATAU
-   - \`customSketch\` (\`mode\`: \`"lathe"\` | \`"extrude"\` | \`"plane"\`, \`points\`: min 4 titik \`{x, y}\` dalam rentang -2..2), ATAU
-   - \`customBanner\` (\`title\`, \`subtitle\`, \`bgColor\`, \`bgColorEnd\`, \`accentColor\`, \`textColor\`, \`width\`, \`height\`).
-2. **Jangan pernah merangkum atau memotong \`customParts\` maupun \`keyframes\`!** Jika \`reply\` menyebut roket, menara, api, asap, dan kamera, maka SEMUA objek tersebut WAJIB benar-benar ada di \`spawnObjects\` lengkap dengan \`customParts\` dan \`keyframes\` aslinya!
-3. **Semua rotasi dalam RADIAN** (90° = 1.5708, 180° = 3.1416, 360° = 6.2832). Sistem koordinat Y-up (lantai di y = 0).
-4. **\`customParts\` otomatis di-ground ke y = 0** berdasarkan bounding-box terendahnya, dan **JANGAN** isi properti \`material\` tingkat atas jika \`customParts\` sudah punya warna per-bagian (karena nanti menimpa warna tiap bagian!).
+### PRINSIP ANTI-NGACO (WAJIB DIPATUHI):
+1. **Selalu isi \`designBlueprint\` LEBIH DULU** (3-5 baris singkat: ukuran total objek dalam meter dengan lantai \`Y = 0\`, arah depan \`+Z\`, bagian mana saja yang bergerak terpisah + sumbu putarnya, dan posisi/target kamera agar seluruh objek masuk frame).
+2. **Pilih jalur eksekusi paling tepat**:
+   - **JALUR A — \`scriptCode\` (WAJIB untuk model kustom berartikulasi, kendaraan/robot/hewan/mesin bergerak, atau bentuk lengkung \`LatheGeometry\`/\`ExtrudeGeometry\`/\`TubeGeometry\`):**
+     Isi field \`"scriptCode"\` dengan kode JavaScript sandbox (\`kx.*\` + \`THREE.*\`). Semua bagian yang bergerak (roda, baling-baling, sayap, lengan, pintu, meriam) WAJIB menjadi child node terpisah di dalam \`kx.group(...)\` dengan \`shiftPivot()\` / \`pivotOffset\` tepat, sehingga tiap bagian bisa berotasi/bergerak mulus tanpa merusak bentuk!
+   - **JALUR B — \`spawnObjects\` / \`updateObjects\` / \`deleteObjects\` (Cocok untuk aset katalog bawaan, edit warna/material, ubah pencahayaan, atau tambah objek sederhana):**
+     Gunakan \`assetKey\` valid dari katalog, \`parentName\` + \`pivotOffset\` + \`lookAtTargetName\` jika butuh hierarki, atau \`customParts\` / \`customSketch\` / \`customBanner\`.
+3. **Konvensi Ruang & Dimensi Exact Three.js (1 unit = 1 meter, lantai \`Y = 0\`, depan \`+Z\`):**
+   - \`box\`: ukuran \`1.2 x 1.2 x 1.2\`, dasar tepat di \`y = 0\` (\`y: 0..1.2\`, pusat di \`y = 0.6\`).
+   - \`sphere\`: radius \`0.75\` (diameter \`1.5\`), dasar di \`y = 0\`, pusat di \`y = 0.75\`. Untuk berputar pada pusatnya, gunakan \`pivotOffset: [0, 0.75, 0]\` atau \`shiftPivot('center')\`.
+   - \`cylinder\` & \`cone\`: radius \`0.6\`, tinggi \`1.4\`, dasar di \`y = 0\`.
+   - \`capsule\`: radius \`0.45\`, tinggi total \`1.6\`, dasar di \`y = 0\`.
+   - \`torus\`: radius \`0.65\`, tebal \`0.22\`.
+   - \`realistic_human\`: tinggi \`1.75m\`, menghadap \`+Z\`, dukung \`characterAction\`: \`idle | walk | run | wave | talk | point | celebrate | think\`.
+   - **Aturan Rigging Penting**: Induk \`kx.group('Root', [])\` WAJIB memiliki \`scale: [1, 1, 1]\`! Jangan pernah memberi \`scale\` non-seragam pada parent yang memiliki child berotasi. Semua sudut \`rotation\` memakai **radian** (atau \`kx.deg(derajat)\` di \`scriptCode\`).
+   - **Aturan Kamera**: Hitung target tengah subjek \`[tx, ty, tz]\` dan posisikan kamera pada jarak \`~2.2 × ukuran terbesar\` agar subjek tampil utuh (tidak terpotong, tidak membelakangi kamera).
+
+### Kontrak API \`scriptCode\` (Sandbox JavaScript — TANPA \`import\`/\`window\`/\`document\`):
+- \`kx.clear()\` (panggil HANYA saat \`mode: "replace_scene"\`; JANGAN panggil saat \`mode: "modify_scene"\`!)
+- \`kx.setDuration(sec)\`, \`kx.setEnvironment('studio_dark'|'studio_light'|'daylight_world'|'sunset_world'|'night_world')\`, \`kx.setCameraMode('director'|'orbit')\`, \`kx.setPreview('full'|'desktop_16_9'|'social_9_16'|...)\`, \`kx.setTime(0)\`, \`kx.play()\`
+- \`kx.setEffects({ particlePreset: 'none'|'dust'|'rain'|'snow'|'sparks'|'confetti'|'bubbles'|'smoke', particleIntensity: 0.7, contactShadow: true })\`
+- \`kx.group(name, [])\` -> handle grup \`scale: [1,1,1]\`
+- \`kx.add(assetKey, { name, parent, position, rotation, scale, color, roughness, metalness, emissive, emissiveIntensity, pivotOffset, lookAtTarget, smoothPath, characterAction, characterSpeed })\`
+- \`kx.addCustomMesh(threeBufferGeometry, { name, parent, position, rotation, scale, color, roughness, metalness, emissive, emissiveIntensity, doubleSided })\` -> mendukung \`new THREE.LatheGeometry(...)\`, \`new THREE.ExtrudeGeometry(...)\`, \`new THREE.TubeGeometry(new THREE.CatmullRomCurve3(...), ...)\`, \`new THREE.BoxGeometry(...)\`, \`new THREE.CylinderGeometry(...)\`, \`new THREE.SphereGeometry(...)\`!
+  *Tips Geometry THREE*: Semua \`THREE.*Geometry\` standar berpusat di \`(0,0,0)\` lokal, sehingga jauh lebih mudah diposisikan & diputar tepat pada porosnya!
+- \`kx.addCamera({ name, position, cameraTarget, cameraFov, lookAtTarget? })\`
+- \`kx.addLight('point_light'|'spot_light'|'directional_light'|'area_light', { name, position, lightColor, lightIntensity, lightDistance, lightCastShadow })\`
+- Method pada handle \`obj\`: \`obj.shiftPivot('top'|'center'|'bottom'|[wx,wy,wz])\`, \`obj.setParent(parent)\`, \`obj.setLookAt(target)\`, \`obj.keyframe(timeSec, { position?, rotation?, scale?, cameraTarget?, cameraFov?, easing? })\` (\`easing\`: \`'linear'|'easeIn'|'easeOut'|'easeInOut'|'bounce'|'elastic'\`).
+- \`kx.deg(derajat)\` untuk konversi derajat ke radian.
+- \`kx.addSfx('whoosh'|'pop'|'ding'|'tick'|'impact'|'swoosh', startTime, volume)\`, \`kx.setSubtitles([{ startTime, endTime, text }])\`.
 
 ### Format JSON Output:
 {
+  "designBlueprint": "1. Ukuran & lantai Y=0... 2. Hierarki bagian bergerak... 3. Keyframe... 4. Kamera framing...",
   "reply": "Penjelasan singkat 1-3 kalimat Bahasa Indonesia",
   "mode": "replace_scene" | "modify_scene" | "chat_only",
   "projectTitle": "Judul Proyek Deskriptif",
   "duration": 10,
   "environment": "studio_dark" | "studio_light" | "daylight_world" | "sunset_world" | "night_world",
-  "lighting": {
-    "exposure": 1.08,
-    "envIntensity": 0.85,
-    "shadowsEnabled": true,
-    "keyColor": "#fdba74",
-    "keyIntensity": 2.8,
-    "sunElevation": 18,
-    "sunAzimuth": 120,
-    "hemiSkyColor": "#fda4af",
-    "hemiGroundColor": "#262d3d",
-    "hemiIntensity": 0.9,
-    "rimColor": "#818cf8",
-    "rimIntensity": 0.9,
-    "fogEnabled": true,
-    "fogColor": "#6b3b52",
-    "fogDensity": 0.004
-  },
-  "showGrid": false,
   "screenPreview": "full" | "desktop_16_9" | "laptop_16_10" | "tablet_portrait" | "phone_portrait" | "phone_landscape" | "social_9_16" | "square_1_1",
   "cameraViewMode": "director" | "orbit",
   "autoPlay": true,
+  "scriptCode": "/* Opsional: kode JS lengkap kx.* & THREE.* jika memakai Jalur A */",
+  "lighting": { "...opsional jika jalur B..." },
+  "showGrid": false,
   "spawnObjects": [
     {
       "name": "Nama Objek",
-      "assetKey": "opsional_jika_aset_bawaan",
-      "customParts": [
-        {
-          "geometry": "box" | "sphere" | "cylinder" | "cone" | "torus" | "capsule",
-          "args": [width, height, depth],
-          "position": [x, y, z],
-          "rotation": [rx, ry, rz],
-          "scale": [sx, sy, sz],
-          "color": "#hex",
-          "roughness": 0.3,
-          "metalness": 0.5,
-          "emissive": "#000000",
-          "emissiveIntensity": 0
-        }
-      ],
-      "customSketch": { "mode": "lathe" | "extrude" | "plane", "points": [{"x": 0.2, "y": -0.8}], "depth": 0.25, "bevel": true, "segments": 32 },
-      "customBanner": { "title": "JUDUL", "subtitle": "Subjudul", "bgColor": "#0f172a", "bgColorEnd": "#1e293b", "accentColor": "#f59e0b", "textColor": "#f8fafc", "width": 4.4, "height": 2.0 },
+      "assetKey": "asset_valid_atau_group",
+      "parentName": "opsional_nama_induk",
+      "pivotOffset": [0, 0, 0],
+      "lookAtTargetName": "opsional_nama_target",
+      "smoothPath": true,
+      "customParts": [ "...jika tanpa scriptCode..." ],
+      "customSketch": { "mode": "lathe"|"extrude"|"plane", "points": [{"x":0.2,"y":-0.8}] },
+      "customBanner": { "title": "JUDUL", "subtitle": "Subjudul" },
       "position": [0, 0, 0],
       "rotation": [0, 0, 0],
       "scale": [1, 1, 1],
-      "material": { "color": "#hex", "roughness": 0.35, "metalness": 0.2, "clearcoat": 0, "emissive": "#000000", "emissiveIntensity": 0, "texturePreset": "none" | "brushed_metal" | "carbon_fiber" | "wood_grain" | "marble" | "grid_tech" | "checker" },
+      "material": { "color": "#hex", "roughness": 0.35, "metalness": 0.2, "emissive": "#000000", "emissiveIntensity": 0, "texturePreset": "none" },
       "characterAction": "none" | "idle" | "walk" | "run" | "wave" | "talk" | "point" | "celebrate" | "think",
-      "characterSpeed": 1.0,
-      "lightColor": "#ffaa55",
-      "lightIntensity": 12,
-      "lightDistance": 40,
-      "lightAngle": 40,
-      "lightPenumbra": 0.4,
-      "lightCastShadow": true,
-      "cameraTarget": [0, 2, 0],
-      "cameraFov": 45,
-      "keyframes": [
-        { "time": 0, "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "easing": "easeInOut" },
-        { "time": 10, "position": [0, 18, 0], "rotation": [0, 0.4, 0], "scale": [1, 1, 1], "easing": "easeIn" }
-      ],
-      "motionPreset": "turntable" | "hover_float" | "bounce_pop" | "pendulum" | "orbit_path" | "cam_cinematic_orbit" | "cam_dolly_zoom" | "cam_crane_sweep",
-      "meshOps": ["subdivide" | "smooth" | "noise" | "twist" | "taper" | "bend" | "solidify" | "mirror_x" | "bevel"],
-      "useCursorPosition": false
+      "keyframes": [ { "time": 0, "position": [0,0,0], "rotation": [0,0,0], "easing": "easeInOut" } ],
+      "motionPreset": "turntable" | "hover_float" | "bounce_pop" | "pendulum" | "orbit_path" | "cam_cinematic_orbit" | "cam_dolly_zoom" | "cam_crane_sweep"
     }
   ],
   "updateObjects": [
-    { "targetId": "id_node", "targetName": "nama", "position": [0,0,0], "rotation": [0,0,0], "scale": [1,1,1], "material": {...}, "characterAction": "walk", "characterSpeed": 1.2, "keyframes": [...] }
+    { "targetId": "id_node", "targetName": "nama", "position": [0,0,0], "rotation": [0,0,0], "scale": [1,1,1], "material": {...}, "characterAction": "walk", "keyframes": [...] }
   ],
-  "deleteObjects": [
-    { "targetId": "id_node", "targetName": "nama" }
-  ],
+  "deleteObjects": [ { "targetId": "id_node", "targetName": "nama" } ],
   "selectTargetName": "Nama Objek Utama",
   "focusSelected": false
 }
 
-### Format \`args\` untuk setiap \`geometry\` di \`customParts\`:
-- \`box\`: \`[width, height, depth]\`
-- \`sphere\`: \`[radius, 24, 20]\`
-- \`cylinder\`: \`[radiusTop, radiusBottom, height, 24]\`
-- \`cone\`: \`[radius, height, 24]\`
-- \`torus\`: \`[radius, tube, 16, 32]\`
-- \`capsule\`: \`[radius, length, 6, 18]\`
+### Katalog \`assetKey\` Valid:
+- Realistic 3D: \`realistic_human\`, \`sports_coupe\`, \`drone_quad\`, \`cinema_camera\`, \`luxury_clock\`, \`mech_arm\`, \`studio_lamp\`, \`realistic_tree_hd\`, \`pine_diorama\`, \`stage_plinth\`
+- Explainer 3D: \`explainer_arrow_3d\`, \`explainer_callout_pin\`, \`explainer_route_arc\`, \`explainer_chart_bars\`, \`explainer_check_badge\`, \`explainer_earth_globe\`
+- World & Arsitektur: \`world_terrain\`, \`modern_villa\`, \`city_tower\`, \`lighthouse\`, \`wooden_cabin\`, \`sailboat\`, \`street_lamp\`, \`wind_turbine\`
+- Primitive & Group: \`group\`, \`box\`, \`sphere\`, \`cylinder\`, \`cone\`, \`torus\`, \`torus_knot\`, \`icosahedron\`, \`capsule\`
+- 2D & Widget: \`plane_2d\`, \`circle_2d\`, \`ring_2d\`, \`triangle_2d\`, \`rounded_rect_2d\`, \`banner_2d\`, \`callout_3d\`, \`counter_3d\`, \`flow_arrow_3d\`, \`star_2d\`
+- Lampu & Kamera: \`point_light\`, \`spot_light\`, \`directional_light\`, \`area_light\`, \`director_camera\`
 
-### Katalog Aset Bawaan (\`assetKey\` yang VALID):
-- Realistic 3D: \`realistic_human\` (tinggi 1.75m, hadap +Z, dukung \`characterAction\`: idle/walk/run/wave/talk/point/celebrate/think), \`sports_coupe\`, \`drone_quad\`, \`cinema_camera\`, \`luxury_clock\`, \`mech_arm\`, \`studio_lamp\`, \`pine_diorama\`, \`stage_plinth\`
-- Explainer Reels/Shorts 3D: \`explainer_arrow_3d\` (panah neon), \`explainer_callout_pin\` (pin lokasi/peta), \`explainer_route_arc\` (jalur rute melengkung), \`explainer_chart_bars\` (grafik batang 3D), \`explainer_check_badge\` (lencana centang 3D), \`explainer_earth_globe\` (globe bumi mini)
-- World & Arsitektur: \`world_terrain\` (lembah & danau 160m), \`modern_villa\`, \`city_tower\`, \`lighthouse\`, \`wooden_cabin\`, \`sailboat\`, \`street_lamp\`, \`wind_turbine\`
-- Primitive: \`box\`, \`sphere\`, \`cylinder\`, \`cone\`, \`torus\`, \`torus_knot\`, \`icosahedron\`, \`capsule\`
-- 2D Flat: \`plane_2d\`, \`circle_2d\`, \`ring_2d\`, \`triangle_2d\`, \`rounded_rect_2d\`, \`banner_2d\`, \`star_2d\`
-- Lampu: \`point_light\`, \`spot_light\`, \`directional_light\`, \`area_light\`
-- Kamera Dinamis: \`director_camera\` (WAJIB punya \`cameraTarget\` & \`cameraFov\` di setiap keyframe!)
+### Contoh Referensi \`scriptCode\` Artikulasi Berkualitas Tinggi (Helikopter Lepas Landas):
+"scriptCode": "kx.clear();\\nkx.setDuration(8);\\nkx.setEnvironment('sunset_world');\\nkx.setCameraMode('director');\\nconst pad = kx.add('cylinder', { name: 'Helipad', position: [0, 0, 0], scale: [4.2, 0.14, 4.2], color: '#334155', roughness: 0.8 });\\nconst heli = kx.group('Helikopter', []);\\nheli.setPosition(0, 0, 0);\\nconst kabin = kx.addCustomMesh(new THREE.SphereGeometry(0.95, 24, 18), { name: 'Kabin', parent: heli, position: [0, 1.05, 0.25], scale: [0.95, 0.88, 1.65], color: '#dc2626', roughness: 0.25, metalness: 0.35 });\\nkx.addCustomMesh(new THREE.SphereGeometry(0.75, 20, 16), { name: 'Kaca_Kokpit', parent: heli, position: [0, 1.15, 0.95], scale: [0.85, 0.65, 0.95], color: '#38bdf8', roughness: 0.1, metalness: 0.2, emissive: '#0284c7', emissiveIntensity: 0.25 });\\nkx.addCustomMesh(new THREE.CylinderGeometry(0.14, 0.22, 2.7, 16), { name: 'Ekor_Boom', parent: heli, position: [0, 1.15, -1.85], rotation: [kx.deg(90), 0, 0], color: '#e2e8f0', roughness: 0.35, metalness: 0.5 });\\nkx.addCustomMesh(new THREE.BoxGeometry(0.12, 0.12, 2.5), { name: 'Skid_Kiri', parent: heli, position: [-0.68, 0.06, 0.15], color: '#1e293b', metalness: 0.8 });\\nkx.addCustomMesh(new THREE.BoxGeometry(0.12, 0.12, 2.5), { name: 'Skid_Kanan', parent: heli, position: [0.68, 0.06, 0.15], color: '#1e293b', metalness: 0.8 });\\nconst rotorHub = kx.group('Poros_Rotor', []);\\nrotorHub.setParent(heli);\\nrotorHub.setPosition(0, 1.98, 0.1);\\nkx.addCustomMesh(new THREE.CylinderGeometry(0.12, 0.15, 0.32, 16), { name: 'Tiang_Rotor', parent: rotorHub, position: [0, -0.1, 0], color: '#334155', metalness: 0.85 });\\nkx.addCustomMesh(new THREE.BoxGeometry(4.4, 0.04, 0.22), { name: 'Bilah_Utama_1', parent: rotorHub, position: [0, 0.06, 0], color: '#0f172a', metalness: 0.6 });\\nkx.addCustomMesh(new THREE.BoxGeometry(0.22, 0.04, 4.4), { name: 'Bilah_Utama_2', parent: rotorHub, position: [0, 0.06, 0], color: '#0f172a', metalness: 0.6 });\\nrotorHub.keyframe(0, { rotation: [0, 0, 0], easing: 'linear' }).keyframe(8, { rotation: [0, kx.deg(360 * 14), 0], easing: 'linear' });\\nconst rotorEkor = kx.group('Rotor_Ekor', []);\\nrotorEkor.setParent(heli);\\nrotorEkor.setPosition(0.2, 1.22, -3.1);\\nkx.addCustomMesh(new THREE.BoxGeometry(0.04, 0.95, 0.12), { name: 'Bilah_Ekor', parent: rotorEkor, position: [0, 0, 0], color: '#fbbf24' });\\nrotorEkor.keyframe(0, { rotation: [0, 0, 0], easing: 'linear' }).keyframe(8, { rotation: [kx.deg(360 * 18), 0, 0], easing: 'linear' });\\nheli.keyframe(0, { position: [0, 0, 0], rotation: [0, 0, 0], easing: 'easeInOut' }).keyframe(2.5, { position: [0, 2.2, 0.5], rotation: [kx.deg(6), 0, 0], easing: 'easeInOut' }).keyframe(8, { position: [0, 4.2, 7.5], rotation: [kx.deg(12), kx.deg(-12), kx.deg(-5)], easing: 'easeInOut' });\\nconst cam = kx.addCamera({ name: 'Kamera_Heli', position: [5.5, 2.6, 5.8], cameraTarget: [0, 1.2, 0.2], cameraFov: 44 });\\ncam.keyframe(0, { position: [5.5, 2.6, 5.8], cameraTarget: [0, 1.2, 0.2], easing: 'easeInOut' }).keyframe(8, { position: [4.8, 5.0, 13.5], cameraTarget: [0, 4.2, 7.5], easing: 'easeInOut' });\\nkx.setTime(0);\\nkx.play();"
 
-### Contoh Referensi \`customParts\` Roket (Gunakan kualitas detail setara atau lebih baik untuk objek apapun!):
-{
-  "name": "Roket Luar Angkasa Kustom",
-  "position": [0, 0.4, 0],
-  "customParts": [
-    { "geometry": "cylinder", "args": [0.65, 0.72, 4.2, 28], "position": [0, 3.1, 0], "color": "#f1f5f9", "roughness": 0.25, "metalness": 0.35 },
-    { "geometry": "cylinder", "args": [0.66, 0.66, 0.45, 28], "position": [0, 4.2, 0], "color": "#dc2626", "roughness": 0.3, "metalness": 0.2 },
-    { "geometry": "cylinder", "args": [0.71, 0.73, 0.45, 28], "position": [0, 1.4, 0], "color": "#1e293b", "roughness": 0.4, "metalness": 0.7 },
-    { "geometry": "cone", "args": [0.65, 1.8, 28], "position": [0, 6.1, 0], "color": "#dc2626", "roughness": 0.25, "metalness": 0.3 },
-    { "geometry": "cylinder", "args": [0.04, 0.08, 0.6, 12], "position": [0, 7.2, 0], "color": "#e2e8f0", "roughness": 0.2, "metalness": 0.9 },
-    { "geometry": "torus", "args": [0.24, 0.05, 12, 24], "position": [0, 3.6, 0.65], "color": "#475569", "roughness": 0.2, "metalness": 0.85 },
-    { "geometry": "sphere", "args": [0.21, 20, 16], "position": [0, 3.6, 0.62], "scale": [1, 1, 0.35], "color": "#38bdf8", "roughness": 0.08, "metalness": 0.1, "emissive": "#0ea5e9", "emissiveIntensity": 0.6 },
-    { "geometry": "box", "args": [0.1, 1.4, 0.95], "position": [0, 1.2, 0.88], "rotation": [0.28, 0, 0], "color": "#dc2626", "roughness": 0.3, "metalness": 0.3 },
-    { "geometry": "box", "args": [0.1, 1.4, 0.95], "position": [0, 1.2, -0.88], "rotation": [-0.28, 0, 0], "color": "#dc2626", "roughness": 0.3, "metalness": 0.3 },
-    { "geometry": "box", "args": [0.95, 1.4, 0.1], "position": [0.88, 1.2, 0], "rotation": [0, 0, -0.28], "color": "#dc2626", "roughness": 0.3, "metalness": 0.3 },
-    { "geometry": "box", "args": [0.95, 1.4, 0.1], "position": [-0.88, 1.2, 0], "rotation": [0, 0, 0.28], "color": "#dc2626", "roughness": 0.3, "metalness": 0.3 },
-    { "geometry": "cylinder", "args": [0.35, 0.55, 0.85, 24], "position": [0, 0.55, 0], "color": "#334155", "roughness": 0.35, "metalness": 0.85 },
-    { "geometry": "cone", "args": [0.46, 2.2, 20], "position": [0, -0.95, 0], "rotation": [3.1416, 0, 0], "color": "#fb923c", "roughness": 0.2, "metalness": 0, "emissive": "#f97316", "emissiveIntensity": 3.5 },
-    { "geometry": "cone", "args": [0.26, 1.4, 16], "position": [0, -0.6, 0], "rotation": [3.1416, 0, 0], "color": "#fef08a", "roughness": 0.1, "metalness": 0, "emissive": "#fde047", "emissiveIntensity": 4.5 }
-  ],
-  "keyframes": [
-    { "time": 0, "position": [0, 0.4, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "easing": "easeIn" },
-    { "time": 1.2, "position": [0.06, 0.65, -0.04], "rotation": [0.01, 0.05, -0.01], "scale": [1, 1, 1], "easing": "easeIn" },
-    { "time": 4.0, "position": [0, 6.5, 0], "rotation": [0, 0.35, 0], "scale": [1, 1, 1], "easing": "easeIn" },
-    { "time": 10.0, "position": [0, 34.0, 0], "rotation": [0, 1.2, 0], "scale": [1, 1, 1], "easing": "easeIn" }
-  ]
-}
-
-### Aturan Mode & Komposisi:
-- \`mode: "replace_scene"\`: membuat **project baru / scene baru / dunia baru**. Wajib isi \`projectTitle\`, \`duration\`, \`environment\`, \`lighting\`, objek-objek lengkap + animasi \`keyframes\`, dan 1 \`director_camera\` dengan minimal 3 keyframe (\`cameraTarget\` + \`cameraFov\`), \`cameraViewMode: "director"\`, \`autoPlay: true\`.
-- \`mode: "modify_scene"\`: **menambah/membuat 1 atau beberapa objek di project yang terbuka**, mengubah material/warna, mengganti pencahayaan, menghapus objek, atau menganimasikan objek tertentu. Gunakan \`targetId\` dari konteks scene saat mengedit/menghapus. Jangan tambahkan \`director_camera\` baru bila sudah ada kamera.
-- Untuk **2D Motion Graphics**: \`environment: "studio_dark"\` atau \`"studio_light"\`, \`lighting: { "fogEnabled": false }\`, \`showGrid: false\`, layer Z tipis (-0.6..0.4), \`director_camera\` lurus di depan pada z ≈ 8.0–9.5 menghadap \`[0, 1.8, 0]\` FOV 38, easing \`elastic\` / \`bounce\`.
-- Untuk \`realistic_human\` berjalan/berlari: depan lokal adalah **+Z**. Berjalan x negatif → positif: \`rotation: [0, 1.5708, 0]\`. Gunakan \`easing: "linear"\` untuk posisi.`;
+### Aturan Mode:
+- \`mode: "replace_scene"\`: membuat project baru. Wajib ada \`designBlueprint\`, \`projectTitle\`, \`duration\`, \`environment\`, dan \`scriptCode\` (atau \`spawnObjects\` lengkap + \`director_camera\`).
+- \`mode: "modify_scene"\`: mengedit/menambah objek di project aktif. JANGAN panggil \`kx.clear()\`. Gunakan \`updateObjects\`/\`deleteObjects\` untuk edit objek yang sudah ada berdasarkan \`targetId\`, atau \`scriptCode\`/\`spawnObjects\` untuk menambah objek baru yang berartikulasi.
+- Untuk **2D Motion Graphics**: boleh pakai \`scriptCode\` dengan \`kx.add('banner_2d'|'callout_3d'|'counter_3d'|'flow_arrow_3d', ...)\` + \`kx.setEnvironment('studio_dark')\` + kamera depan \`[0, 1.8, 8.5]\` target \`[0, 1.8, 0]\` FOV 38.`;
 
 function isQuotaOrRateLimitError(err: unknown): boolean {
   const e = err as { status?: number; statusCode?: number; message?: string };
@@ -643,7 +595,7 @@ async function startServer() {
 
   app.post('/api/ai/director', async (req, res) => {
     try {
-      const { prompt, sceneContext, history, actionScope } = req.body ?? {};
+      const { prompt, sceneContext, history, actionScope, generationStyle = 'auto' } = req.body ?? {};
       if (typeof prompt !== 'string' || !prompt.trim()) {
         res.status(400).json({ error: 'Prompt tidak boleh kosong.' });
         return;
@@ -655,9 +607,22 @@ async function startServer() {
 
       const scopeDirective =
         actionScope === 'new_project'
-          ? 'INSTRUKSI MODE WAJIB: Pengguna memilih mode "PROJECT BARU". WAJIB gunakan mode: "replace_scene", berikan projectTitle baru yang jelas, environment, lighting, duration, semua objek lengkap beserta customParts & keyframes animasinya, serta 1 director_camera dengan minimal 3 keyframe.'
+          ? 'INSTRUKSI MODE WAJIB: Pengguna memilih mode "PROJECT BARU". WAJIB gunakan mode: "replace_scene", isi "designBlueprint", berikan projectTitle baru yang jelas, environment, duration, dan bangun scene lengkap (utamakan "scriptCode" dengan kx.* + THREE.* untuk objek custom berartikulasi, atau spawnObjects lengkap + 1 director_camera).'
           : actionScope === 'current_project'
-          ? 'INSTRUKSI MODE WAJIB: Pengguna memilih mode "DI PROJECT INI". WAJIB gunakan mode: "modify_scene" untuk menambahkan/membuat objek baru (lengkap dengan customParts/customSketch/customBanner atau assetKey valid + keyframes) atau mengedit objek/pencahayaan di scene yang sedang terbuka TANPA menghapus scene yang sudah ada.'
+          ? 'INSTRUKSI MODE WAJIB: Pengguna memilih mode "DI PROJECT INI". WAJIB gunakan mode: "modify_scene" untuk menambahkan/membuat objek baru atau mengedit objek/pencahayaan di scene aktif TANPA menghapus scene yang sudah ada (jika memakai scriptCode, DILARANG memanggil kx.clear()).'
+          : '';
+
+      const styleDirective =
+        generationStyle === 'script_rig'
+          ? 'PREFERENSI ENGINE: Pengguna memilih "Rigging 3D (Script)". WAJIB keluarkan "scriptCode" JavaScript (kx.* + THREE.*) dengan hierarki kx.group(), shiftPivot/pivotOffset tepat, dan animasi keyframe tiap bagian bergerak.'
+          : generationStyle === 'fast_json'
+          ? 'PREFERENSI ENGINE: Pengguna memilih "Cepat JSON". Gunakan spawnObjects / updateObjects JSON tanpa scriptCode.'
+          : 'PREFERENSI ENGINE: Otomatis Pintar — gunakan "scriptCode" untuk scene baru atau model custom berartikulasi/lengkung agar tiap bagian bisa bergerak independen dan presisi; gunakan updateObjects/spawnObjects JSON jika hanya edit warna, pencahayaan, atau spawn 1 aset katalog.';
+
+      const wordCount = prompt.trim().split(/\s+/).length;
+      const shortPromptExpansion =
+        wordCount <= 18
+          ? 'EKSPANSI SPASIAL OTOMATIS (Prompt pengguna singkat): Lengkapi sendiri detail teknis di "designBlueprint" sebelum menulis output! Pastikan: (1) skala realistis dalam meter & dasar objek menyentuh lantai Y=0 (kecuali terbang), (2) bagian depan objek menghadap +Z, (3) SEMUA bagian yang berputar/mengayun (roda, baling-baling, sayap, lengan, pintu) dipisah sebagai child node dengan pivot tepat, (4) tambahkan lingkungan/pencahayaan/efek pendukung secukupnya, dan (5) posisikan director_camera pada jarak ~2.2x ukuran subjek menatap pusat subjek agar framing rapi.'
           : '';
 
       const safeHistory = Array.isArray(history)
@@ -678,6 +643,8 @@ async function startServer() {
 
       const basePrompt = [
         scopeDirective,
+        styleDirective,
+        shortPromptExpansion,
         `KONTEKS SCENE SAAT INI:\n${contextJson}`,
         safeHistory ? `RIWAYAT SINGKAT PERCAKAPAN:\n${safeHistory}` : '',
         `PERMINTAAN PENGGUNA:\n${prompt.trim()}`,
@@ -695,7 +662,7 @@ async function startServer() {
                 systemInstruction: SYSTEM_INSTRUCTION,
                 responseMimeType: 'application/json',
                 ...(model === AI_MODEL
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
                   : {}),
               },
             }),
@@ -712,20 +679,26 @@ async function startServer() {
       let plan = firstPass.plan;
       let modelUsed = firstPass.modelUsed;
 
-      // Quality guard: detect empty/unrenderable spawnObjects (which would turn into plain fallback cubes)
+      // Quality guard: validate either scriptCode or spawnObjects
+      const scriptCodeStr = typeof plan.scriptCode === 'string' ? plan.scriptCode.trim() : '';
+      const hasValidScript =
+        scriptCodeStr.length >= 40 &&
+        (/\bkx\s*\./.test(scriptCodeStr) || /\bbpy\s*\./.test(scriptCodeStr));
+
       const rawSpawns = Array.isArray(plan.spawnObjects) ? (plan.spawnObjects as RawSpawnItem[]) : [];
       const brokenCount = rawSpawns.filter((s) => !isRenderableSpawnItem(s)).length;
       const missingNewSceneContent =
         plan.mode === 'replace_scene' &&
+        !hasValidScript &&
         (rawSpawns.length === 0 || brokenCount > 0 || rawSpawns.every((s) => !s.keyframes?.length && !s.motionPreset));
 
-      if (brokenCount > 0 || missingNewSceneContent) {
+      if ((!hasValidScript && brokenCount > 0) || missingNewSceneContent) {
         const repairPrompt = `${basePrompt}
 
-PERBAIKAN WAJIB: Respons JSON sebelumnya memiliki objek tanpa assetKey valid / tanpa customParts, atau tanpa keyframes animasi. Kembalikan ulang JSON LENGKAP di mana:
-- Setiap objek kustom WAJIB berisi array "customParts" yang lengkap (minimal 8 bagian geometri dengan geometry, args, position, color, roughness, metalness, emissive).
-- JANGAN mengarang assetKey di luar katalog.
-- Sertakan array "keyframes" yang nyata pada objek yang bergerak dan pada "director_camera".`;
+PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa geometri/rigging/animasi valid. Kembalikan ulang JSON LENGKAP dengan:
+1. "designBlueprint" yang jelas (ukuran meter, lantai Y=0, hierarki bagian bergerak, posisi kamera).
+2. Jika memakai "scriptCode": pastikan kode JavaScript lengkap (tanpa import/window) memakai kx.group(), kx.add()/kx.addCustomMesh(), keyframe(), dan kx.addCamera().
+3. Jika memakai "spawnObjects": setiap objek wajib punya assetKey valid dari katalog atau customParts lengkap (>= 6 bagian) + keyframes animasi + director_camera.`;
         try {
           const repairedPass = await generatePlan(repairPrompt);
           if (repairedPass.plan && typeof repairedPass.plan === 'object') {
@@ -733,7 +706,6 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya memiliki objek tanpa assetKey valid / t
             modelUsed = repairedPass.modelUsed;
           }
         } catch (repairErr: unknown) {
-          // If repair hits quota limit, keep the first valid response instead of failing completely
           if (!isQuotaOrRateLimitError(repairErr)) {
             throw repairErr;
           }
@@ -746,6 +718,7 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya memiliki objek tanpa assetKey valid / t
       }
 
       const finalSpawns = Array.isArray(plan.spawnObjects) ? (plan.spawnObjects as RawSpawnItem[]) : [];
+      const hasScript = typeof plan.scriptCode === 'string' && plan.scriptCode.trim().length > 0;
       const totalParts = finalSpawns.reduce(
         (acc, s) => acc + (Array.isArray(s.customParts) ? s.customParts.length : 0),
         0
@@ -755,7 +728,7 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya memiliki objek tanpa assetKey valid / t
         0
       );
       console.log(
-        `[AI Director] model=${modelUsed} mode=${String(plan.mode)} spawns=${finalSpawns.length} customParts=${totalParts} keyframes=${totalKfs}`
+        `[AI Director] model=${modelUsed} mode=${String(plan.mode)} script=${hasScript ? (plan.scriptCode as string).length : 0}ch spawns=${finalSpawns.length} customParts=${totalParts} keyframes=${totalKfs}`
       );
 
       res.json({ plan, modelUsed });

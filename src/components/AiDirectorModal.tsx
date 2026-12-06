@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, X, Send, Trash2, Loader2, Wand2, AlertCircle, FilePlus2, PlusCircle } from 'lucide-react';
-import { AiActionScope, AiChatMessage } from '../types/aiDirector';
+import { Sparkles, X, Send, Trash2, Loader2, Wand2, AlertCircle, FilePlus2, PlusCircle, Code2, Zap } from 'lucide-react';
+import { AiActionScope, AiChatMessage, AiGenerationStyle } from '../types/aiDirector';
 
 interface AiDirectorModalProps {
   open: boolean;
@@ -9,6 +9,8 @@ interface AiDirectorModalProps {
   loading: boolean;
   actionScope: AiActionScope;
   onChangeActionScope: (scope: AiActionScope) => void;
+  generationStyle: AiGenerationStyle;
+  onChangeGenerationStyle: (style: AiGenerationStyle) => void;
   onSendPrompt: (prompt: string, scopeOverride?: AiActionScope) => Promise<void>;
   onClearHistory: () => void;
   sceneNodeCount: number;
@@ -17,46 +19,40 @@ interface AiDirectorModalProps {
 
 const QUICK_PROMPTS: Array<{ label: string; badge: string; scope: AiActionScope; prompt: string }> = [
   {
-    label: 'Roket Meluncur 3D',
+    label: 'Helikopter Lepas Landas',
     badge: 'Project Baru',
     scope: 'new_project',
-    prompt:
-      'Buatkan project baru animasi 3D roket luar angkasa kustom yang detail meluncur dari landasan saat senja dengan api pendorong menyala, asap di bawahnya, dan kamera dinamis mengikuti dari bawah ke atas.',
+    prompt: 'Helikopter merah lepas landas dari helipad saat senja dengan baling-baling berputar cepat dan kamera mengikuti',
+  },
+  {
+    label: 'Mobil Melaju di Kota',
+    badge: 'Project Baru',
+    scope: 'new_project',
+    prompt: 'Mobil balap melaju di jalan malam futuristik dengan roda berputar, lampu depan menyala, dan kamera tracking',
   },
   {
     label: 'Intro 2D Promo',
     badge: 'Project Baru',
     scope: 'new_project',
-    prompt:
-      'Buatkan project baru animasi 2D motion graphics intro modern bertuliskan "STUDIO KREATIF" dengan subjudul "Animasi & Desain 3D", bentuk lingkaran/cincin/segitiga warna cerah, easing elastic dan bounce, tanpa kabut dan grid.',
+    prompt: 'Animasi 2D motion graphics intro modern bertuliskan "STUDIO KREATIF" dengan subjudul "Animasi & Desain 3D"',
   },
   {
-    label: 'Kota Malam Cyberpunk',
-    badge: 'Project Baru',
-    scope: 'new_project',
-    prompt:
-      'Buatkan project baru scene kota malam futuristik dengan beberapa menara kaca, mobil sport melaju di jalan, drone berpatroli, lampu sorot neon ungu dan cyan, serta kamera flythrough sinematik.',
-  },
-  {
-    label: 'Tambah Robot Kustom',
+    label: 'Tambah Robot Menyapa',
     badge: 'Di Project Ini',
     scope: 'current_project',
-    prompt:
-      'Buatkan dan tambahkan 1 model 3D robot lucu kustom yang detail di posisi kursor pada project yang sedang terbuka, lengkap dengan animasi melayang halus.',
+    prompt: 'Tambahkan robot kustom dengan tangan melambai pada engsel bahu dan mata menyala di dekat objek utama',
   },
   {
-    label: 'Tambah Vas Marmer',
+    label: 'Tambah Vas Marmer (Lathe)',
     badge: 'Di Project Ini',
     scope: 'current_project',
-    prompt:
-      'Buatkan dan tambahkan model 3D vas keramik simetris (lathe) bermaterial marmer mengilap di dekat objek utama pada project yang sedang terbuka.',
+    prompt: 'Tambahkan vas keramik simetris bermaterial marmer mengilap di dekat pusat scene',
   },
   {
     label: 'Ubah ke Sunset Dramatis',
     badge: 'Di Project Ini',
     scope: 'current_project',
-    prompt:
-      'Tanpa menghapus objek yang ada, ubah suasana pencahayaan scene sekarang menjadi sunset keemasan yang dramatis dengan matahari rendah dan tambahkan 1 lampu sorot hangat ke arah objek utama.',
+    prompt: 'Ubah pencahayaan menjadi sunset keemasan dramatis dengan 1 lampu sorot hangat ke arah objek utama',
   },
 ];
 
@@ -67,6 +63,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   loading,
   actionScope,
   onChangeActionScope,
+  generationStyle,
+  onChangeGenerationStyle,
   onSendPrompt,
   onClearHistory,
   sceneNodeCount,
@@ -100,7 +98,7 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   return (
     <aside
       aria-label="AI Studio Director"
-      className="fixed top-14 right-4 bottom-4 w-[390px] max-w-[calc(100vw-2rem)] z-40 rounded-xl bg-[#12161f] border border-amber-500/35 shadow-2xl flex flex-col overflow-hidden"
+      className="fixed top-[88px] right-4 bottom-4 w-[390px] max-w-[calc(100vw-2rem)] z-40 rounded-xl bg-[#12161f] border border-amber-500/35 shadow-2xl flex flex-col overflow-hidden"
     >
       {/* Header */}
       <div className="px-4 py-3 bg-[#171c28] border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
@@ -235,6 +233,37 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
         }}
         className="p-3 bg-[#151a25] border-t border-white/10 shrink-0 space-y-2"
       >
+        {/* Engine Style Selector */}
+        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#0d1017] border border-white/10">
+          {(
+            [
+              { id: 'auto', label: 'Pintar (Auto)', icon: Sparkles, title: 'AI otomatis memilih Rigging 3D atau JSON cepat sesuai kebutuhan' },
+              { id: 'script_rig', label: 'Rigging 3D', icon: Code2, title: 'Wajibkan script hierarki parent/pivot + geometri THREE (terbaik untuk animasi bergerak)' },
+              { id: 'fast_json', label: 'Cepat JSON', icon: Zap, title: 'Gunakan aset katalog / edit cepat via JSON' },
+            ] as const
+          ).map((st) => {
+            const Icon = st.icon;
+            const active = generationStyle === st.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                disabled={loading}
+                title={st.title}
+                onClick={() => onChangeGenerationStyle(st.id)}
+                className={`flex items-center justify-center gap-1 py-1 px-1.5 rounded-md text-[10px] font-medium whitespace-nowrap transition-colors ${
+                  active
+                    ? 'bg-violet-500/25 text-violet-200 border border-violet-400/50 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Icon className="w-3 h-3 shrink-0" />
+                {st.label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Action Scope Selector: Auto vs New Project vs Add/Edit in Current Project */}
         <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#0d1017] border border-white/10">
           {(

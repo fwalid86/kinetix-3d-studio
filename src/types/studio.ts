@@ -65,6 +65,7 @@ export interface SceneNodeMeta {
   name: string;
   kind: NodeKind;
   assetKey: string;
+  assetPath?: string;
   parentId?: string;
   pivotOffset?: Vec3Tuple;
   lookAtTargetId?: string;
@@ -100,10 +101,37 @@ export interface SceneNodeMeta {
     height?: number;
   };
   smoothPath?: boolean;
+  proceduralGeometry?: ProceduralGeometrySpec;
   customCallout?: Callout3DConfig;
   customCounter?: Counter3DConfig;
   customFlowArrow?: FlowArrow3DConfig;
 }
+
+export type ProceduralGeometrySpec =
+  | {
+      type: 'lathe';
+      /** Profil 2D [radius, y] dari bawah ke atas */
+      points: Array<[number, number]>;
+      segments?: number;
+    }
+  | {
+      type: 'extrude';
+      /** Kontur poligon 2D [x, y] */
+      outline: Array<[number, number]>;
+      depth: number;
+      bevel?: boolean;
+      bevelThickness?: number;
+      centerZ?: boolean;
+    }
+  | {
+      type: 'tube';
+      /** Titik jalur 3D [x, y, z] minimal 2 titik */
+      path: Vec3Tuple[];
+      radius: number;
+      tubularSegments?: number;
+      radialSegments?: number;
+      closed?: boolean;
+    };
 
 export interface Callout3DConfig {
   title: string;
@@ -269,6 +297,50 @@ export const LIGHTING_PRESETS: Record<EnvironmentPreset, SceneLightingConfig> = 
   },
 };
 
+export function normalizeEnvironmentPreset(
+  raw: unknown,
+  fallback: EnvironmentPreset = 'studio_dark'
+): EnvironmentPreset {
+  if (typeof raw !== 'string') return fallback;
+  const key = raw.trim().toLowerCase();
+  if (key in LIGHTING_PRESETS) return key as EnvironmentPreset;
+  if (key === 'dark' || key === 'studio' || key === 'dark_studio') return 'studio_dark';
+  if (key === 'light' || key === 'white' || key === 'light_studio') return 'studio_light';
+  if (key === 'daylight' || key === 'day' || key === 'outdoor' || key === 'sunny') return 'daylight_world';
+  if (key === 'sunset' || key === 'dusk' || key === 'golden_hour') return 'sunset_world';
+  if (key === 'night' || key === 'midnight' || key === 'space') return 'night_world';
+  return fallback;
+}
+
+export function sanitizeLightingConfig(
+  raw: Partial<SceneLightingConfig> | null | undefined,
+  env: unknown = 'studio_dark'
+): SceneLightingConfig {
+  const safeEnv = normalizeEnvironmentPreset(env);
+  const base = LIGHTING_PRESETS[safeEnv] ?? LIGHTING_PRESETS.studio_dark;
+  if (!raw || typeof raw !== 'object') return { ...base };
+  const num = (v: unknown, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+  const str = (v: unknown, fb: string) => (typeof v === 'string' && v.trim() ? v : fb);
+  const bool = (v: unknown, fb: boolean) => (typeof v === 'boolean' ? v : fb);
+  return {
+    exposure: num(raw.exposure, base.exposure),
+    envIntensity: num(raw.envIntensity, base.envIntensity),
+    shadowsEnabled: bool(raw.shadowsEnabled, base.shadowsEnabled),
+    keyColor: str(raw.keyColor, base.keyColor),
+    keyIntensity: num(raw.keyIntensity, base.keyIntensity),
+    sunElevation: num(raw.sunElevation, base.sunElevation),
+    sunAzimuth: num(raw.sunAzimuth, base.sunAzimuth),
+    hemiSkyColor: str(raw.hemiSkyColor, base.hemiSkyColor),
+    hemiGroundColor: str(raw.hemiGroundColor, base.hemiGroundColor),
+    hemiIntensity: num(raw.hemiIntensity, base.hemiIntensity),
+    rimColor: str(raw.rimColor, base.rimColor),
+    rimIntensity: num(raw.rimIntensity, base.rimIntensity),
+    fogEnabled: bool(raw.fogEnabled, base.fogEnabled),
+    fogColor: str(raw.fogColor, base.fogColor),
+    fogDensity: num(raw.fogDensity, base.fogDensity),
+  };
+}
+
 export type StudioMode = 'animate' | 'model_edit' | 'sculpt' | 'poly_draw';
 
 export type EditSubMode = 'vertex' | 'edge' | 'face';
@@ -405,6 +477,7 @@ export interface AudioClip {
   name: string;
   kind: AudioTrackKind;
   dataUrl: string; // data:audio/mp3;base64,... or data:audio/wav;base64,...
+  assetPath?: string;
   startTime: number; // seconds on timeline
   duration: number; // decoded clip duration in seconds
   volume: number; // 0..1.5

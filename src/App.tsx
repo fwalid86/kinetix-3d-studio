@@ -13,6 +13,7 @@ import {
   Grid3X3,
   Home,
   Keyboard,
+  Laptop,
   Maximize2,
   Mic,
   Minimize2,
@@ -26,6 +27,7 @@ import {
   Smartphone,
   Sparkles,
   Spline,
+  Square,
   Sun,
   Sunrise,
   Tablet,
@@ -57,6 +59,8 @@ import {
   TransformMode,
   Vec3Tuple,
   VideoExportConfig,
+  normalizeEnvironmentPreset,
+  sanitizeLightingConfig,
 } from './types/studio';
 import {
   BUILTIN_ASSET_CATALOG,
@@ -139,6 +143,10 @@ import {
   saveProjectToBrowserStorage,
   serializeObjectParts,
 } from './engine/projectStorage';
+import {
+  exportProjectZipBundle,
+  importProjectZipBundle,
+} from './engine/projectZipBundle';
 import { HomeScreen } from './components/HomeScreen';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import {
@@ -168,7 +176,13 @@ import {
   decodeAudioDataUrl,
   generateTtsAudio,
 } from './engine/audioSubtitleEngine';
-import { AiActionScope, AiChatMessage, AiSceneContext, AiScenePlan } from './types/aiDirector';
+import {
+  AiActionScope,
+  AiChatMessage,
+  AiGenerationStyle,
+  AiSceneContext,
+  AiScenePlan,
+} from './types/aiDirector';
 import {
   applyAiMeshOpsToObject,
   buildObjectFromAiSpec,
@@ -327,6 +341,7 @@ export default function App() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
   const [aiActionScope, setAiActionScope] = useState<AiActionScope>('auto');
+  const [aiGenerationStyle, setAiGenerationStyle] = useState<AiGenerationStyle>('auto');
   const [audioPanelOpen, setAudioPanelOpen] = useState(false);
   const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
@@ -758,7 +773,6 @@ export default function App() {
         typeof plan.duration === 'number' && Number.isFinite(plan.duration)
           ? Math.max(2, Math.min(60, Math.round(plan.duration)))
           : duration;
-      if (nextDuration !== duration) setDuration(nextDuration);
 
       const isReplace =
         scope === 'new_project'
@@ -766,6 +780,8 @@ export default function App() {
           : scope === 'current_project'
           ? false
           : plan.mode === 'replace_scene';
+
+      pushSceneHistory(isReplace ? 'AI Studio: Scene Baru' : 'AI Studio: Edit Scene', 0);
 
       // Safely auto-save the currently open custom/AI project before creating a brand-new project
       if (isReplace && activeSampleId === 'custom_project' && nodes.length > 0) {
@@ -803,6 +819,191 @@ export default function App() {
           setSavedProjects(loadSavedProjectsList());
         }
       }
+
+      // Path A: Articulated 3D Script execution (kx.* + THREE.*)
+      const rawScript = typeof plan.scriptCode === 'string' ? plan.scriptCode.trim() : '';
+      if (rawScript.length > 0) {
+        let codeToRun = rawScript;
+        if (isReplace) {
+          vp.clearScene();
+          setAudioClips([]);
+          setSubtitles([]);
+        } else {
+          // Never wipe existing objects when modifying/adding to current project
+          codeToRun = codeToRun.replace(/\b(?:kx|kinetix)\.clear\s*\(\s*\)\s*;?/g, '');
+        }
+
+        let scriptNodes: SceneNodeMeta[] = isReplace ? [] : [...nodes];
+        let scriptDur = nextDuration;
+        let scriptEnv: EnvironmentPreset = sanitizeEnvironment(plan.environment) ?? environmentPreset;
+        let scriptLighting: SceneLightingConfig = sanitizeEnvironment(plan.environment)
+          ? { ...LIGHTING_PRESETS[scriptEnv] }
+          : lightingConfig;
+        let scriptCamMode: CameraViewMode = cameraViewMode;
+        let scriptPreview: ScreenPreviewId = sanitizeScreenPreview(plan.screenPreview) ?? screenPreview;
+        let scriptEffects: SceneEffectsConfig = effectsConfig;
+        const scriptAudioClips: AudioClip[] = isReplace ? [] : [...audioClips];
+        let scriptSubtitles: SubtitleCue[] = isReplace ? [] : [...subtitles];
+        let scriptSubConfig = subtitleConfig;
+
+        if (nextDuration !== duration) setDuration(nextDuration);
+        if (sanitizeEnvironment(plan.environment)) {
+          setEnvironmentPreset(scriptEnv);
+          setLightingConfig(scriptLighting);
+        }
+
+        const scriptRes = executeStudioScript(codeToRun, {
+          initialNodes: isReplace ? [] : nodes,
+          selectedIds: isReplace ? [] : selectedIds,
+          isSoftwareGl: webglCaps.isSoftwareGl,
+          maxAniso: webglCaps.maxAniso,
+          clearViewport: () => vp.clearScene(),
+          registerObject: (id, obj) => vp.registerObject(id, obj),
+          removeObject: (id) => vp.removeObject(id),
+          getObject: (id) => vp.getObject(id),
+          setObjectParent: (cid, pid, preserve = true) =>
+            vp.setObjectParent(cid, pid, preserve),
+          shiftObjectPivotToWorld: (id, wp) => vp.shiftObjectPivotToWorld(id, wp),
+          getObjectLocalBounds: (id) => vp.getObjectLocalBounds(id),
+          syncLightProps: (obj, node) => syncLightObjectProps(obj, node),
+          commitNodes: (nextNodes, nextSelected) => {
+            scriptNodes = nextNodes;
+            setNodes(nextNodes);
+            setSelectedIds(nextSelected);
+            setSelectedId(nextSelected[0] ?? nextNodes[0]?.id ?? null);
+            setStudioMode('animate');
+            setSelectedFaceIndices([]);
+            setSelectedVertexIds([]);
+          },
+          setDuration: (sec) => {
+            scriptDur = sec;
+            setDuration(sec);
+          },
+          setCurrentTime: (sec) => setCurrentTime(sec),
+          setIsPlaying: (playing) => setIsPlaying(playing),
+          setEnvironment: (preset) => {
+            const safeEnv = normalizeEnvironmentPreset(preset);
+            scriptEnv = safeEnv;
+            scriptLighting = sanitizeLightingConfig(LIGHTING_PRESETS[safeEnv], safeEnv);
+            setEnvironmentPreset(safeEnv);
+            setLightingConfig(scriptLighting);
+          },
+          setCameraViewMode: (mode) => {
+            scriptCamMode = mode;
+            setCameraViewMode(mode);
+          },
+          setScreenPreview: (preview) => {
+            scriptPreview = preview;
+            setScreenPreview(preview);
+          },
+          setEffectsConfig: (patch) => {
+            scriptEffects = { ...scriptEffects, ...patch };
+            setEffectsConfig((prev) => ({ ...prev, ...patch }));
+          },
+          addAudioClip: (clip) => {
+            scriptAudioClips.push(clip);
+            setAudioClips((prev) => [...prev, clip]);
+          },
+          addSubtitle: (cue) => {
+            scriptSubtitles = [...scriptSubtitles, cue].sort((a, b) => a.startTime - b.startTime);
+            scriptSubConfig = { ...scriptSubConfig, enabled: true };
+            setSubtitles(scriptSubtitles);
+            setSubtitleConfig((prev) => ({ ...prev, enabled: true }));
+          },
+          clearSubtitles: () => {
+            scriptSubtitles = [];
+            setSubtitles([]);
+          },
+          requestRender: () => vp.requestRender(),
+        });
+
+        if (scriptRes.ok) {
+          const explicitPreview = sanitizeScreenPreview(plan.screenPreview);
+          if (explicitPreview) {
+            scriptPreview = explicitPreview;
+            setScreenPreview(explicitPreview);
+          }
+          const hasCam = scriptNodes.some((n) => n.kind === 'camera');
+          if (plan.cameraViewMode === 'director' && hasCam) {
+            scriptCamMode = 'director';
+            setCameraViewMode('director');
+          } else if (plan.cameraViewMode === 'orbit') {
+            scriptCamMode = 'orbit';
+            setCameraViewMode('orbit');
+          }
+          if (typeof plan.autoPlay === 'boolean') {
+            setIsPlaying(plan.autoPlay);
+          } else if (isReplace) {
+            setIsPlaying(true);
+          }
+
+          const isForkingSample = !isReplace && activeSampleId !== 'custom_project';
+          const resolvedProjectId = isReplace || isForkingSample ? makeId('proj') : currentProjectId;
+          const resolvedTitle = isReplace
+            ? plan.projectTitle?.trim() || 'Scene AI Studio'
+            : plan.projectTitle?.trim() ||
+              (isForkingSample ? `${currentProjectTitle} (AI)` : currentProjectTitle);
+
+          setActiveSampleId('custom_project');
+          setCurrentProjectId(resolvedProjectId);
+          setCurrentProjectTitle(resolvedTitle);
+          vp.requestRender();
+
+          let autoSaved = false;
+          if (scriptNodes.length > 0) {
+            const snapshot: KinetixProjectData = {
+              format: 'kinetix3d-project',
+              version: 1,
+              id: resolvedProjectId,
+              title: resolvedTitle,
+              updatedAt: new Date().toISOString(),
+              duration: scriptDur,
+              cameraViewMode: scriptCamMode,
+              environmentPreset: scriptEnv,
+              lightingConfig: scriptLighting,
+              effectsConfig: scriptEffects,
+              showGrid,
+              screenPreview: scriptPreview,
+              audioClips: scriptAudioClips,
+              subtitles: scriptSubtitles,
+              subtitleConfig: scriptSubConfig,
+              nodes: scriptNodes.map((meta) => {
+                const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
+                const needsParts =
+                  !isBanner &&
+                  (meta.hasCustomGeometry ||
+                    meta.kind === 'custom_mesh' ||
+                    meta.kind === 'shape2d' ||
+                    meta.kind === 'imported');
+                const obj = vp.getObject(meta.id);
+                return {
+                  meta,
+                  serializedParts: needsParts && obj ? serializeObjectParts(obj) : undefined,
+                };
+              }),
+            };
+            if (saveProjectToBrowserStorage(snapshot).ok) {
+              autoSaved = true;
+              setSavedProjects(loadSavedProjectsList());
+            }
+          }
+
+          const parts: string[] = [];
+          parts.push(isReplace ? 'Scene baru (Rigging 3D)' : 'Rigging 3D');
+          parts.push(`${scriptNodes.length} objek`);
+          if (autoSaved) parts.push('tersimpan otomatis');
+          return parts.join(' · ');
+        }
+
+        // If script failed and there's no JSON spawn fallback, surface clear error
+        if (!Array.isArray(plan.spawnObjects) || plan.spawnObjects.length === 0) {
+          throw new Error(`Script AI gagal dijalankan: ${scriptRes.errorMessage ?? 'kesalahan sintaks'}`);
+        }
+        console.warn('[AI Director] scriptCode gagal, beralih ke spawnObjects:', scriptRes.errorMessage);
+      }
+
+      // Path B: Declarative JSON plan (spawnObjects / updateObjects / deleteObjects)
+      if (nextDuration !== duration) setDuration(nextDuration);
 
       let workingNodes: SceneNodeMeta[] = isReplace ? [] : [...nodes];
       if (isReplace) {
@@ -863,6 +1064,7 @@ export default function App() {
             name: typeof match.name === 'string' && match.name.trim() ? match.name.trim() : n.name,
             visible: typeof match.visible === 'boolean' ? match.visible : n.visible,
             locked: typeof match.locked === 'boolean' ? match.locked : n.locked,
+            smoothPath: typeof match.smoothPath === 'boolean' ? match.smoothPath : n.smoothPath,
             position: match.position ? sanitizeVec3(match.position, n.position) : n.position,
             rotation: match.rotation ? sanitizeVec3(match.rotation, n.rotation) : n.rotation,
             scale: match.scale ? sanitizeVec3(match.scale, n.scale) : n.scale,
@@ -934,7 +1136,10 @@ export default function App() {
         });
       }
 
-      // 3. Spawn new objects
+      // 3. Spawn new objects (with optional parentName, pivotOffset, lookAtTargetName, smoothPath)
+      const pendingParents: Array<{ childId: string; parentName: string }> = [];
+      const pendingLookAts: Array<{ nodeId: string; targetName: string }> = [];
+
       if (Array.isArray(plan.spawnObjects) && plan.spawnObjects.length > 0) {
         for (const spec of plan.spawnObjects.slice(0, 48)) {
           const built = buildObjectFromAiSpec(spec, webglCaps.isSoftwareGl, webglCaps.maxAniso);
@@ -944,7 +1149,13 @@ export default function App() {
             : sanitizeVec3(spec.position, [0, 0, 0]);
           const rot: Vec3Tuple = sanitizeVec3(spec.rotation, [0, 0, 0]);
           const scl: Vec3Tuple = sanitizeVec3(spec.scale, [1, 1, 1]);
+          const pivotOffset = Array.isArray(spec.pivotOffset)
+            ? sanitizeVec3(spec.pivotOffset, [0, 0, 0])
+            : undefined;
 
+          if (pivotOffset) {
+            applyPivotDeltaToObject(built.object, pivotOffset);
+          }
           built.object.position.set(pos[0], pos[1], pos[2]);
           built.object.rotation.set(rot[0], rot[1], rot[2]);
           built.object.scale.set(scl[0], scl[1], scl[2]);
@@ -960,6 +1171,8 @@ export default function App() {
             name: (spec.name || built.assetKey).slice(0, 60),
             kind: built.kind,
             assetKey: built.assetKey,
+            pivotOffset,
+            smoothPath: spec.smoothPath ? true : undefined,
             visible: true,
             locked: Boolean(spec.locked),
             position: pos,
@@ -1026,9 +1239,38 @@ export default function App() {
           syncLightObjectProps(built.object, newNode);
           vp.registerObject(id, built.object);
           workingNodes.push(newNode);
+          if (typeof spec.parentName === 'string' && spec.parentName.trim()) {
+            pendingParents.push({ childId: id, parentName: spec.parentName.trim() });
+          }
+          if (typeof spec.lookAtTargetName === 'string' && spec.lookAtTargetName.trim()) {
+            pendingLookAts.push({ nodeId: id, targetName: spec.lookAtTargetName.trim() });
+          }
           spawnedCount++;
           lastSpawnedId = id;
           if (isCam) camNodeId = id;
+        }
+      }
+
+      // Resolve hierarchical parents & lookAt targets by name
+      if (pendingParents.length > 0 || pendingLookAts.length > 0) {
+        const findByName = (q: string) =>
+          workingNodes.find((n) => n.name.toLowerCase() === q.toLowerCase()) ??
+          workingNodes.find((n) => n.name.toLowerCase().includes(q.toLowerCase()));
+
+        for (const { childId, parentName } of pendingParents) {
+          const parentNode = findByName(parentName);
+          const childNode = workingNodes.find((n) => n.id === childId);
+          if (parentNode && childNode && parentNode.id !== childId) {
+            childNode.parentId = parentNode.id;
+            vp.setObjectParent(childId, parentNode.id, false);
+          }
+        }
+        for (const { nodeId, targetName } of pendingLookAts) {
+          const targetNode = findByName(targetName);
+          const node = workingNodes.find((n) => n.id === nodeId);
+          if (targetNode && node && targetNode.id !== nodeId) {
+            node.lookAtTargetId = targetNode.id;
+          }
         }
       }
 
@@ -1036,13 +1278,13 @@ export default function App() {
       const nextEnv = sanitizeEnvironment(plan.environment);
       const resolvedEnv: EnvironmentPreset = nextEnv ?? environmentPreset;
       const resolvedLighting: SceneLightingConfig = nextEnv
-        ? {
-            ...LIGHTING_PRESETS[nextEnv],
-            ...(plan.lighting && typeof plan.lighting === 'object' ? plan.lighting : {}),
-          }
+        ? sanitizeLightingConfig(
+            plan.lighting && typeof plan.lighting === 'object' ? plan.lighting : undefined,
+            nextEnv
+          )
         : plan.lighting && typeof plan.lighting === 'object'
-        ? { ...lightingConfig, ...plan.lighting }
-        : lightingConfig;
+        ? sanitizeLightingConfig({ ...lightingConfig, ...plan.lighting }, resolvedEnv)
+        : sanitizeLightingConfig(lightingConfig, resolvedEnv);
 
       if (nextEnv) {
         setEnvironmentPreset(nextEnv);
@@ -1186,11 +1428,14 @@ export default function App() {
       currentProjectTitle,
       cursor3D,
       duration,
+      effectsConfig,
       environmentPreset,
       lightingConfig,
       nodes,
+      pushSceneHistory,
       screenPreview,
       selectedId,
+      selectedIds,
       showGrid,
       subtitleConfig,
       subtitles,
@@ -1238,7 +1483,13 @@ export default function App() {
           })),
         };
 
-        const plan = await requestAiScenePlan(prompt, ctx, aiMessages, effectiveScope);
+        const plan = await requestAiScenePlan(
+          prompt,
+          ctx,
+          aiMessages,
+          effectiveScope,
+          aiGenerationStyle
+        );
         const summary = applyAiScenePlan(plan, effectiveScope);
 
         setAiMessages((prev) => [
@@ -1273,6 +1524,7 @@ export default function App() {
     },
     [
       aiActionScope,
+      aiGenerationStyle,
       aiMessages,
       applyAiScenePlan,
       cameraViewMode,
@@ -1405,15 +1657,11 @@ export default function App() {
         if (m.kind === 'camera') camId = m.id;
       });
 
-      const env: EnvironmentPreset = rec.environmentPreset ?? 'studio_dark';
+      const env: EnvironmentPreset = normalizeEnvironmentPreset(rec.environmentPreset, 'studio_dark');
       setNodes(restoredNodes);
       setSelectedId(restoredNodes[0]?.id || null);
       setEnvironmentPreset(env);
-      setLightingConfig(
-        rec.lightingConfig
-          ? { ...LIGHTING_PRESETS[env], ...rec.lightingConfig }
-          : { ...LIGHTING_PRESETS[env] }
-      );
+      setLightingConfig(sanitizeLightingConfig(rec.lightingConfig, env));
       setEffectsConfig(
         rec.effectsConfig
           ? { ...DEFAULT_EFFECTS_CONFIG, ...rec.effectsConfig }
@@ -2045,6 +2293,16 @@ export default function App() {
     [buildCurrentProjectData, showToast]
   );
 
+  const handleDownloadProjectZip = useCallback(
+    async (title: string) => {
+      const data = buildCurrentProjectData(title);
+      setCurrentProjectTitle(data.title);
+      await exportProjectZipBundle(data);
+      showToast(`Bundel "${data.title}.kinetix3d.zip" diunduh!`);
+    },
+    [buildCurrentProjectData, showToast]
+  );
+
   const handleLoadProjectData = useCallback(
     (data: KinetixProjectData) => {
       const vp = viewportRef.current;
@@ -2105,14 +2363,10 @@ export default function App() {
       setSelectedId(restoredNodes[0]?.id || null);
       setCurrentProjectId(data.id || makeId('proj'));
       setCurrentProjectTitle(data.title);
-      const restoredEnv: EnvironmentPreset = data.environmentPreset ?? 'studio_dark';
+      const restoredEnv: EnvironmentPreset = normalizeEnvironmentPreset(data.environmentPreset, 'studio_dark');
       setActiveSampleId('custom_project');
       setEnvironmentPreset(restoredEnv);
-      setLightingConfig(
-        data.lightingConfig
-          ? { ...LIGHTING_PRESETS[restoredEnv], ...data.lightingConfig }
-          : { ...LIGHTING_PRESETS[restoredEnv] }
-      );
+      setLightingConfig(sanitizeLightingConfig(data.lightingConfig, restoredEnv));
       setShowGrid(
         typeof data.showGrid === 'boolean'
           ? data.showGrid
@@ -4129,64 +4383,171 @@ export default function App() {
     setTimelineCollapsed(next);
   };
 
+  const activeScreenPreset =
+    SCREEN_PREVIEW_PRESETS.find((p) => p.id === screenPreview) ?? SCREEN_PREVIEW_PRESETS[0];
+
+  const previewGroups: Array<{
+    groupLabel: string;
+    items: Array<{ id: ScreenPreviewId; shortLabel: string }>;
+  }> = [
+    {
+      groupLabel: 'Studio',
+      items: [{ id: 'full', shortLabel: 'Full Studio' }],
+    },
+    {
+      groupLabel: 'Desktop',
+      items: [
+        { id: 'desktop_16_9', shortLabel: 'Desktop 16:9' },
+        { id: 'laptop_16_10', shortLabel: 'Laptop 16:10' },
+      ],
+    },
+    {
+      groupLabel: 'Tablet',
+      items: [{ id: 'tablet_portrait', shortLabel: 'Tablet 3:4' }],
+    },
+    {
+      groupLabel: 'Mobile',
+      items: [
+        { id: 'phone_portrait', shortLabel: 'HP Portrait' },
+        { id: 'phone_landscape', shortLabel: 'HP Landscape' },
+        { id: 'social_9_16', shortLabel: 'Reels 9:16' },
+        { id: 'square_1_1', shortLabel: 'Square 1:1' },
+      ],
+    },
+  ];
+
+  const renderPreviewIcon = (id: ScreenPreviewId) => {
+    switch (id) {
+      case 'full':
+        return Maximize2;
+      case 'desktop_16_9':
+        return Monitor;
+      case 'laptop_16_10':
+        return Laptop;
+      case 'tablet_portrait':
+        return Tablet;
+      case 'square_1_1':
+        return Square;
+      default:
+        return Smartphone;
+    }
+  };
+
   return (
     <div className="w-screen h-screen flex flex-col bg-[#0d0f14] text-slate-100 overflow-hidden">
-      {/* Top Bar (3-zone clean contract) */}
-      <header className="h-12 shrink-0 px-4 bg-[#12161f] border-b border-white/10 flex items-center justify-between gap-4 z-20">
-        {/* Zone 1: Brand wordmark + Project New / Save / Load */}
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setIsPlaying(false);
-              setSavedProjects(loadSavedProjectsList());
-              setShowHomeScreen(true);
-            }}
-            title="Kembali ke Layar Utama (scene aktif tetap tersimpan sementara)"
-            className="inline-flex items-center gap-1.5 font-display text-base font-bold tracking-tight text-slate-100 hover:text-amber-300 transition-colors whitespace-nowrap"
-          >
-            <Home className="w-3.5 h-3.5 text-slate-400" />
-            Kinetix 3D Studio
-          </button>
-          <div className="flex items-center gap-1 pl-3 border-l border-white/10">
+      {/* Structured Two-Tier Studio Topbar */}
+      <header className="shrink-0 bg-[#12161f] border-b border-white/10 z-20 flex flex-col">
+        {/* Row 1: Brand, Active Project, File/History Actions, AI/Production Tools, Primary Export CTA */}
+        <div className="h-11 px-3.5 flex items-center justify-between gap-3 border-b border-white/5">
+          {/* Left: Brand + Active Project + File & Undo/Redo */}
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => {
-                setProjectModalTab('new');
-                setProjectModalOpen(true);
-              }}
-              title="Buat Project Baru"
-              className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
-            >
-              <FilePlus2 className="w-3.5 h-3.5 text-amber-400" />
-              Baru
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setProjectModalTab('save');
-                setProjectModalOpen(true);
-              }}
-              title="Simpan Project ke Studio atau File .json"
-              className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
-            >
-              <Save className="w-3.5 h-3.5 text-emerald-400" />
-              Simpan
-            </button>
-            <button
-              type="button"
-              onClick={() => {
+                setIsPlaying(false);
                 setSavedProjects(loadSavedProjectsList());
-                setProjectModalTab('load');
-                setProjectModalOpen(true);
+                setShowHomeScreen(true);
               }}
-              title="Muat Project Tersimpan atau Contoh Studio"
-              className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
+              title="Kembali ke Layar Utama (scene aktif tetap tersimpan sementara)"
+              className="inline-flex items-center gap-1.5 font-display text-sm xl:text-base font-bold tracking-tight text-slate-100 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
-              Muat
+              <Home className="w-3.5 h-3.5 text-amber-400" />
+              <span>Kinetix</span>
+              <span className="hidden sm:inline">3D Studio</span>
             </button>
-            <div className="flex items-center gap-0.5 pl-1.5 ml-1 border-l border-white/10">
+
+            <div className="h-4 w-px bg-white/10 shrink-0" />
+
+            {/* Active Project Switcher */}
+            <select
+              value={
+                activeSampleId === 'custom_project'
+                  ? savedProjects.some((p) => p.id === currentProjectId)
+                    ? `saved:${currentProjectId}`
+                    : 'custom_project'
+                  : `sample:${activeSampleId}`
+              }
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val.startsWith('saved:')) {
+                  const targetId = val.slice(6);
+                  if (targetId === currentProjectId && activeSampleId === 'custom_project') return;
+                  autoSaveActiveCustomProject();
+                  const found = loadSavedProjectsList().find((p) => p.id === targetId);
+                  if (found) handleLoadProjectData(found);
+                } else if (val.startsWith('sample:')) {
+                  autoSaveActiveCustomProject();
+                  loadSampleProject(val.slice(7) as SampleProjectId);
+                }
+              }}
+              title="Pilih Project Tersimpan (AI & Kustom) atau Contoh Proyek Studio"
+              className="px-2.5 py-1 rounded-md bg-[#0d1017] border border-sky-500/35 hover:border-sky-400/60 text-xs font-medium text-sky-100 focus:outline-none focus:border-amber-500 min-w-[140px] max-w-[180px] xl:max-w-[230px] truncate transition-colors"
+            >
+              {activeSampleId === 'custom_project' &&
+                !savedProjects.some((p) => p.id === currentProjectId) && (
+                  <option value="custom_project">Project: {currentProjectTitle}</option>
+                )}
+              {savedProjects.length > 0 && (
+                <optgroup label="Project Tersimpan (AI & Kustom)">
+                  {savedProjects.map((p) => (
+                    <option key={p.id} value={`saved:${p.id}`}>
+                      ★ {p.title}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="Contoh Proyek Studio">
+                {SAMPLE_PROJECTS.map((sp) => (
+                  <option key={sp.id} value={`sample:${sp.id}`}>
+                    Contoh: {sp.title}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+
+            {/* File Actions */}
+            <div className="flex items-center gap-1 pl-2 border-l border-white/10 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setProjectModalTab('new');
+                  setProjectModalOpen(true);
+                }}
+                title="Buat Project Baru"
+                className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
+              >
+                <FilePlus2 className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden lg:inline">Baru</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProjectModalTab('save');
+                  setProjectModalOpen(true);
+                }}
+                title="Simpan Project ke Studio atau File .json"
+                className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
+              >
+                <Save className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="hidden lg:inline">Simpan</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSavedProjects(loadSavedProjectsList());
+                  setProjectModalTab('load');
+                  setProjectModalOpen(true);
+                }}
+                title="Muat Project Tersimpan atau Contoh Studio"
+                className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
+                <span className="hidden lg:inline">Muat</span>
+              </button>
+            </div>
+
+            {/* History Undo/Redo */}
+            <div className="flex items-center gap-0.5 pl-2 border-l border-white/10 shrink-0">
               <button
                 type="button"
                 disabled={historyCounts.undo === 0}
@@ -4207,201 +4568,183 @@ export default function App() {
               </button>
             </div>
           </div>
-        </div>
 
-        {/* Zone 2: Sample Projects Switcher + Screen Preview Selector */}
-        <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
-          <select
-            value={
-              activeSampleId === 'custom_project'
-                ? savedProjects.some((p) => p.id === currentProjectId)
-                  ? `saved:${currentProjectId}`
-                  : 'custom_project'
-                : `sample:${activeSampleId}`
-            }
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val.startsWith('saved:')) {
-                const targetId = val.slice(6);
-                if (targetId === currentProjectId && activeSampleId === 'custom_project') return;
-                autoSaveActiveCustomProject();
-                const found = loadSavedProjectsList().find((p) => p.id === targetId);
-                if (found) handleLoadProjectData(found);
-              } else if (val.startsWith('sample:')) {
-                autoSaveActiveCustomProject();
-                loadSampleProject(val.slice(7) as SampleProjectId);
-              }
-            }}
-            title="Pilih Project Tersimpan (AI & Kustom) atau Contoh Proyek Studio"
-            className="px-2.5 py-1 rounded-lg bg-[#0d1017] border border-sky-500/40 text-xs font-medium text-sky-200 focus:outline-none focus:border-amber-500 shrink-0 max-w-[260px]"
-          >
-            {activeSampleId === 'custom_project' &&
-              !savedProjects.some((p) => p.id === currentProjectId) && (
-                <option value="custom_project">Project: {currentProjectTitle}</option>
-              )}
-            {savedProjects.length > 0 && (
-              <optgroup label="Project Tersimpan (AI & Kustom)">
-                {savedProjects.map((p) => (
-                  <option key={p.id} value={`saved:${p.id}`}>
-                    ★ {p.title}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            <optgroup label="Contoh Proyek Studio">
-              {SAMPLE_PROJECTS.map((sp) => (
-                <option key={sp.id} value={`sample:${sp.id}`}>
-                  Contoh: {sp.title}
-                </option>
-              ))}
-            </optgroup>
-          </select>
+          {/* Right: Creative Tools Group + AI Studio + Shortcuts + Export CTA */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0c0f15] border border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setAiPromptMode('full_project');
+                  setAiPromptOpen(true);
+                }}
+                title="Preview & Download Raw Prompt untuk AI Eksternal (Full Project & Script)"
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                  aiPromptOpen
+                    ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                    : 'text-cyan-300 hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Prompt AI</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiOpen(false);
+                  setAudioPanelOpen(false);
+                  setStoryboardOpen(false);
+                  setScriptOpen((o) => !o);
+                }}
+                title="Scripting Editor (JavaScript / bpy + THREE) seperti di Blender"
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                  scriptOpen
+                    ? 'bg-violet-500/20 text-violet-200 border border-violet-400/50'
+                    : 'text-violet-300 hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Script</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiOpen(false);
+                  setAudioPanelOpen(false);
+                  setScriptOpen(false);
+                  setStoryboardOpen((o) => !o);
+                }}
+                title="Multi-Scene Storyboard & AI Script-to-Storyboard untuk Reels/Shorts"
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                  storyboardOpen
+                    ? 'bg-sky-500/20 text-sky-200 border border-sky-400/50'
+                    : 'text-sky-300 hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                <Clapperboard className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Storyboard</span>
+                {storyboardScenes.length > 0 && (
+                  <span className="text-[10px] font-bold text-sky-200">
+                    ({storyboardScenes.length})
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiOpen(false);
+                  setStoryboardOpen(false);
+                  setScriptOpen(false);
+                  setAudioPanelOpen((o) => !o);
+                }}
+                title="Voiceover TTS (Gratis & Premium), Audio BGM/SFX, dan Subtitle Animasi"
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                  audioPanelOpen
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                    : 'text-emerald-300 hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                <Mic className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Audio & Sub</span>
+                {(audioClips.length > 0 || subtitles.length > 0) && (
+                  <span className="text-[10px] font-bold text-emerald-200">
+                    ({audioClips.length + subtitles.length})
+                  </span>
+                )}
+              </button>
+            </div>
 
-          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0d1017] border border-white/10">
-            {SCREEN_PREVIEW_PRESETS.map((p) => {
-              const Icon =
-                p.id === 'phone_portrait' || p.id === 'phone_landscape' || p.id === 'social_9_16'
-                  ? Smartphone
-                  : p.id === 'tablet_portrait'
-                  ? Tablet
-                  : Monitor;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setScreenPreview(p.id)}
-                  title={`${p.label}${p.width ? ` (${p.width}×${p.height})` : ''}`}
-                  className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    screenPreview === p.id
-                      ? 'bg-amber-500 text-slate-950 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Icon className="w-3 h-3" />
-                  <span className="hidden xl:inline">{p.label}</span>
-                </button>
-              );
-            })}
+            <button
+              type="button"
+              onClick={() => {
+                setAudioPanelOpen(false);
+                setStoryboardOpen(false);
+                setScriptOpen(false);
+                setAiOpen((o) => !o);
+              }}
+              title="Buka AI Studio Director untuk membuat & mengedit scene 3D/2D otomatis"
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold text-xs whitespace-nowrap transition-colors ${
+                aiOpen
+                  ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                  : 'bg-[#1a202e] hover:bg-[#242c3f] border-amber-500/40 text-amber-300'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>AI Studio</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              title="Panduan Shortcut Keyboard (?)"
+              aria-label="Panduan Shortcut Keyboard"
+              className="p-1.5 rounded-lg bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-slate-300 hover:text-slate-100 transition-colors"
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setExportOpen(true)}
+              title="Export Video Animasi (WebM / MP4)"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs whitespace-nowrap transition-colors shadow-sm"
+            >
+              <Film className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Export WebM / MP4</span>
+              <span className="lg:hidden">Export</span>
+            </button>
           </div>
         </div>
 
-        {/* Zone 3: Storyboard + Audio & Subtitle + AI Studio Director + Primary Export CTA */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setAiPromptMode('full_project');
-              setAiPromptOpen(true);
-            }}
-            title="Preview & Download Raw Prompt untuk AI Eksternal (Full Project & Script)"
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold text-xs whitespace-nowrap shrink-0 transition-colors ${
-              aiPromptOpen
-                ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
-                : 'bg-[#1a202e] hover:bg-[#242c3f] border-cyan-500/40 text-cyan-300'
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5" />
-            Prompt AI
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAiOpen(false);
-              setAudioPanelOpen(false);
-              setStoryboardOpen(false);
-              setScriptOpen((o) => !o);
-            }}
-            title="Scripting Editor (JavaScript / bpy + THREE) seperti di Blender"
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold text-xs whitespace-nowrap shrink-0 transition-colors ${
-              scriptOpen
-                ? 'bg-violet-500/25 border-violet-400 text-violet-200'
-                : 'bg-[#1a202e] hover:bg-[#242c3f] border-violet-500/40 text-violet-300'
-            }`}
-          >
-            <Code2 className="w-3.5 h-3.5" />
-            Script
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAiOpen(false);
-              setAudioPanelOpen(false);
-              setScriptOpen(false);
-              setStoryboardOpen((o) => !o);
-            }}
-            title="Multi-Scene Storyboard & AI Script-to-Storyboard untuk Reels/Shorts"
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold text-xs whitespace-nowrap shrink-0 transition-colors ${
-              storyboardOpen
-                ? 'bg-sky-500/25 border-sky-400 text-sky-200'
-                : 'bg-[#1a202e] hover:bg-[#242c3f] border-sky-500/40 text-sky-300'
-            }`}
-          >
-            <Clapperboard className="w-3.5 h-3.5" />
-            Storyboard
-            {storyboardScenes.length > 0 && (
-              <span className="ml-0.5 text-[10px] font-bold text-sky-200">
-                ({storyboardScenes.length})
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAiOpen(false);
-              setStoryboardOpen(false);
-              setScriptOpen(false);
-              setAudioPanelOpen((o) => !o);
-            }}
-            title="Voiceover TTS (Gratis & Premium), Audio BGM/SFX, dan Subtitle Animasi"
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold text-xs whitespace-nowrap shrink-0 transition-colors ${
-              audioPanelOpen
-                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                : 'bg-[#1a202e] hover:bg-[#242c3f] border-emerald-500/40 text-emerald-300'
-            }`}
-          >
-            <Mic className="w-3.5 h-3.5" />
-            Audio & Sub
-            {(audioClips.length > 0 || subtitles.length > 0) && (
-              <span className="ml-0.5 text-[10px] font-bold text-emerald-200">
-                ({audioClips.length + subtitles.length})
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAudioPanelOpen(false);
-              setStoryboardOpen(false);
-              setScriptOpen(false);
-              setAiOpen((o) => !o);
-            }}
-            title="Buka AI Studio Director untuk membuat & mengedit scene 3D/2D otomatis"
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold text-xs whitespace-nowrap shrink-0 transition-colors ${
-              aiOpen
-                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                : 'bg-[#1a202e] hover:bg-[#242c3f] border-amber-500/40 text-amber-300'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            AI Studio
-          </button>
-          <button
-            type="button"
-            onClick={() => setShortcutsOpen(true)}
-            title="Panduan Shortcut Keyboard (?)"
-            aria-label="Panduan Shortcut Keyboard"
-            className="p-1.5 rounded-lg bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-slate-300 hover:text-slate-100 shrink-0 transition-colors"
-          >
-            <Keyboard className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setExportOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 transition-colors"
-          >
-            <Film className="w-3.5 h-3.5" />
-            Export WebM / MP4
-          </button>
+        {/* Row 2: Dedicated Responsive Screen & Device Preview Bar (Studio, Desktop, Tablet, Mobile) */}
+        <div className="h-9 px-3.5 bg-[#0e1118] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 overflow-x-auto min-w-0 py-0.5">
+            <span className="text-[11px] font-medium text-slate-400 whitespace-nowrap shrink-0">
+              Tampilan Layar:
+            </span>
+            <div className="flex items-center gap-1.5">
+              {previewGroups.map((grp) => (
+                <div
+                  key={grp.groupLabel}
+                  className="flex items-center gap-0.5 p-0.5 rounded-md bg-[#141923] border border-white/10 shrink-0"
+                >
+                  {grp.items.map((item) => {
+                    const preset = SCREEN_PREVIEW_PRESETS.find((p) => p.id === item.id);
+                    if (!preset) return null;
+                    const Icon = renderPreviewIcon(item.id);
+                    const isActive = screenPreview === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setScreenPreview(item.id)}
+                        title={`${preset.label}${preset.width ? ` (${preset.width}×${preset.height})` : ' (Mengisi layar editor)'}`}
+                        className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          isActive
+                            ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
+                            : 'text-slate-300 hover:text-white hover:bg-white/5'
+                        }`}
+                      >
+                        <Icon className="w-3 h-3 shrink-0" />
+                        <span>{item.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="hidden lg:flex items-center gap-2.5 shrink-0 text-[11px] text-slate-400">
+            <span className="px-2 py-0.5 rounded bg-[#141923] border border-white/10 font-mono text-[10px] text-amber-300">
+              {activeScreenPreset.width > 0
+                ? `${activeScreenPreset.width} × ${activeScreenPreset.height}`
+                : 'Viewport Penuh'}
+            </span>
+            <span className="font-mono text-[10px] text-slate-500">
+              {nodes.length} objek · {duration}s
+            </span>
+          </div>
         </div>
       </header>
 
@@ -4874,12 +5217,13 @@ export default function App() {
           lightingConfig={lightingConfig}
           effectsConfig={effectsConfig}
           onSelectEnvironmentPreset={(preset) => {
-            setEnvironmentPreset(preset);
-            setLightingConfig({ ...LIGHTING_PRESETS[preset] });
-            setShowGrid(preset === 'studio_dark' || preset === 'studio_light');
+            const safeEnv = normalizeEnvironmentPreset(preset);
+            setEnvironmentPreset(safeEnv);
+            setLightingConfig({ ...LIGHTING_PRESETS[safeEnv] });
+            setShowGrid(safeEnv === 'studio_dark' || safeEnv === 'studio_light');
           }}
           onUpdateLightingConfig={(patch) =>
-            setLightingConfig((prev) => ({ ...prev, ...patch }))
+            setLightingConfig((prev) => sanitizeLightingConfig({ ...prev, ...patch }, environmentPreset))
           }
           onUpdateEffectsConfig={(patch) =>
             setEffectsConfig((prev) => ({ ...prev, ...patch }))
@@ -5250,6 +5594,7 @@ export default function App() {
         }}
         onSaveToBrowser={handleSaveToBrowser}
         onDownloadProjectFile={handleDownloadProjectFile}
+        onDownloadProjectZip={handleDownloadProjectZip}
         onLoadProjectData={(data) => {
           if (data.id !== currentProjectId) autoSaveActiveCustomProject();
           handleLoadProjectData(data);
@@ -5303,12 +5648,22 @@ export default function App() {
           }}
           onImportProjectJsonFile={async (file) => {
             try {
-              const txt = await file.text();
-              const parsed = parseProjectJsonText(txt);
-              if (nodes.length > 0) autoSaveActiveCustomProject();
-              handleLoadProjectData(parsed);
-              setShowHomeScreen(false);
-              showToast(`Proyek "${parsed.title}" berhasil diimpor`);
+              if (file.name.toLowerCase().endsWith('.zip')) {
+                const res = await importProjectZipBundle(file);
+                if (nodes.length > 0) autoSaveActiveCustomProject();
+                handleLoadProjectData(res.project);
+                setShowHomeScreen(false);
+                showToast(
+                  `Bundel ZIP "${res.project.title}" dimuat (${res.importedAssetsCount} aset 3D, ${res.importedAudioCount} audio)`
+                );
+              } else {
+                const txt = await file.text();
+                const parsed = parseProjectJsonText(txt);
+                if (nodes.length > 0) autoSaveActiveCustomProject();
+                handleLoadProjectData(parsed);
+                setShowHomeScreen(false);
+                showToast(`Proyek "${parsed.title}" berhasil diimpor`);
+              }
             } catch (err) {
               const msg = err instanceof Error ? err.message : 'File proyek tidak valid.';
               showToast(`Gagal impor: ${msg}`);
@@ -5329,6 +5684,8 @@ export default function App() {
         loading={aiLoading}
         actionScope={aiActionScope}
         onChangeActionScope={setAiActionScope}
+        generationStyle={aiGenerationStyle}
+        onChangeGenerationStyle={setAiGenerationStyle}
         onSendPrompt={handleSendAiPrompt}
         onClearHistory={() => setAiMessages([])}
         sceneNodeCount={nodes.length}
@@ -5515,8 +5872,9 @@ export default function App() {
             setCurrentTime: (sec) => setCurrentTime(sec),
             setIsPlaying: (playing) => setIsPlaying(playing),
             setEnvironment: (preset) => {
-              setEnvironmentPreset(preset);
-              setLightingConfig({ ...LIGHTING_PRESETS[preset] });
+              const safeEnv = normalizeEnvironmentPreset(preset);
+              setEnvironmentPreset(safeEnv);
+              setLightingConfig({ ...LIGHTING_PRESETS[safeEnv] });
             },
             setCameraViewMode: (mode) => setCameraViewMode(mode),
             setScreenPreview: (preview) => setScreenPreview(preview),

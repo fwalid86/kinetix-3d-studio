@@ -20,6 +20,7 @@ import {
   SubtitleCue,
   TransformMode,
   Vec3Tuple,
+  sanitizeLightingConfig,
 } from '../types/studio';
 import { evaluateNodeAtTime, buildMotionPathLine } from '../engine/animationEngine';
 import { applyCharacterRigAnimation } from '../engine/characterAnimation';
@@ -1515,8 +1516,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         floorMat.needsUpdate = true;
         eng.skyDome.visible = false;
         eng.floor.visible = true;
+        const safeLighting = sanitizeLightingConfig(lightingConfig, environmentPreset);
         eng.contactShadowPlane.visible =
-          lightingConfig.shadowsEnabled && lightingConfig.keyIntensity > 0.01;
+          safeLighting.shadowsEnabled && safeLighting.keyIntensity > 0.01;
         (eng.contactShadowPlane.material as THREE.MeshBasicMaterial).opacity = isLightStudio
           ? 0.22
           : 0.42;
@@ -1530,11 +1532,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.controls.maxDistance = 45;
       }
 
+      const safeLighting = sanitizeLightingConfig(lightingConfig, environmentPreset);
       // Apply live spherical sun / key light position
       const elevRad = THREE.MathUtils.degToRad(
-        Math.max(5, Math.min(85, lightingConfig.sunElevation))
+        Math.max(5, Math.min(85, safeLighting.sunElevation))
       );
-      const azimRad = THREE.MathUtils.degToRad(lightingConfig.sunAzimuth);
+      const azimRad = THREE.MathUtils.degToRad(safeLighting.sunAzimuth);
       const radius = isWorld ? 62 : 14;
       const horiz = Math.cos(elevRad) * radius;
       eng.keyLight.position.set(
@@ -1542,9 +1545,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         Math.sin(elevRad) * radius,
         Math.cos(azimRad) * horiz
       );
-      eng.keyLight.color.set(lightingConfig.keyColor);
-      eng.keyLight.intensity = lightingConfig.keyIntensity;
-      eng.keyLight.castShadow = !eng.isSoftwareGl && lightingConfig.shadowsEnabled;
+      eng.keyLight.color.set(safeLighting.keyColor);
+      eng.keyLight.intensity = safeLighting.keyIntensity;
+      eng.keyLight.castShadow = !eng.isSoftwareGl && safeLighting.shadowsEnabled;
       eng.keyLight.shadow.camera.updateProjectionMatrix();
 
       // Rotate sky dome slightly with sun azimuth so sky sun aligns loosely with key light
@@ -1557,21 +1560,21 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         isWorld ? 22 : 6.5,
         -Math.cos(azimRad) * rimRadius
       );
-      eng.rimLight.color.set(lightingConfig.rimColor);
-      eng.rimLight.intensity = lightingConfig.rimIntensity;
+      eng.rimLight.color.set(safeLighting.rimColor);
+      eng.rimLight.intensity = safeLighting.rimIntensity;
 
       // Hemisphere ambient sky/ground light
-      eng.hemi.color.set(lightingConfig.hemiSkyColor);
-      eng.hemi.groundColor.set(lightingConfig.hemiGroundColor);
-      eng.hemi.intensity = lightingConfig.hemiIntensity;
+      eng.hemi.color.set(safeLighting.hemiSkyColor);
+      eng.hemi.groundColor.set(safeLighting.hemiGroundColor);
+      eng.hemi.intensity = safeLighting.hemiIntensity;
 
       // Tone mapping exposure & IBL reflection intensity
-      eng.renderer.toneMappingExposure = lightingConfig.exposure;
-      eng.scene.environmentIntensity = lightingConfig.envIntensity;
+      eng.renderer.toneMappingExposure = safeLighting.exposure;
+      eng.scene.environmentIntensity = safeLighting.envIntensity;
 
       // Atmospheric Fog
-      eng.scene.fog = lightingConfig.fogEnabled
-        ? new THREE.FogExp2(lightingConfig.fogColor, lightingConfig.fogDensity)
+      eng.scene.fog = safeLighting.fogEnabled
+        ? new THREE.FogExp2(safeLighting.fogColor, safeLighting.fogDensity)
         : null;
 
       eng.camera.updateProjectionMatrix();

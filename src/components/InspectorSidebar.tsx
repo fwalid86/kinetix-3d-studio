@@ -35,6 +35,7 @@ import {
   StudioMaterialConfig,
   StudioMode,
   Vec3Tuple,
+  sanitizeLightingConfig,
 } from '../types/studio';
 import {
   DEFAULT_CALLOUT_CONFIG,
@@ -194,6 +195,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 }) => {
   const [tab, setTab] = useState<'properties' | 'lighting' | 'blender'>('lighting');
   const [joinTargetId, setJoinTargetId] = useState<string>('');
+  const safeLighting = sanitizeLightingConfig(lightingConfig, environmentPreset);
 
   if (collapsed) {
     return (
@@ -1899,7 +1901,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <span className="font-semibold text-slate-200">Matahari / Key Light</span>
                 <input
                   type="color"
-                  value={lightingConfig.keyColor}
+                  value={safeLighting.keyColor}
                   onChange={(e) => onUpdateLightingConfig({ keyColor: e.target.value })}
                   className="w-7 h-5 rounded bg-transparent cursor-pointer"
                 />
@@ -1909,7 +1911,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <div className="flex justify-between text-slate-400">
                   <span>Intensitas</span>
                   <span className="font-mono text-slate-200">
-                    {lightingConfig.keyIntensity.toFixed(2)}
+                    {safeLighting.keyIntensity.toFixed(2)}
                   </span>
                 </div>
                 <input
@@ -1917,7 +1919,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   min="0"
                   max="6"
                   step="0.05"
-                  value={lightingConfig.keyIntensity}
+                  value={safeLighting.keyIntensity}
                   onChange={(e) =>
                     onUpdateLightingConfig({ keyIntensity: Number(e.target.value) })
                   }
@@ -1929,7 +1931,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <div className="flex justify-between text-slate-400">
                   <span>Tinggi Matahari (Elevasi)</span>
                   <span className="font-mono text-slate-200">
-                    {Math.round(lightingConfig.sunElevation)}°
+                    {Math.round(safeLighting.sunElevation)}°
                   </span>
                 </div>
                 <input
@@ -1937,7 +1939,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   min="5"
                   max="85"
                   step="1"
-                  value={lightingConfig.sunElevation}
+                  value={safeLighting.sunElevation}
                   onChange={(e) =>
                     onUpdateLightingConfig({ sunElevation: Number(e.target.value) })
                   }
@@ -1949,7 +1951,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <div className="flex justify-between text-slate-400">
                   <span>Arah Cahaya (Azimuth)</span>
                   <span className="font-mono text-slate-200">
-                    {Math.round(lightingConfig.sunAzimuth)}°
+                    {Math.round(safeLighting.sunAzimuth)}°
                   </span>
                 </div>
                 <input
@@ -1957,7 +1959,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   min="0"
                   max="360"
                   step="1"
-                  value={lightingConfig.sunAzimuth}
+                  value={safeLighting.sunAzimuth}
                   onChange={(e) =>
                     onUpdateLightingConfig({ sunAzimuth: Number(e.target.value) })
                   }
@@ -1969,7 +1971,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <span className="text-slate-300">Bayangan Real-Time (Shadows)</span>
                 <input
                   type="checkbox"
-                  checked={lightingConfig.shadowsEnabled}
+                  checked={safeLighting.shadowsEnabled}
                   onChange={(e) =>
                     onUpdateLightingConfig({ shadowsEnabled: e.target.checked })
                   }
@@ -1985,7 +1987,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <div className="flex justify-between text-slate-400">
                   <span>Exposure (ACES Filmic)</span>
                   <span className="font-mono text-slate-200">
-                    {lightingConfig.exposure.toFixed(2)}
+                    {safeLighting.exposure.toFixed(2)}
                   </span>
                 </div>
                 <input
@@ -1993,7 +1995,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   min="0.35"
                   max="2.2"
                   step="0.05"
-                  value={lightingConfig.exposure}
+                  value={safeLighting.exposure}
                   onChange={(e) => onUpdateLightingConfig({ exposure: Number(e.target.value) })}
                   className="w-full"
                 />
@@ -2002,7 +2004,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <div className="flex justify-between text-slate-400">
                   <span>Refleksi Lingkungan (IBL)</span>
                   <span className="font-mono text-slate-200">
-                    {lightingConfig.envIntensity.toFixed(2)}
+                    {safeLighting.envIntensity.toFixed(2)}
                   </span>
                 </div>
                 <input
@@ -2010,7 +2012,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   min="0"
                   max="2.2"
                   step="0.05"
-                  value={lightingConfig.envIntensity}
+                  value={safeLighting.envIntensity}
                   onChange={(e) =>
                     onUpdateLightingConfig({ envIntensity: Number(e.target.value) })
                   }
@@ -2028,14 +2030,14 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   <input
                     type="color"
                     title="Warna Langit"
-                    value={lightingConfig.hemiSkyColor}
+                    value={safeLighting.hemiSkyColor}
                     onChange={(e) => onUpdateLightingConfig({ hemiSkyColor: e.target.value })}
                     className="w-7 h-5 rounded bg-transparent cursor-pointer"
                   />
                   <input
                     type="color"
                     title="Warna Pantulan Tanah"
-                    value={lightingConfig.hemiGroundColor}
+                    value={safeLighting.hemiGroundColor}
                     onChange={(e) => onUpdateLightingConfig({ hemiGroundColor: e.target.value })}
                     className="w-7 h-5 rounded bg-transparent cursor-pointer"
                   />
@@ -2045,7 +2047,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <div className="flex justify-between text-slate-400">
                   <span>Intensitas Ambient</span>
                   <span className="font-mono text-slate-200">
-                    {lightingConfig.hemiIntensity.toFixed(2)}
+                    {safeLighting.hemiIntensity.toFixed(2)}
                   </span>
                 </div>
                 <input
@@ -2053,7 +2055,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   min="0"
                   max="3"
                   step="0.05"
-                  value={lightingConfig.hemiIntensity}
+                  value={safeLighting.hemiIntensity}
                   onChange={(e) =>
                     onUpdateLightingConfig({ hemiIntensity: Number(e.target.value) })
                   }
@@ -2066,7 +2068,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   <span className="text-slate-400">Warna Rim / Back Light</span>
                   <input
                     type="color"
-                    value={lightingConfig.rimColor}
+                    value={safeLighting.rimColor}
                     onChange={(e) => onUpdateLightingConfig({ rimColor: e.target.value })}
                     className="w-7 h-5 rounded bg-transparent cursor-pointer"
                   />
@@ -2074,7 +2076,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <div className="flex justify-between text-slate-400">
                   <span>Intensitas Rim</span>
                   <span className="font-mono text-slate-200">
-                    {lightingConfig.rimIntensity.toFixed(2)}
+                    {safeLighting.rimIntensity.toFixed(2)}
                   </span>
                 </div>
                 <input
@@ -2082,7 +2084,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   min="0"
                   max="3.5"
                   step="0.05"
-                  value={lightingConfig.rimIntensity}
+                  value={safeLighting.rimIntensity}
                   onChange={(e) =>
                     onUpdateLightingConfig({ rimIntensity: Number(e.target.value) })
                   }
@@ -2097,7 +2099,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <label className="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={lightingConfig.fogEnabled}
+                    checked={safeLighting.fogEnabled}
                     onChange={(e) => onUpdateLightingConfig({ fogEnabled: e.target.checked })}
                     className="accent-amber-500"
                   />
@@ -2105,18 +2107,18 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 </label>
                 <input
                   type="color"
-                  disabled={!lightingConfig.fogEnabled}
-                  value={lightingConfig.fogColor}
+                  disabled={!safeLighting.fogEnabled}
+                  value={safeLighting.fogColor}
                   onChange={(e) => onUpdateLightingConfig({ fogColor: e.target.value })}
                   className="w-7 h-5 rounded bg-transparent cursor-pointer disabled:opacity-40"
                 />
               </div>
-              {lightingConfig.fogEnabled && (
+              {safeLighting.fogEnabled && (
                 <div className="space-y-1">
                   <div className="flex justify-between text-slate-400">
                     <span>Kepadatan Kabut</span>
                     <span className="font-mono text-slate-200">
-                      {lightingConfig.fogDensity.toFixed(4)}
+                      {safeLighting.fogDensity.toFixed(4)}
                     </span>
                   </div>
                   <input
@@ -2124,7 +2126,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     min="0"
                     max="0.04"
                     step="0.0005"
-                    value={lightingConfig.fogDensity}
+                    value={safeLighting.fogDensity}
                     onChange={(e) =>
                       onUpdateLightingConfig({ fogDensity: Number(e.target.value) })
                     }

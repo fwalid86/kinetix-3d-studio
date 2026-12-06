@@ -13,6 +13,8 @@ import { MotionPresetId } from '../engine/animationEngine';
 
 export type AiActionScope = 'auto' | 'new_project' | 'current_project';
 
+export type AiGenerationStyle = 'auto' | 'script_rig' | 'fast_json';
+
 export interface AiKeyframeSpec {
   time: number;
   position?: Vec3Tuple;
@@ -74,6 +76,10 @@ export interface AiBannerSpec {
 export interface AiSpawnObjectSpec {
   name: string;
   assetKey?: string;
+  parentName?: string;
+  pivotOffset?: Vec3Tuple;
+  lookAtTargetName?: string;
+  smoothPath?: boolean;
   customParts?: AiCompositePartSpec[];
   customSketch?: AiSketchSpec;
   customBanner?: AiBannerSpec;
@@ -102,6 +108,10 @@ export interface AiUpdateObjectSpec {
   targetId?: string;
   targetName?: string;
   name?: string;
+  parentName?: string;
+  pivotOffset?: Vec3Tuple;
+  lookAtTargetName?: string;
+  smoothPath?: boolean;
   visible?: boolean;
   locked?: boolean;
   position?: Vec3Tuple;
@@ -129,6 +139,7 @@ export interface AiDeleteObjectSpec {
 }
 
 export interface AiScenePlan {
+  designBlueprint?: string;
   reply: string;
   mode: 'replace_scene' | 'modify_scene' | 'chat_only';
   projectTitle?: string;
@@ -139,6 +150,7 @@ export interface AiScenePlan {
   screenPreview?: ScreenPreviewId;
   cameraViewMode?: CameraViewMode;
   autoPlay?: boolean;
+  scriptCode?: string;
   spawnObjects?: AiSpawnObjectSpec[];
   updateObjects?: AiUpdateObjectSpec[];
   deleteObjects?: AiDeleteObjectSpec[];

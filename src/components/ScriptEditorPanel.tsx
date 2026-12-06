@@ -343,8 +343,8 @@ export const ScriptEditorPanel: React.FC<ScriptEditorPanelProps> = ({
       aria-label="Scripting Editor"
       className={`fixed z-40 rounded-xl bg-[#12161f] border border-violet-500/40 shadow-2xl flex flex-col overflow-hidden transition-all ${
         expanded
-          ? 'top-14 left-4 right-4 bottom-4'
-          : 'top-14 right-4 bottom-4 w-[560px] max-w-[calc(100vw-2rem)]'
+          ? 'top-[88px] left-4 right-4 bottom-4'
+          : 'top-[88px] right-4 bottom-4 w-[560px] max-w-[calc(100vw-2rem)]'
       }`}
     >
       {/* Header */}

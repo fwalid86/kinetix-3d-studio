@@ -3,6 +3,7 @@ import {
   AiActionScope,
   AiBannerSpec,
   AiChatMessage,
+  AiGenerationStyle,
   AiKeyframeSpec,
   AiSceneContext,
   AiScenePlan,
@@ -470,7 +471,20 @@ export function buildObjectFromAiSpec(
     };
   }
 
-  // 4. Built-in catalog asset (fallback to 'box' if unknown key)
+  // 4. Group container node
+  if (spec.assetKey === 'group') {
+    const grp = new THREE.Group();
+    grp.name = spec.name || 'Grup 3D';
+    return {
+      object: grp,
+      defaultMat: { ...DEFAULT_MATERIAL_CONFIG },
+      kind: 'group',
+      assetKey: 'group',
+      hasCustomGeometry: false,
+    };
+  }
+
+  // 5. Built-in catalog asset (fallback to 'box' if unknown key)
   const catalogMatch = BUILTIN_ASSET_CATALOG.find((c) => c.key === spec.assetKey);
   const resolvedKey = catalogMatch ? catalogMatch.key : 'box';
   const built = buildBuiltinObject(resolvedKey, isSoftwareGl, maxAnisotropy);
@@ -494,7 +508,8 @@ export async function requestAiScenePlan(
   prompt: string,
   sceneContext: AiSceneContext,
   history: AiChatMessage[],
-  actionScope: AiActionScope = 'auto'
+  actionScope: AiActionScope = 'auto',
+  generationStyle: AiGenerationStyle = 'auto'
 ): Promise<AiScenePlan> {
   const res = await fetch('/api/ai/director', {
     method: 'POST',
@@ -503,6 +518,7 @@ export async function requestAiScenePlan(
       prompt,
       sceneContext,
       actionScope,
+      generationStyle,
       history: history
         .filter((m) => !m.error)
         .slice(-6)
