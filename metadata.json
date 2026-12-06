@@ -1,0 +1,6 @@
+{
+  "name": "Kinetix 3D Studio",
+  "description": "Studio editor Three.js lengkap untuk animasi 3D keyframe, pemodelan 2D & 3D bergaya Blender, drag-and-drop aset realistis, integrasi plugin kustom, preview multi-layar, dan export video WebM/MP4.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

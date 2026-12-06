@@ -1,0 +1,2148 @@
+import React, { useState } from 'react';
+import {
+  Sliders,
+  Box,
+  ChevronRight,
+  ChevronLeft,
+  Download,
+  Sparkles,
+  Grid,
+  Move,
+  Paintbrush,
+  PenTool,
+  Undo2,
+  Redo2,
+  Combine,
+  Sun,
+  Plus,
+  RotateCcw,
+} from 'lucide-react';
+import {
+  CharacterActionId,
+  EditSubMode,
+  EnvironmentPreset,
+  MeshOperationId,
+  ParticlePresetId,
+  PolyDrawOutputMode,
+  ProceduralTextureId,
+  SceneEffectsConfig,
+  SceneLightingConfig,
+  SceneNodeMeta,
+  SculptBrushMode,
+  StudioMaterialConfig,
+  StudioMode,
+  Vec3Tuple,
+} from '../types/studio';
+import {
+  DEFAULT_CALLOUT_CONFIG,
+  DEFAULT_COUNTER_CONFIG,
+  DEFAULT_FLOW_ARROW_CONFIG,
+} from '../engine/explainerWidgets';
+import { SketchPad2D } from './SketchPad2D';
+import {
+  ManualStarterKind,
+  Point2D,
+  SketchBuildOptions,
+} from '../engine/modelerGeometry';
+
+interface InspectorSidebarProps {
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  nodes: SceneNodeMeta[];
+  selectedNode: SceneNodeMeta | null;
+  studioMode: StudioMode;
+  editSubMode: EditSubMode;
+  sculptBrush: SculptBrushMode;
+  sculptRadius: number;
+  sculptStrength: number;
+  proportionalRadius: number;
+  selectedFaceIndices: number[];
+  selectedVertexIds: number[];
+  selectQuad: boolean;
+  mirrorX: boolean;
+  snapGrid: boolean;
+  extrudeDist: number;
+  insetRatio: number;
+  polyDrawPoints: Vec3Tuple[];
+  polyDrawElevation: number;
+  polyDrawOutput: PolyDrawOutputMode;
+  polyDrawParam: number;
+  onChangeStudioMode: (mode: StudioMode) => void;
+  onChangeEditSubMode: (sub: EditSubMode) => void;
+  onChangeSculptBrush: (brush: SculptBrushMode) => void;
+  onChangeSculptRadius: (val: number) => void;
+  onChangeSculptStrength: (val: number) => void;
+  onChangeProportionalRadius: (val: number) => void;
+  onToggleSelectQuad: () => void;
+  onToggleMirrorX: () => void;
+  onToggleSnapGrid: () => void;
+  onChangeExtrudeDist: (val: number) => void;
+  onChangeInsetRatio: (val: number) => void;
+  onChangePolyElevation: (val: number) => void;
+  onChangePolyOutput: (m: PolyDrawOutputMode) => void;
+  onChangePolyParam: (val: number) => void;
+  onUndoPolyPoint: () => void;
+  onClearPolyPoints: () => void;
+  onCommitPolyDraw: () => void;
+  onSelectAllSubElements: () => void;
+  onClearSubSelection: () => void;
+  onUndoGeo: () => void;
+  onRedoGeo: () => void;
+  onQuickCreateManualMesh: (starter: ManualStarterKind) => void;
+  onJoinNodeWith: (otherNodeId: string) => void;
+  environmentPreset: EnvironmentPreset;
+  lightingConfig: SceneLightingConfig;
+  effectsConfig?: SceneEffectsConfig;
+  onSelectEnvironmentPreset: (preset: EnvironmentPreset) => void;
+  onUpdateLightingConfig: (patch: Partial<SceneLightingConfig>) => void;
+  onUpdateEffectsConfig?: (patch: Partial<SceneEffectsConfig>) => void;
+  onAddLight: (lightKey: 'point_light' | 'spot_light' | 'directional_light' | 'area_light') => void;
+  onSelectNode: (id: string) => void;
+  onUpdateNodeMeta: (id: string, patch: Partial<SceneNodeMeta>) => void;
+  onUpdateMaterial: (id: string, patch: Partial<StudioMaterialConfig>) => void;
+  onGenerateSketchModel: (pts: Point2D[], opts: SketchBuildOptions, name: string) => void;
+  onMeshOp: (op: MeshOperationId) => void;
+  onExportSelected: (fmt: 'glb' | 'obj' | 'stl') => void;
+}
+
+const TEXTURE_PRESETS: Array<{ id: ProceduralTextureId; label: string }> = [
+  { id: 'none', label: 'Polos (PBR Solid)' },
+  { id: 'brushed_metal', label: 'Brushed Metal' },
+  { id: 'carbon_fiber', label: 'Carbon Fiber' },
+  { id: 'wood_grain', label: 'Serat Kayu' },
+  { id: 'marble', label: 'Marmer Alami' },
+  { id: 'grid_tech', label: 'Grid Teknis' },
+  { id: 'checker', label: 'Checkerboard UV' },
+];
+
+const MANUAL_STARTERS: Array<{ kind: ManualStarterKind; label: string }> = [
+  { kind: 'cube', label: 'Kubus' },
+  { kind: 'cylinder', label: 'Silinder' },
+  { kind: 'sphere', label: 'Bola' },
+  { kind: 'cone', label: 'Kerucut' },
+  { kind: 'torus', label: 'Torus' },
+  { kind: 'plane', label: 'Plane' },
+];
+
+export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
+  collapsed,
+  onToggleCollapse,
+  nodes,
+  selectedNode,
+  studioMode,
+  editSubMode,
+  sculptBrush,
+  sculptRadius,
+  sculptStrength,
+  proportionalRadius,
+  selectedFaceIndices,
+  selectedVertexIds,
+  selectQuad,
+  mirrorX,
+  snapGrid,
+  extrudeDist,
+  insetRatio,
+  polyDrawPoints,
+  polyDrawElevation,
+  polyDrawOutput,
+  polyDrawParam,
+  onChangeStudioMode,
+  onChangeEditSubMode,
+  onChangeSculptBrush,
+  onChangeSculptRadius,
+  onChangeSculptStrength,
+  onChangeProportionalRadius,
+  onToggleSelectQuad,
+  onToggleMirrorX,
+  onToggleSnapGrid,
+  onChangeExtrudeDist,
+  onChangeInsetRatio,
+  onChangePolyElevation,
+  onChangePolyOutput,
+  onChangePolyParam,
+  onUndoPolyPoint,
+  onClearPolyPoints,
+  onCommitPolyDraw,
+  onSelectAllSubElements,
+  onClearSubSelection,
+  onUndoGeo,
+  onRedoGeo,
+  onQuickCreateManualMesh,
+  onJoinNodeWith,
+  environmentPreset,
+  lightingConfig,
+  effectsConfig,
+  onSelectEnvironmentPreset,
+  onUpdateLightingConfig,
+  onUpdateEffectsConfig,
+  onAddLight,
+  onSelectNode,
+  onUpdateNodeMeta,
+  onUpdateMaterial,
+  onGenerateSketchModel,
+  onMeshOp,
+  onExportSelected,
+}) => {
+  const [tab, setTab] = useState<'properties' | 'lighting' | 'blender'>('lighting');
+  const [joinTargetId, setJoinTargetId] = useState<string>('');
+
+  if (collapsed) {
+    return (
+      <aside className="w-10 shrink-0 bg-[#12161f] border-l border-white/10 flex flex-col items-center py-3 gap-3 z-10">
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title="Buka Panel Kanan"
+          className="p-1.5 rounded hover:bg-white/10 text-slate-300"
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab('properties');
+            onToggleCollapse();
+          }}
+          title="Properti & Material"
+          className="p-1.5 rounded hover:bg-white/10 text-slate-400 hover:text-amber-300"
+        >
+          <Sliders className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab('lighting');
+            onToggleCollapse();
+          }}
+          title="Pencahayaan & Atmosfer"
+          className="p-1.5 rounded hover:bg-white/10 text-slate-400 hover:text-amber-300"
+        >
+          <Sun className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab('blender');
+            onToggleCollapse();
+          }}
+          title="Modeler 3D Manual"
+          className="p-1.5 rounded hover:bg-white/10 text-slate-400 hover:text-amber-300"
+        >
+          <Box className="w-4 h-4" />
+        </button>
+      </aside>
+    );
+  }
+
+  const updateVec3 = (field: 'position' | 'rotation' | 'scale', axisIdx: 0 | 1 | 2, val: number) => {
+    if (!selectedNode || Number.isNaN(val)) return;
+    const copy: Vec3Tuple = [...selectedNode[field]] as Vec3Tuple;
+    copy[axisIdx] = field === 'rotation' ? (val * Math.PI) / 180 : val;
+    onUpdateNodeMeta(selectedNode.id, { [field]: copy });
+  };
+
+  const joinCandidates = nodes.filter(
+    (n) => n.id !== selectedNode?.id && n.kind !== 'light' && n.kind !== 'camera'
+  );
+
+  return (
+    <aside className="w-80 shrink-0 bg-[#12161f] border-l border-white/10 flex flex-col h-full z-10 overflow-hidden">
+      {/* Header Tabs */}
+      <div className="flex items-center justify-between px-2 pt-2 pb-1.5 border-b border-white/10 gap-1">
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title="Tutup Panel Kanan"
+          className="p-1 rounded hover:bg-white/10 text-slate-400 shrink-0"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+
+        <div className="flex items-center gap-1 flex-1">
+          <button
+            type="button"
+            onClick={() => setTab('properties')}
+            className={`flex-1 flex items-center justify-center gap-1 px-1.5 py-1.5 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+              tab === 'properties' ? 'bg-[#1e2433] text-amber-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sliders className="w-3 h-3" />
+            Properti
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('lighting')}
+            className={`flex-1 flex items-center justify-center gap-1 px-1.5 py-1.5 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+              tab === 'lighting' ? 'bg-[#1e2433] text-amber-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sun className="w-3 h-3" />
+            Cahaya
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('blender')}
+            className={`flex-1 flex items-center justify-center gap-1 px-1.5 py-1.5 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+              tab === 'blender' ? 'bg-[#1e2433] text-amber-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Box className="w-3 h-3" />
+            Modeler
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-xs">
+        {tab === 'properties' && (
+          <>
+            {!selectedNode ? (
+              <div className="p-5 rounded-lg bg-[#171c28] border border-white/5 text-center space-y-2">
+                <p className="text-slate-300 font-medium">Tidak ada objek dipilih</p>
+                <p className="text-[11px] text-slate-400">
+                  Klik objek di viewport atau daftar Scene untuk mengatur transformasi dan material PBR.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <label className="text-[11px] text-slate-400">Nama Objek</label>
+                  <input
+                    type="text"
+                    value={selectedNode.name}
+                    onChange={(e) => onUpdateNodeMeta(selectedNode.id, { name: e.target.value })}
+                    className="w-full px-2.5 py-1.5 rounded bg-[#0d1017] border border-white/10 text-slate-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-2.5">
+                  <div className="font-semibold text-slate-200">Transformasi (XYZ)</div>
+
+                  {(
+                    [
+                      ['Posisi', 'position', 0.1, false],
+                      ['Rotasi (°)', 'rotation', 5, true],
+                      ['Skala', 'scale', 0.1, false],
+                    ] as const
+                  ).map(([label, field, step, isDeg]) => (
+                    <div key={field} className="space-y-1">
+                      <span className="text-[11px] text-slate-400">{label}</span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(['X', 'Y', 'Z'] as const).map((axis, idx) => {
+                          const raw = selectedNode[field][idx as 0 | 1 | 2];
+                          const val = isDeg ? Math.round((raw * 180) / Math.PI) : Number(raw.toFixed(2));
+                          return (
+                            <div key={axis} className="relative">
+                              <span
+                                className={`absolute left-1.5 top-1/2 -translate-y-1/2 text-[10px] font-bold ${
+                                  idx === 0 ? 'text-rose-400' : idx === 1 ? 'text-emerald-400' : 'text-sky-400'
+                                }`}
+                              >
+                                {axis}
+                              </span>
+                              <input
+                                type="number"
+                                step={step}
+                                value={val}
+                                onChange={(e) => updateVec3(field, idx as 0 | 1 | 2, Number(e.target.value))}
+                                className="w-full pl-5 pr-1 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-[11px] text-slate-100 focus:outline-none focus:border-amber-500"
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {selectedNode.assetKey === 'realistic_human' && (
+                  <div className="p-3 rounded-lg bg-[#171c28] border border-emerald-500/30 space-y-2.5">
+                    <div className="font-semibold text-emerald-300 flex items-center justify-between">
+                      <span>Animasi Karakter (Rig)</span>
+                      <span className="text-[10px] font-mono text-emerald-400/80 uppercase">
+                        {selectedNode.characterAction ?? 'none'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'none', label: 'Diam' },
+                          { id: 'idle', label: 'Idle' },
+                          { id: 'walk', label: 'Berjalan' },
+                          { id: 'run', label: 'Berlari' },
+                          { id: 'wave', label: 'Melambai' },
+                          { id: 'talk', label: 'Berbicara' },
+                          { id: 'point', label: 'Menunjuk' },
+                          { id: 'celebrate', label: 'Selebrasi' },
+                          { id: 'think', label: 'Berpikir' },
+                        ] as Array<{ id: CharacterActionId; label: string }>
+                      ).map((act) => {
+                        const active = (selectedNode.characterAction ?? 'none') === act.id;
+                        return (
+                          <button
+                            key={act.id}
+                            type="button"
+                            onClick={() => onUpdateNodeMeta(selectedNode.id, { characterAction: act.id })}
+                            className={`px-2 py-1.5 rounded text-[11px] font-medium border transition-colors ${
+                              active
+                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                : 'bg-[#0d1017] border-white/10 text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            {act.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-slate-400 text-[11px]">
+                        <span>Kecepatan Gerak</span>
+                        <span className="font-mono text-emerald-300">
+                          {(selectedNode.characterSpeed ?? 1).toFixed(1)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.3"
+                        max="2.5"
+                        step="0.1"
+                        value={selectedNode.characterSpeed ?? 1}
+                        onChange={(e) =>
+                          onUpdateNodeMeta(selectedNode.id, { characterSpeed: Number(e.target.value) })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                    <label className="flex items-center justify-between pt-1.5 border-t border-white/10 text-[11px] text-slate-200 cursor-pointer">
+                      <span>Lip-Sync / Head-Bob (Voiceover)</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedNode.lipSyncEnabled)}
+                        onChange={(e) =>
+                          onUpdateNodeMeta(selectedNode.id, { lipSyncEnabled: e.target.checked })
+                        }
+                        className="accent-emerald-400"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {(selectedNode.assetKey === 'callout_3d' || selectedNode.customCallout) && (() => {
+                  const cfg = { ...DEFAULT_CALLOUT_CONFIG, ...(selectedNode.customCallout ?? {}) };
+                  const patchCallout = (p: Partial<typeof cfg>) =>
+                    onUpdateNodeMeta(selectedNode.id, { customCallout: { ...cfg, ...p } });
+                  return (
+                    <div className="p-3 rounded-lg bg-[#171c28] border border-amber-500/35 space-y-2.5">
+                      <div className="font-semibold text-amber-300">Label Callout 3D</div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-slate-400">Judul Utama</label>
+                        <input
+                          type="text"
+                          value={cfg.title}
+                          onChange={(e) => patchCallout({ title: e.target.value })}
+                          className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 text-xs text-slate-100"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-slate-400">Subjudul (Opsional)</label>
+                        <input
+                          type="text"
+                          value={cfg.subtitle ?? ''}
+                          onChange={(e) => patchCallout({ subtitle: e.target.value })}
+                          className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 text-xs text-slate-100"
+                        />
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-[10px] text-slate-400">
+                        <label className="space-y-1">
+                          <span>Aksen</span>
+                          <input
+                            type="color"
+                            value={cfg.accentColor}
+                            onChange={(e) => patchCallout({ accentColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Latar</span>
+                          <input
+                            type="color"
+                            value={cfg.bgColor}
+                            onChange={(e) => patchCallout({ bgColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Teks</span>
+                          <input
+                            type="color"
+                            value={cfg.textColor}
+                            onChange={(e) => patchCallout({ textColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-200 pt-1">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cfg.billboard}
+                            onChange={(e) => patchCallout({ billboard: e.target.checked })}
+                            className="accent-amber-400"
+                          />
+                          <span>Hadap Kamera</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cfg.pointerEnabled !== false}
+                            onChange={(e) => patchCallout({ pointerEnabled: e.target.checked })}
+                            className="accent-amber-400"
+                          />
+                          <span>Panah Bawah</span>
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {(selectedNode.assetKey === 'counter_3d' || selectedNode.customCounter) && (() => {
+                  const cfg = { ...DEFAULT_COUNTER_CONFIG, ...(selectedNode.customCounter ?? {}) };
+                  const patchCounter = (p: Partial<typeof cfg>) =>
+                    onUpdateNodeMeta(selectedNode.id, { customCounter: { ...cfg, ...p } });
+                  return (
+                    <div className="p-3 rounded-lg bg-[#171c28] border border-sky-500/35 space-y-2.5">
+                      <div className="font-semibold text-sky-300">Counter Angka Animasi</div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-slate-400">Label Atas</label>
+                        <input
+                          type="text"
+                          value={cfg.label}
+                          onChange={(e) => patchCounter({ label: e.target.value })}
+                          className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 text-xs text-slate-100"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400">
+                        <label className="space-y-1">
+                          <span>Nilai Awal</span>
+                          <input
+                            type="number"
+                            value={cfg.startValue}
+                            onChange={(e) => patchCounter({ startValue: Number(e.target.value) || 0 })}
+                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-slate-100"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Nilai Akhir</span>
+                          <input
+                            type="number"
+                            value={cfg.endValue}
+                            onChange={(e) => patchCounter({ endValue: Number(e.target.value) || 0 })}
+                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-slate-100"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5 text-[10px] text-slate-400">
+                        <label className="space-y-1">
+                          <span>Awalan</span>
+                          <input
+                            type="text"
+                            placeholder="Rp "
+                            value={cfg.prefix ?? ''}
+                            onChange={(e) => patchCounter({ prefix: e.target.value })}
+                            className="w-full px-1.5 py-1 rounded bg-[#0d1017] border border-white/10 text-slate-100"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Akhiran</span>
+                          <input
+                            type="text"
+                            placeholder="%"
+                            value={cfg.suffix ?? ''}
+                            onChange={(e) => patchCounter({ suffix: e.target.value })}
+                            className="w-full px-1.5 py-1 rounded bg-[#0d1017] border border-white/10 text-slate-100"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Desimal</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={3}
+                            value={cfg.decimals ?? 0}
+                            onChange={(e) =>
+                              patchCounter({ decimals: Math.max(0, Math.min(3, Number(e.target.value) || 0)) })
+                            }
+                            className="w-full px-1.5 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-slate-100"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400">
+                        <label className="space-y-1">
+                          <span>Mulai (dtk)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.1}
+                            value={cfg.startTime}
+                            onChange={(e) => patchCounter({ startTime: Math.max(0, Number(e.target.value) || 0) })}
+                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-slate-100"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Selesai (dtk)</span>
+                          <input
+                            type="number"
+                            min={0.1}
+                            step={0.1}
+                            value={cfg.endTime}
+                            onChange={(e) => patchCounter({ endTime: Math.max(0.1, Number(e.target.value) || 1) })}
+                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-slate-100"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-[10px] text-slate-400">
+                        <label className="space-y-1">
+                          <span>Aksen</span>
+                          <input
+                            type="color"
+                            value={cfg.accentColor}
+                            onChange={(e) => patchCounter({ accentColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Latar</span>
+                          <input
+                            type="color"
+                            value={cfg.bgColor}
+                            onChange={(e) => patchCounter({ bgColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Teks</span>
+                          <input
+                            type="color"
+                            value={cfg.textColor}
+                            onChange={(e) => patchCounter({ textColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                      </div>
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          checked={cfg.billboard}
+                          onChange={(e) => patchCounter({ billboard: e.target.checked })}
+                          className="accent-sky-400"
+                        />
+                        <span>Selalu Hadap Kamera (Billboard)</span>
+                      </label>
+                    </div>
+                  );
+                })()}
+
+                {(selectedNode.assetKey === 'flow_arrow_3d' || selectedNode.customFlowArrow) && (() => {
+                  const cfg = { ...DEFAULT_FLOW_ARROW_CONFIG, ...(selectedNode.customFlowArrow ?? {}) };
+                  const patchFlow = (patch: Partial<typeof cfg>) =>
+                    onUpdateNodeMeta(selectedNode.id, { customFlowArrow: { ...cfg, ...patch } });
+                  return (
+                    <div className="p-3 rounded-lg bg-[#171c28] border border-cyan-500/35 space-y-2.5">
+                      <div className="font-semibold text-cyan-300 flex items-center justify-between">
+                        <span>Panah Alur Animasi (Flow Arrow)</span>
+                        <span className="text-[10px] font-mono text-cyan-400/80 uppercase">{cfg.style}</span>
+                      </div>
+                      <label className="block space-y-1 text-[10px] text-slate-400">
+                        <span>Label Opsional (di atas panah)</span>
+                        <input
+                          type="text"
+                          value={cfg.label ?? ''}
+                          onChange={(e) => patchFlow({ label: e.target.value })}
+                          placeholder="Contoh: ALIRAN AIR"
+                          className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 text-slate-100 text-[11px]"
+                        />
+                      </label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(['chevron', 'dots', 'dashed'] as const).map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => patchFlow({ style: st })}
+                            className={`py-1 rounded text-[10px] font-medium border capitalize transition-colors ${
+                              cfg.style === st
+                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                : 'bg-[#0d1017] border-white/10 text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            {st === 'chevron' ? 'Chevron' : st === 'dots' ? 'Titik' : 'Putus-putus'}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400">
+                        <label className="space-y-1">
+                          <span>Panjang ({cfg.length.toFixed(1)}m)</span>
+                          <input
+                            type="range"
+                            min={0.8}
+                            max={10}
+                            step={0.1}
+                            value={cfg.length}
+                            onChange={(e) => patchFlow({ length: Number(e.target.value) })}
+                            className="w-full accent-cyan-400"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Tebal ({cfg.thickness.toFixed(2)}m)</span>
+                          <input
+                            type="range"
+                            min={0.15}
+                            max={1.2}
+                            step={0.03}
+                            value={cfg.thickness}
+                            onChange={(e) => patchFlow({ thickness: Number(e.target.value) })}
+                            className="w-full accent-cyan-400"
+                          />
+                        </label>
+                      </div>
+                      <label className="block space-y-1 text-[10px] text-slate-400">
+                        <div className="flex justify-between">
+                          <span>Kecepatan Aliran (negatif = balik arah)</span>
+                          <span className="font-mono text-slate-200">{cfg.speed.toFixed(1)}x</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-4}
+                          max={4}
+                          step={0.1}
+                          value={cfg.speed}
+                          onChange={(e) => patchFlow({ speed: Number(e.target.value) })}
+                          className="w-full accent-cyan-400"
+                        />
+                      </label>
+                      <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400">
+                        <label className="space-y-1">
+                          <span>Warna Aliran</span>
+                          <input
+                            type="color"
+                            value={cfg.color}
+                            onChange={(e) => patchFlow({ color: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Warna Jalur</span>
+                          <input
+                            type="color"
+                            value={cfg.bgColor}
+                            onChange={(e) => patchFlow({ bgColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                      </div>
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer pt-0.5">
+                        <input
+                          type="checkbox"
+                          checked={cfg.showHead}
+                          onChange={(e) => patchFlow({ showHead: e.target.checked })}
+                          className="accent-cyan-400"
+                        />
+                        <span>Tampilkan Kepala Panah</span>
+                      </label>
+                    </div>
+                  );
+                })()}
+
+                {selectedNode.kind !== 'camera' && (
+                  <label className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#171c28] border border-white/10 text-[11px] text-slate-200 cursor-pointer">
+                    <div>
+                      <div className="font-medium">Jalur Gerak Lengkung (Smooth Spline)</div>
+                      <div className="text-[10px] text-slate-400">
+                        Haluskan lintasan antar keyframe (butuh ≥ 3 keyframe)
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedNode.smoothPath)}
+                      onChange={(e) =>
+                        onUpdateNodeMeta(selectedNode.id, { smoothPath: e.target.checked })
+                      }
+                      className="accent-amber-400"
+                    />
+                  </label>
+                )}
+
+                {selectedNode.kind === 'camera' ? (
+                  <div className="p-3 rounded-lg bg-[#171c28] border border-sky-500/30 space-y-3">
+                    <div className="font-semibold text-sky-300">Pengaturan Kamera Dinamis</div>
+                    <div className="space-y-1">
+                      <span className="text-[11px] text-slate-400">Titik Fokus (LookAt Target XYZ)</span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(['X', 'Y', 'Z'] as const).map((axis, idx) => {
+                          const tgt = selectedNode.cameraTarget ?? [0, 0.9, 0];
+                          return (
+                            <div key={axis} className="relative">
+                              <span
+                                className={`absolute left-1.5 top-1/2 -translate-y-1/2 text-[10px] font-bold ${
+                                  idx === 0 ? 'text-rose-400' : idx === 1 ? 'text-emerald-400' : 'text-sky-400'
+                                }`}
+                              >
+                                {axis}
+                              </span>
+                              <input
+                                type="number"
+                                step={0.1}
+                                value={Number(tgt[idx as 0 | 1 | 2].toFixed(2))}
+                                onChange={(e) => {
+                                  const nextTgt: Vec3Tuple = [...tgt] as Vec3Tuple;
+                                  nextTgt[idx as 0 | 1 | 2] = Number(e.target.value);
+                                  onUpdateNodeMeta(selectedNode.id, { cameraTarget: nextTgt });
+                                }}
+                                className="w-full pl-5 pr-1 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-[11px] text-slate-100 focus:outline-none focus:border-sky-500"
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-slate-400">
+                        <span>Field of View (FOV)</span>
+                        <span className="font-mono text-sky-300">{Math.round(selectedNode.cameraFov ?? 45)}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="20"
+                        max="85"
+                        step="1"
+                        value={selectedNode.cameraFov ?? 45}
+                        onChange={(e) => onUpdateNodeMeta(selectedNode.id, { cameraFov: Number(e.target.value) })}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                ) : selectedNode.kind === 'light' ? (
+                  <div className="p-3 rounded-lg bg-[#171c28] border border-amber-500/30 space-y-3">
+                    <div className="font-semibold text-amber-300 flex items-center gap-1.5">
+                      <Sun className="w-3.5 h-3.5" />
+                      Pengaturan Lampu ({selectedNode.assetKey.replace('_', ' ')})
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Warna Cahaya</span>
+                      <input
+                        type="color"
+                        value={selectedNode.lightColor || selectedNode.material.color || '#fff4e0'}
+                        onChange={(e) => onUpdateNodeMeta(selectedNode.id, { lightColor: e.target.value })}
+                        className="w-8 h-6 rounded bg-transparent cursor-pointer"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-slate-400">
+                        <span>Intensitas</span>
+                        <span className="font-mono text-slate-200">
+                          {(selectedNode.lightIntensity ?? 4).toFixed(1)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="30"
+                        step="0.2"
+                        value={selectedNode.lightIntensity ?? 4}
+                        onChange={(e) =>
+                          onUpdateNodeMeta(selectedNode.id, { lightIntensity: Number(e.target.value) })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+
+                    {(selectedNode.assetKey === 'point_light' || selectedNode.assetKey === 'spot_light') && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-slate-400">
+                          <span>Jangkauan (Distance)</span>
+                          <span className="font-mono text-slate-200">
+                            {(selectedNode.lightDistance ?? 30).toFixed(0)}m
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="2"
+                          max="120"
+                          step="1"
+                          value={selectedNode.lightDistance ?? 30}
+                          onChange={(e) =>
+                            onUpdateNodeMeta(selectedNode.id, { lightDistance: Number(e.target.value) })
+                          }
+                          className="w-full"
+                        />
+                      </div>
+                    )}
+
+                    {selectedNode.assetKey === 'spot_light' && (
+                      <>
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-slate-400">
+                            <span>Sudut Sorot (Angle)</span>
+                            <span className="font-mono text-slate-200">
+                              {Math.round(selectedNode.lightAngle ?? 36)}°
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="10"
+                            max="75"
+                            step="1"
+                            value={selectedNode.lightAngle ?? 36}
+                            onChange={(e) =>
+                              onUpdateNodeMeta(selectedNode.id, { lightAngle: Number(e.target.value) })
+                            }
+                            className="w-full"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-slate-400">
+                            <span>Kelembutan Tepi (Penumbra)</span>
+                            <span className="font-mono text-slate-200">
+                              {(selectedNode.lightPenumbra ?? 0.4).toFixed(2)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="1"
+                            step="0.05"
+                            value={selectedNode.lightPenumbra ?? 0.4}
+                            onChange={(e) =>
+                              onUpdateNodeMeta(selectedNode.id, { lightPenumbra: Number(e.target.value) })
+                            }
+                            className="w-full"
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {selectedNode.assetKey !== 'area_light' && (
+                      <label className="flex items-center justify-between pt-1 cursor-pointer">
+                        <span className="text-slate-300">Hasilkan Bayangan (Shadow)</span>
+                        <input
+                          type="checkbox"
+                          checked={selectedNode.lightCastShadow ?? true}
+                          onChange={(e) =>
+                            onUpdateNodeMeta(selectedNode.id, { lightCastShadow: e.target.checked })
+                          }
+                          className="accent-amber-500"
+                        />
+                      </label>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-3">
+                    <div className="font-semibold text-slate-200">Material PBR & Tekstur</div>
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Warna Albedo</span>
+                      <input
+                        type="color"
+                        value={selectedNode.material.color}
+                        onChange={(e) => onUpdateMaterial(selectedNode.id, { color: e.target.value })}
+                        className="w-8 h-6 rounded bg-transparent cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-slate-400">Tekstur Prosedural</label>
+                      <select
+                        value={selectedNode.material.texturePreset}
+                        onChange={(e) =>
+                          onUpdateMaterial(selectedNode.id, { texturePreset: e.target.value as ProceduralTextureId })
+                        }
+                        className="w-full px-2 py-1.5 rounded bg-[#0d1017] border border-white/10 text-slate-200"
+                      >
+                        {TEXTURE_PRESETS.map((tp) => (
+                          <option key={tp.id} value={tp.id}>
+                            {tp.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {(
+                      [
+                        ['Roughness', 'roughness', 0, 1, 0.02],
+                        ['Metalness', 'metalness', 0, 1, 0.02],
+                        ['Clearcoat', 'clearcoat', 0, 1, 0.05],
+                        ['Transmission (Kaca)', 'transmission', 0, 1, 0.05],
+                        ['Opacity', 'opacity', 0.05, 1, 0.05],
+                        ['Emissive Glow', 'emissiveIntensity', 0, 3, 0.1],
+                      ] as const
+                    ).map(([label, key, min, max, step]) => (
+                      <div key={key} className="space-y-0.5">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-400">{label}</span>
+                          <span className="font-mono text-slate-200">{selectedNode.material[key].toFixed(2)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={min}
+                          max={max}
+                          step={step}
+                          value={selectedNode.material[key]}
+                          onChange={(e) => onUpdateMaterial(selectedNode.id, { [key]: Number(e.target.value) })}
+                          className="w-full"
+                        />
+                      </div>
+                    ))}
+
+                    {selectedNode.material.emissiveIntensity > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Warna Emissive</span>
+                        <input
+                          type="color"
+                          value={selectedNode.material.emissive}
+                          onChange={(e) => onUpdateMaterial(selectedNode.id, { emissive: e.target.value })}
+                          className="w-8 h-6 rounded bg-transparent cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                      <label className="flex items-center gap-1.5 text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={selectedNode.material.wireframe}
+                          onChange={(e) => onUpdateMaterial(selectedNode.id, { wireframe: e.target.checked })}
+                        />
+                        Wireframe
+                      </label>
+                      <label className="flex items-center gap-1.5 text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={selectedNode.material.flatShading}
+                          onChange={(e) => onUpdateMaterial(selectedNode.id, { flatShading: e.target.checked })}
+                        />
+                        Flat Shading
+                      </label>
+                      <label className="flex items-center gap-1.5 text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={selectedNode.material.doubleSided}
+                          onChange={(e) => onUpdateMaterial(selectedNode.id, { doubleSided: e.target.checked })}
+                        />
+                        Double-Sided
+                      </label>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {tab === 'blender' && (
+          <div className="space-y-3.5">
+            {/* Quick Starter Base Mesh Creator */}
+            <div className="p-2.5 rounded-lg bg-[#171c28] border border-amber-500/25 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-amber-200">Buat Model 3D Manual Baru</span>
+                <span className="text-[10px] text-slate-400">Langsung Edit</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {MANUAL_STARTERS.map((s) => (
+                  <button
+                    key={s.kind}
+                    type="button"
+                    onClick={() => onQuickCreateManualMesh(s.kind)}
+                    className="py-1.5 px-2 rounded bg-[#212838] hover:bg-amber-500/20 hover:text-amber-200 border border-white/10 text-[11px] text-slate-200 transition-colors"
+                  >
+                    + {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Blender Workspace Mode Switch */}
+            <div className="p-2.5 rounded-lg bg-[#171c28] border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-200">Mode Modeling</span>
+                {selectedNode && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={onUndoGeo}
+                      title="Undo Geometri (Ctrl+Z)"
+                      className="p-1 rounded bg-[#0f131b] hover:bg-white/10 text-slate-300 border border-white/10"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onRedoGeo}
+                      title="Redo Geometri (Ctrl+Y)"
+                      className="p-1 rounded bg-[#0f131b] hover:bg-white/10 text-slate-300 border border-white/10"
+                    >
+                      <Redo2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-4 gap-1">
+                <button
+                  type="button"
+                  onClick={() => onChangeStudioMode('animate')}
+                  className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded border text-[10px] font-medium transition-colors ${
+                    studioMode === 'animate'
+                      ? 'bg-amber-500/20 border-amber-500 text-amber-200'
+                      : 'bg-[#0f131b] border-white/10 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Move className="w-3.5 h-3.5" />
+                  Object
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeStudioMode('model_edit')}
+                  className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded border text-[10px] font-medium transition-colors ${
+                    studioMode === 'model_edit'
+                      ? 'bg-sky-500/20 border-sky-500 text-sky-200'
+                      : 'bg-[#0f131b] border-white/10 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Grid className="w-3.5 h-3.5" />
+                  Edit Mesh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeStudioMode('sculpt')}
+                  className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded border text-[10px] font-medium transition-colors ${
+                    studioMode === 'sculpt'
+                      ? 'bg-emerald-500/20 border-emerald-500 text-emerald-200'
+                      : 'bg-[#0f131b] border-white/10 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Paintbrush className="w-3.5 h-3.5" />
+                  Sculpt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeStudioMode('poly_draw')}
+                  className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded border text-[10px] font-medium transition-colors ${
+                    studioMode === 'poly_draw'
+                      ? 'bg-violet-500/20 border-violet-400 text-violet-200'
+                      : 'bg-[#0f131b] border-white/10 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <PenTool className="w-3.5 h-3.5" />
+                  Poly-Pen
+                </button>
+              </div>
+
+              {/* Edit Mode: Vertex / Edge / Face */}
+              {studioMode === 'model_edit' && (
+                <div className="pt-2 space-y-2.5 border-t border-white/10 text-[11px]">
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['vertex', 'Vertex'],
+                        ['edge', 'Rusuk (Edge)'],
+                        ['face', 'Bidang (Face)'],
+                      ] as const
+                    ).map(([sub, lbl]) => (
+                      <button
+                        key={sub}
+                        type="button"
+                        onClick={() => onChangeEditSubMode(sub)}
+                        className={`py-1 rounded border text-[11px] font-medium transition-colors ${
+                          editSubMode === sub
+                            ? 'bg-sky-500 text-slate-950 border-sky-400 font-semibold'
+                            : 'bg-[#0f131b] border-white/10 text-slate-300'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Selection toggles */}
+                  <div className="flex flex-wrap gap-2 text-[11px]">
+                    {editSubMode === 'face' && (
+                      <label className="flex items-center gap-1 text-slate-300">
+                        <input type="checkbox" checked={selectQuad} onChange={onToggleSelectQuad} />
+                        Pilih Quad
+                      </label>
+                    )}
+                    <label className="flex items-center gap-1 text-slate-300">
+                      <input type="checkbox" checked={mirrorX} onChange={onToggleMirrorX} />
+                      Mirror X
+                    </label>
+                    <label className="flex items-center gap-1 text-slate-300">
+                      <input type="checkbox" checked={snapGrid} onChange={onToggleSnapGrid} />
+                      Snap 0.1
+                    </label>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-slate-400">
+                      {editSubMode === 'face'
+                        ? `${selectedFaceIndices.length} face dipilih`
+                        : `${selectedVertexIds.length} titik dipilih`}
+                    </span>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={onSelectAllSubElements}
+                        className="px-2 py-0.5 rounded bg-[#0f131b] border border-white/10 text-slate-300 hover:text-white"
+                      >
+                        Semua
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onClearSubSelection}
+                        className="px-2 py-0.5 rounded bg-[#0f131b] border border-white/10 text-slate-300 hover:text-white"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Falloff Halus</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1.5"
+                      step="0.05"
+                      value={proportionalRadius}
+                      onChange={(e) => onChangeProportionalRadius(Number(e.target.value))}
+                      className="w-24"
+                    />
+                    <span className="font-mono text-slate-200 w-8 text-right">{proportionalRadius.toFixed(2)}</span>
+                  </div>
+
+                  {/* Face Operations */}
+                  {editSubMode === 'face' && (
+                    <div className="p-2 rounded bg-[#0f131b] border border-sky-500/20 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-400">Jarak Extrude</span>
+                        <input
+                          type="range"
+                          min="-0.5"
+                          max="1.2"
+                          step="0.05"
+                          value={extrudeDist}
+                          onChange={(e) => onChangeExtrudeDist(Number(e.target.value))}
+                          className="w-24"
+                        />
+                        <span className="font-mono text-slate-200 w-9 text-right">{extrudeDist.toFixed(2)}</span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-400">Rasio Inset</span>
+                        <input
+                          type="range"
+                          min="0.08"
+                          max="0.75"
+                          step="0.02"
+                          value={insetRatio}
+                          onChange={(e) => onChangeInsetRatio(Number(e.target.value))}
+                          className="w-24"
+                        />
+                        <span className="font-mono text-slate-200 w-9 text-right">{insetRatio.toFixed(2)}</span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={selectedFaceIndices.length === 0}
+                          onClick={() => onMeshOp('extrude_face')}
+                          className="py-1.5 px-2 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold"
+                        >
+                          Extrude (E)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedFaceIndices.length === 0}
+                          onClick={() => onMeshOp('inset_face')}
+                          className="py-1.5 px-2 rounded bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold"
+                        >
+                          Inset Face
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedFaceIndices.length === 0}
+                          onClick={() => onMeshOp('poke_face')}
+                          className="py-1 px-2 rounded bg-[#1d2433] hover:bg-[#273145] disabled:opacity-40 text-slate-200 border border-white/10"
+                        >
+                          Poke / Runcing
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedFaceIndices.length === 0}
+                          onClick={() => onMeshOp('subdivide_faces')}
+                          className="py-1 px-2 rounded bg-[#1d2433] hover:bg-[#273145] disabled:opacity-40 text-slate-200 border border-white/10"
+                        >
+                          Split Face ×4
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onMeshOp('flip_normals')}
+                          className="py-1 px-2 rounded bg-[#1d2433] hover:bg-[#273145] text-slate-200 border border-white/10"
+                        >
+                          Balik Normal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedFaceIndices.length === 0}
+                          onClick={() => onMeshOp('delete_face')}
+                          className="py-1 px-2 rounded bg-rose-500/20 hover:bg-rose-500/35 disabled:opacity-40 text-rose-300 border border-rose-500/30"
+                        >
+                          Hapus Face
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <p className="text-[10px] text-slate-400 leading-relaxed">
+                    Tips: Tahan <span className="text-slate-200">Shift+Klik</span> untuk pilih banyak · Tekan{' '}
+                    <span className="text-slate-200">G / R / S</span> untuk Geser / Putar / Skala elemen.
+                  </p>
+                </div>
+              )}
+
+              {/* Sculpt Mode */}
+              {studioMode === 'sculpt' && (
+                <div className="pt-2 space-y-2 border-t border-white/10 text-[11px]">
+                  <div className="grid grid-cols-4 gap-1">
+                    {(
+                      [
+                        ['inflate', 'Inflate'],
+                        ['carve', 'Carve'],
+                        ['flatten', 'Flatten'],
+                        ['smooth', 'Smooth'],
+                      ] as const
+                    ).map(([b, label]) => (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => onChangeSculptBrush(b)}
+                        className={`py-1 rounded border text-[10px] font-medium ${
+                          sculptBrush === b
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                            : 'bg-[#0f131b] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-1.5 text-slate-300">
+                    <input type="checkbox" checked={mirrorX} onChange={onToggleMirrorX} />
+                    Simetri Mirror X saat memahat
+                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Radius Kuas</span>
+                    <input
+                      type="range"
+                      min="0.1"
+                      max="1.5"
+                      step="0.05"
+                      value={sculptRadius}
+                      onChange={(e) => onChangeSculptRadius(Number(e.target.value))}
+                      className="w-24"
+                    />
+                    <span className="font-mono">{sculptRadius.toFixed(2)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Kekuatan</span>
+                    <input
+                      type="range"
+                      min="0.01"
+                      max="0.2"
+                      step="0.01"
+                      value={sculptStrength}
+                      onChange={(e) => onChangeSculptStrength(Number(e.target.value))}
+                      className="w-24"
+                    />
+                    <span className="font-mono">{sculptStrength.toFixed(2)}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Poly-Pen 3D Plotting Mode */}
+              {studioMode === 'poly_draw' && (
+                <div className="pt-2 space-y-2 border-t border-white/10 text-[11px]">
+                  <p className="text-violet-300">
+                    Klik di viewport untuk menanam titik 3D ({polyDrawPoints.length} titik).
+                  </p>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        ['tube', 'Pipa Kurva 3D'],
+                        ['wall', 'Dinding / Ribbon'],
+                        ['polygon', 'Pelat Poligon 3D'],
+                        ['lathe', 'Putar / Lathe'],
+                      ] as const
+                    ).map(([m, lbl]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => onChangePolyOutput(m)}
+                        className={`py-1 px-2 rounded border text-[10px] font-medium ${
+                          polyDrawOutput === m
+                            ? 'bg-violet-500/25 border-violet-400 text-violet-200'
+                            : 'bg-[#0f131b] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Tinggi Bidang Y</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="4"
+                      step="0.1"
+                      value={polyDrawElevation}
+                      onChange={(e) => onChangePolyElevation(Number(e.target.value))}
+                      className="w-24"
+                    />
+                    <span className="font-mono text-slate-200">{polyDrawElevation.toFixed(1)}m</span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Tebal / Radius</span>
+                    <input
+                      type="range"
+                      min="0.05"
+                      max="0.8"
+                      step="0.05"
+                      value={polyDrawParam}
+                      onChange={(e) => onChangePolyParam(Number(e.target.value))}
+                      className="w-24"
+                    />
+                    <span className="font-mono text-slate-200">{polyDrawParam.toFixed(2)}</span>
+                  </div>
+
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={onUndoPolyPoint}
+                      disabled={polyDrawPoints.length === 0}
+                      className="flex-1 py-1 rounded bg-[#0f131b] border border-white/10 text-slate-300 disabled:opacity-40"
+                    >
+                      Hapus Titik Terakhir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClearPolyPoints}
+                      disabled={polyDrawPoints.length === 0}
+                      className="px-2 py-1 rounded bg-[#0f131b] border border-white/10 text-rose-300 disabled:opacity-40"
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={polyDrawPoints.length < 2}
+                    onClick={onCommitPolyDraw}
+                    className="w-full py-1.5 rounded bg-violet-500 hover:bg-violet-400 disabled:opacity-40 text-slate-950 font-semibold"
+                  >
+                    Bangun Jadi Objek 3D
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Mesh Modifiers & Deformers + Join */}
+            <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-2">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                Modifier & Rakitan Mesh
+              </div>
+              {!selectedNode ? (
+                <p className="text-[11px] text-slate-400">Pilih objek mesh terlebih dahulu untuk memodifikasi geometri.</p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('subdivide')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Subdivide (×4)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('smooth')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Smooth Mesh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('solidify')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Solidify (Tebal)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('mirror_x')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Mirror Simetri X
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('bevel')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Bevel / Chamfer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('bend')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Bend Lengkung
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('twist')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Twist Putar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('taper')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Taper Kerucut
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('noise')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Displace Noise
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('center_pivot')}
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Ground Pivot
+                    </button>
+                  </div>
+
+                  {/* Join with another mesh */}
+                  {joinCandidates.length > 0 && (
+                    <div className="pt-2 border-t border-white/10 space-y-1.5">
+                      <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                        <Combine className="w-3 h-3 text-sky-400" />
+                        Gabungkan dengan Objek Lain (Join)
+                      </div>
+                      <div className="flex gap-1">
+                        <select
+                          value={joinTargetId || joinCandidates[0]?.id || ''}
+                          onChange={(e) => setJoinTargetId(e.target.value)}
+                          className="flex-1 px-2 py-1 rounded bg-[#0d1017] border border-white/10 text-[11px] text-slate-200"
+                        >
+                          {joinCandidates.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const tgt = joinTargetId || joinCandidates[0]?.id;
+                            if (tgt) {
+                              onJoinNodeWith(tgt);
+                              setJoinTargetId('');
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-[11px] whitespace-nowrap"
+                        >
+                          Gabung
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Export Model */}
+                  <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] text-slate-400">Export Model:</span>
+                    <div className="flex gap-1">
+                      {(['glb', 'obj', 'stl'] as const).map((fmt) => (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => onExportSelected(fmt)}
+                          className="flex items-center gap-1 px-2 py-1 rounded bg-[#0d1017] hover:bg-amber-500/20 border border-white/10 text-[11px] uppercase font-mono text-slate-200"
+                        >
+                          <Download className="w-3 h-3" />
+                          {fmt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* 2D Sketch to 2D/3D Modeler */}
+            <div className="p-3 rounded-lg bg-[#171c28] border border-white/10">
+              <SketchPad2D onGenerate={onGenerateSketchModel} />
+            </div>
+          </div>
+        )}
+
+        {tab === 'lighting' && (
+          <div className="space-y-3">
+            {/* Mood & Sky Presets */}
+            <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                  Preset Atmosfer & Langit
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectEnvironmentPreset(environmentPreset)}
+                  title="Reset ke nilai default preset ini"
+                  className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-amber-300"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    ['daylight_world', 'Siang Cerah'],
+                    ['sunset_world', 'Senja Emas'],
+                    ['night_world', 'Malam Berbintang'],
+                    ['studio_dark', 'Studio Gelap'],
+                    ['studio_light', 'Studio Terang'],
+                  ] as Array<[EnvironmentPreset, string]>
+                ).map(([pid, label]) => (
+                  <button
+                    key={pid}
+                    type="button"
+                    onClick={() => onSelectEnvironmentPreset(pid)}
+                    className={`px-2 py-1.5 rounded text-[11px] font-medium border transition-colors ${
+                      environmentPreset === pid
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-200'
+                        : 'bg-[#0e121a] border-white/10 text-slate-300 hover:bg-white/5'
+                    } ${pid === 'studio_light' ? 'col-span-2' : ''}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Quick Add Lights & Scene Lights List */}
+            <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-2.5">
+              <div className="font-semibold text-slate-200">Tambah Sumber Lampu</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    ['point_light', 'Point Light'],
+                    ['spot_light', 'Spot Light'],
+                    ['directional_light', 'Sun / Directional'],
+                    ['area_light', 'Softbox Area'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      onAddLight(key);
+                      setTab('properties');
+                    }}
+                    className="flex items-center justify-center gap-1 px-2 py-1.5 rounded bg-[#0e121a] hover:bg-amber-500/20 border border-white/10 text-[11px] text-slate-200"
+                  >
+                    <Plus className="w-3 h-3 text-amber-400" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {nodes.some((n) => n.kind === 'light') && (
+                <div className="pt-2 border-t border-white/10 space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Lampu di Scene
+                  </div>
+                  {nodes
+                    .filter((n) => n.kind === 'light')
+                    .map((ln) => (
+                      <button
+                        key={ln.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectNode(ln.id);
+                          setTab('properties');
+                        }}
+                        className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-[11px] border ${
+                          selectedNode?.id === ln.id
+                            ? 'bg-amber-500/15 border-amber-500/50 text-amber-200'
+                            : 'bg-[#0e121a] border-white/5 text-slate-300 hover:bg-white/5'
+                        }`}
+                      >
+                        <span className="truncate">{ln.name}</span>
+                        <span
+                          className="w-3 h-3 rounded-full border border-white/30 shrink-0"
+                          style={{ backgroundColor: ln.lightColor || '#fff4e0' }}
+                        />
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
+
+            {/* Sun / Key Light Controls */}
+            <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-200">Matahari / Key Light</span>
+                <input
+                  type="color"
+                  value={lightingConfig.keyColor}
+                  onChange={(e) => onUpdateLightingConfig({ keyColor: e.target.value })}
+                  className="w-7 h-5 rounded bg-transparent cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-slate-400">
+                  <span>Intensitas</span>
+                  <span className="font-mono text-slate-200">
+                    {lightingConfig.keyIntensity.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="6"
+                  step="0.05"
+                  value={lightingConfig.keyIntensity}
+                  onChange={(e) =>
+                    onUpdateLightingConfig({ keyIntensity: Number(e.target.value) })
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-slate-400">
+                  <span>Tinggi Matahari (Elevasi)</span>
+                  <span className="font-mono text-slate-200">
+                    {Math.round(lightingConfig.sunElevation)}°
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="5"
+                  max="85"
+                  step="1"
+                  value={lightingConfig.sunElevation}
+                  onChange={(e) =>
+                    onUpdateLightingConfig({ sunElevation: Number(e.target.value) })
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-slate-400">
+                  <span>Arah Cahaya (Azimuth)</span>
+                  <span className="font-mono text-slate-200">
+                    {Math.round(lightingConfig.sunAzimuth)}°
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="360"
+                  step="1"
+                  value={lightingConfig.sunAzimuth}
+                  onChange={(e) =>
+                    onUpdateLightingConfig({ sunAzimuth: Number(e.target.value) })
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <label className="flex items-center justify-between pt-1 cursor-pointer">
+                <span className="text-slate-300">Bayangan Real-Time (Shadows)</span>
+                <input
+                  type="checkbox"
+                  checked={lightingConfig.shadowsEnabled}
+                  onChange={(e) =>
+                    onUpdateLightingConfig({ shadowsEnabled: e.target.checked })
+                  }
+                  className="accent-amber-500"
+                />
+              </label>
+            </div>
+
+            {/* Exposure & IBL Reflections */}
+            <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-2.5">
+              <div className="font-semibold text-slate-200">Exposure & Pantulan IBL</div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-slate-400">
+                  <span>Exposure (ACES Filmic)</span>
+                  <span className="font-mono text-slate-200">
+                    {lightingConfig.exposure.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0.35"
+                  max="2.2"
+                  step="0.05"
+                  value={lightingConfig.exposure}
+                  onChange={(e) => onUpdateLightingConfig({ exposure: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-slate-400">
+                  <span>Refleksi Lingkungan (IBL)</span>
+                  <span className="font-mono text-slate-200">
+                    {lightingConfig.envIntensity.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="2.2"
+                  step="0.05"
+                  value={lightingConfig.envIntensity}
+                  onChange={(e) =>
+                    onUpdateLightingConfig({ envIntensity: Number(e.target.value) })
+                  }
+                  className="w-full"
+                />
+              </div>
+            </div>
+
+            {/* Ambient Hemisphere & Rim Light */}
+            <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-2.5">
+              <div className="font-semibold text-slate-200">Ambient Langit & Rim Light</div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">Langit / Tanah</span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="color"
+                    title="Warna Langit"
+                    value={lightingConfig.hemiSkyColor}
+                    onChange={(e) => onUpdateLightingConfig({ hemiSkyColor: e.target.value })}
+                    className="w-7 h-5 rounded bg-transparent cursor-pointer"
+                  />
+                  <input
+                    type="color"
+                    title="Warna Pantulan Tanah"
+                    value={lightingConfig.hemiGroundColor}
+                    onChange={(e) => onUpdateLightingConfig({ hemiGroundColor: e.target.value })}
+                    className="w-7 h-5 rounded bg-transparent cursor-pointer"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-slate-400">
+                  <span>Intensitas Ambient</span>
+                  <span className="font-mono text-slate-200">
+                    {lightingConfig.hemiIntensity.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="3"
+                  step="0.05"
+                  value={lightingConfig.hemiIntensity}
+                  onChange={(e) =>
+                    onUpdateLightingConfig({ hemiIntensity: Number(e.target.value) })
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-white/10 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Warna Rim / Back Light</span>
+                  <input
+                    type="color"
+                    value={lightingConfig.rimColor}
+                    onChange={(e) => onUpdateLightingConfig({ rimColor: e.target.value })}
+                    className="w-7 h-5 rounded bg-transparent cursor-pointer"
+                  />
+                </div>
+                <div className="flex justify-between text-slate-400">
+                  <span>Intensitas Rim</span>
+                  <span className="font-mono text-slate-200">
+                    {lightingConfig.rimIntensity.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="3.5"
+                  step="0.05"
+                  value={lightingConfig.rimIntensity}
+                  onChange={(e) =>
+                    onUpdateLightingConfig({ rimIntensity: Number(e.target.value) })
+                  }
+                  className="w-full"
+                />
+              </div>
+            </div>
+
+            {/* Atmospheric Fog */}
+            <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label className="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={lightingConfig.fogEnabled}
+                    onChange={(e) => onUpdateLightingConfig({ fogEnabled: e.target.checked })}
+                    className="accent-amber-500"
+                  />
+                  Kabut Atmosfer (Fog)
+                </label>
+                <input
+                  type="color"
+                  disabled={!lightingConfig.fogEnabled}
+                  value={lightingConfig.fogColor}
+                  onChange={(e) => onUpdateLightingConfig({ fogColor: e.target.value })}
+                  className="w-7 h-5 rounded bg-transparent cursor-pointer disabled:opacity-40"
+                />
+              </div>
+              {lightingConfig.fogEnabled && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-slate-400">
+                    <span>Kepadatan Kabut</span>
+                    <span className="font-mono text-slate-200">
+                      {lightingConfig.fogDensity.toFixed(4)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="0.04"
+                    step="0.0005"
+                    value={lightingConfig.fogDensity}
+                    onChange={(e) =>
+                      onUpdateLightingConfig({ fogDensity: Number(e.target.value) })
+                    }
+                    className="w-full"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Deterministic 3D Particles & Director Camera Shake */}
+            {effectsConfig && onUpdateEffectsConfig && (
+              <div className="p-3 rounded-lg bg-[#171c28] border border-sky-500/30 space-y-3">
+                <div className="font-semibold text-sky-300 flex items-center justify-between">
+                  <span>Efek Partikel & Camera Shake</span>
+                  <span className="text-[10px] font-mono text-sky-400/80 uppercase">
+                    {effectsConfig.particlePreset}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'none', label: 'Mati' },
+                      { id: 'dust', label: 'Debu Emas' },
+                      { id: 'rain', label: 'Hujan' },
+                      { id: 'snow', label: 'Salju' },
+                      { id: 'sparks', label: 'Percikan' },
+                      { id: 'confetti', label: 'Konfeti' },
+                      { id: 'bubbles', label: 'Gelembung' },
+                      { id: 'smoke', label: 'Asap / Uap' },
+                    ] as Array<{ id: ParticlePresetId; label: string }>
+                  ).map((p) => {
+                    const active = effectsConfig.particlePreset === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => onUpdateEffectsConfig({ particlePreset: p.id })}
+                        className={`px-2 py-1.5 rounded text-[11px] font-medium border transition-colors ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                            : 'bg-[#0d1017] border-white/10 text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {effectsConfig.particlePreset !== 'none' && (
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-slate-400">
+                      <span>Kepadatan Partikel</span>
+                      <span className="font-mono text-slate-200">
+                        {Math.round(effectsConfig.particleIntensity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.2"
+                      max="2.0"
+                      step="0.1"
+                      value={effectsConfig.particleIntensity}
+                      onChange={(e) =>
+                        onUpdateEffectsConfig({ particleIntensity: Number(e.target.value) })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-slate-400">
+                      <span>Getaran Kamera (Director)</span>
+                      <span className="font-mono text-slate-200">
+                        {Math.round(effectsConfig.cameraShake * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value={effectsConfig.cameraShake}
+                      onChange={(e) =>
+                        onUpdateEffectsConfig({ cameraShake: Number(e.target.value) })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                  {effectsConfig.cameraShake > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-slate-400">
+                        <span>Kecepatan Getaran</span>
+                        <span className="font-mono text-slate-200">
+                          {effectsConfig.cameraShakeSpeed.toFixed(0)} Hz
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="1"
+                        max="15"
+                        step="1"
+                        value={effectsConfig.cameraShakeSpeed}
+                        onChange={(e) =>
+                          onUpdateEffectsConfig({ cameraShakeSpeed: Number(e.target.value) })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Contact Shadow Lantai */}
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300 font-medium">Contact Shadow Lantai</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateEffectsConfig({ contactShadow: !effectsConfig.contactShadow })
+                      }
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                        effectsConfig.contactShadow
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                          : 'bg-[#0d1017] border-white/10 text-slate-400 hover:border-white/25'
+                      }`}
+                    >
+                      {effectsConfig.contactShadow ? 'Aktif' : 'Mati'}
+                    </button>
+                  </div>
+                  {effectsConfig.contactShadow && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-slate-400">
+                        <span>Kepekatan Bayangan</span>
+                        <span className="font-mono text-slate-200">
+                          {Math.round((effectsConfig.contactShadowOpacity ?? 0.42) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.1"
+                        max="0.85"
+                        step="0.05"
+                        value={effectsConfig.contactShadowOpacity ?? 0.42}
+                        onChange={(e) =>
+                          onUpdateEffectsConfig({
+                            contactShadowOpacity: Number(e.target.value),
+                          })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Cinematic Soft Focus / Vignette (DOF) */}
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300 font-medium">
+                      Soft Focus / Vignette (DOF)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateEffectsConfig({ dofEnabled: !effectsConfig.dofEnabled })
+                      }
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                        effectsConfig.dofEnabled
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                          : 'bg-[#0d1017] border-white/10 text-slate-400 hover:border-white/25'
+                      }`}
+                    >
+                      {effectsConfig.dofEnabled ? 'Aktif' : 'Mati'}
+                    </button>
+                  </div>
+                  {effectsConfig.dofEnabled && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-slate-400">
+                        <span>Intensitas Sinematik</span>
+                        <span className="font-mono text-slate-200">
+                          {Math.round((effectsConfig.dofStrength ?? 0.45) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.1"
+                        max="1"
+                        step="0.05"
+                        value={effectsConfig.dofStrength ?? 0.45}
+                        onChange={(e) =>
+                          onUpdateEffectsConfig({ dofStrength: Number(e.target.value) })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

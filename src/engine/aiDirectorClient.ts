@@ -1,0 +1,521 @@
+import * as THREE from 'three';
+import {
+  AiActionScope,
+  AiBannerSpec,
+  AiChatMessage,
+  AiKeyframeSpec,
+  AiSceneContext,
+  AiScenePlan,
+  AiSpawnObjectSpec,
+} from '../types/aiDirector';
+import {
+  CharacterActionId,
+  EasingType,
+  EnvironmentPreset,
+  Keyframe,
+  MeshOperationId,
+  NodeKind,
+  ProceduralTextureId,
+  SCREEN_PREVIEW_PRESETS,
+  ScreenPreviewId,
+  StudioMaterialConfig,
+  Vec3Tuple,
+} from '../types/studio';
+import {
+  BUILTIN_ASSET_CATALOG,
+  DEFAULT_MATERIAL_CONFIG,
+  applyMaterialConfigToObject,
+  buildBuiltinObject,
+  buildPluginAssetObject,
+} from './realisticModels';
+import {
+  bendGeometry,
+  bevelGeometry,
+  buildGeometryFrom2DSketch,
+  centerAndGroundGeometry,
+  displaceNoiseGeometry,
+  findEditableMesh,
+  mirrorXGeometry,
+  smoothGeometry,
+  solidifyGeometry,
+  subdivideGeometry,
+  taperGeometry,
+  twistGeometry,
+} from './modelerGeometry';
+
+const VALID_EASINGS = new Set<EasingType>([
+  'linear',
+  'easeIn',
+  'easeOut',
+  'easeInOut',
+  'bounce',
+  'elastic',
+]);
+
+const VALID_ENVS = new Set<EnvironmentPreset>([
+  'studio_dark',
+  'studio_light',
+  'daylight_world',
+  'sunset_world',
+  'night_world',
+]);
+
+const VALID_ACTIONS = new Set<CharacterActionId>([
+  'none',
+  'idle',
+  'walk',
+  'run',
+  'wave',
+  'talk',
+  'point',
+  'celebrate',
+  'think',
+]);
+
+const VALID_TEXTURES = new Set<ProceduralTextureId>([
+  'none',
+  'brushed_metal',
+  'carbon_fiber',
+  'wood_grain',
+  'marble',
+  'grid_tech',
+  'checker',
+]);
+
+const VALID_PREVIEWS = new Set<ScreenPreviewId>(SCREEN_PREVIEW_PRESETS.map((p) => p.id));
+
+export function sanitizeVec3(val: unknown, fallback: Vec3Tuple): Vec3Tuple {
+  if (!Array.isArray(val) || val.length < 3) return [...fallback];
+  const x = Number(val[0]);
+  const y = Number(val[1]);
+  const z = Number(val[2]);
+  return [
+    Number.isFinite(x) ? x : fallback[0],
+    Number.isFinite(y) ? y : fallback[1],
+    Number.isFinite(z) ? z : fallback[2],
+  ];
+}
+
+export function sanitizeEasing(val: unknown): EasingType {
+  return typeof val === 'string' && VALID_EASINGS.has(val as EasingType)
+    ? (val as EasingType)
+    : 'easeInOut';
+}
+
+export function sanitizeEnvironment(val: unknown): EnvironmentPreset | undefined {
+  return typeof val === 'string' && VALID_ENVS.has(val as EnvironmentPreset)
+    ? (val as EnvironmentPreset)
+    : undefined;
+}
+
+export function sanitizeCharacterAction(val: unknown): CharacterActionId | undefined {
+  return typeof val === 'string' && VALID_ACTIONS.has(val as CharacterActionId)
+    ? (val as CharacterActionId)
+    : undefined;
+}
+
+export function sanitizeScreenPreview(val: unknown): ScreenPreviewId | undefined {
+  return typeof val === 'string' && VALID_PREVIEWS.has(val as ScreenPreviewId)
+    ? (val as ScreenPreviewId)
+    : undefined;
+}
+
+export function sanitizeMaterialPatch(
+  patch: AiSpawnObjectSpec['material']
+): Partial<StudioMaterialConfig> {
+  if (!patch || typeof patch !== 'object') return {};
+  const out: Partial<StudioMaterialConfig> = {};
+  if (typeof patch.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(patch.color.trim())) {
+    out.color = patch.color.trim();
+  }
+  if (typeof patch.emissive === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(patch.emissive.trim())) {
+    out.emissive = patch.emissive.trim();
+  }
+  if (typeof patch.roughness === 'number' && Number.isFinite(patch.roughness)) {
+    out.roughness = Math.max(0, Math.min(1, patch.roughness));
+  }
+  if (typeof patch.metalness === 'number' && Number.isFinite(patch.metalness)) {
+    out.metalness = Math.max(0, Math.min(1, patch.metalness));
+  }
+  if (typeof patch.clearcoat === 'number' && Number.isFinite(patch.clearcoat)) {
+    out.clearcoat = Math.max(0, Math.min(1, patch.clearcoat));
+  }
+  if (typeof patch.transmission === 'number' && Number.isFinite(patch.transmission)) {
+    out.transmission = Math.max(0, Math.min(1, patch.transmission));
+  }
+  if (typeof patch.opacity === 'number' && Number.isFinite(patch.opacity)) {
+    out.opacity = Math.max(0.05, Math.min(1, patch.opacity));
+  }
+  if (typeof patch.emissiveIntensity === 'number' && Number.isFinite(patch.emissiveIntensity)) {
+    out.emissiveIntensity = Math.max(0, Math.min(8, patch.emissiveIntensity));
+  }
+  if (typeof patch.wireframe === 'boolean') out.wireframe = patch.wireframe;
+  if (typeof patch.flatShading === 'boolean') out.flatShading = patch.flatShading;
+  if (typeof patch.doubleSided === 'boolean') out.doubleSided = patch.doubleSided;
+  if (typeof patch.texturePreset === 'string' && VALID_TEXTURES.has(patch.texturePreset as ProceduralTextureId)) {
+    out.texturePreset = patch.texturePreset as ProceduralTextureId;
+  }
+  return out;
+}
+
+export function sanitizeKeyframes(
+  specs: AiKeyframeSpec[] | undefined,
+  duration: number,
+  makeId: (prefix: string) => string
+): Keyframe[] {
+  if (!Array.isArray(specs) || specs.length === 0) return [];
+  return specs
+    .filter((k) => k && typeof k.time === 'number' && Number.isFinite(k.time))
+    .map((k, idx) => ({
+      id: makeId(`aikf${idx}`),
+      time: Number(Math.max(0, Math.min(duration, k.time)).toFixed(2)),
+      position: Array.isArray(k.position) ? sanitizeVec3(k.position, [0, 0, 0]) : undefined,
+      rotation: Array.isArray(k.rotation) ? sanitizeVec3(k.rotation, [0, 0, 0]) : undefined,
+      scale: Array.isArray(k.scale) ? sanitizeVec3(k.scale, [1, 1, 1]) : undefined,
+      visible: typeof k.visible === 'boolean' ? k.visible : undefined,
+      cameraTarget: Array.isArray(k.cameraTarget)
+        ? sanitizeVec3(k.cameraTarget, [0, 0.9, 0])
+        : undefined,
+      cameraFov:
+        typeof k.cameraFov === 'number' && Number.isFinite(k.cameraFov)
+          ? Math.max(18, Math.min(90, k.cameraFov))
+          : undefined,
+      easing: sanitizeEasing(k.easing),
+    }))
+    .sort((a, b) => a.time - b.time);
+}
+
+export function createCustomBannerMesh(
+  spec: AiBannerSpec,
+  maxAnisotropy = 4
+): { object: THREE.Mesh; defaultMat: StudioMaterialConfig } {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  const bgStart = spec.bgColor && /^#/.test(spec.bgColor) ? spec.bgColor : '#0f172a';
+  const bgEnd = spec.bgColorEnd && /^#/.test(spec.bgColorEnd) ? spec.bgColorEnd : '#1e293b';
+  const accent = spec.accentColor && /^#/.test(spec.accentColor) ? spec.accentColor : '#f59e0b';
+  const textCol = spec.textColor && /^#/.test(spec.textColor) ? spec.textColor : '#f8fafc';
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Rounded card background
+  const pad = 28;
+  const r = 42;
+  const w = canvas.width - pad * 2;
+  const h = canvas.height - pad * 2;
+  ctx.beginPath();
+  ctx.roundRect(pad, pad, w, h, r);
+  const grad = ctx.createLinearGradient(pad, pad, pad + w, pad + h);
+  grad.addColorStop(0, bgStart);
+  grad.addColorStop(1, bgEnd);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = accent;
+  ctx.stroke();
+
+  // Accent bar
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.roundRect(canvas.width / 2 - 90, 118, 180, 10, 5);
+  ctx.fill();
+
+  // Main title (auto-fit font size)
+  const title = (spec.title || 'KINETIX 3D').slice(0, 40);
+  let fontSize = title.length > 22 ? 56 : title.length > 14 ? 76 : 96;
+  ctx.font = `800 ${fontSize}px system-ui, -apple-system, Segoe UI, sans-serif`;
+  while (ctx.measureText(title).width > w - 110 && fontSize > 32) {
+    fontSize -= 4;
+    ctx.font = `800 ${fontSize}px system-ui, -apple-system, Segoe UI, sans-serif`;
+  }
+  ctx.fillStyle = textCol;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, canvas.width / 2, spec.subtitle ? 245 : 272);
+
+  if (spec.subtitle) {
+    const sub = spec.subtitle.slice(0, 68);
+    ctx.font = '500 34px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.fillStyle = accent;
+    ctx.fillText(sub, canvas.width / 2, 344, w - 120);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = Math.min(maxAnisotropy, 8);
+  texture.needsUpdate = true;
+
+  const planeW = typeof spec.width === 'number' && spec.width > 0.3 ? Math.min(20, spec.width) : 4.2;
+  const planeH = typeof spec.height === 'number' && spec.height > 0.3 ? Math.min(12, spec.height) : 2.1;
+
+  const geo = new THREE.PlaneGeometry(planeW, planeH);
+  const mat = new THREE.MeshBasicMaterial({
+    map: texture,
+    transparent: true,
+    side: THREE.DoubleSide,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+
+  return {
+    object: mesh,
+    defaultMat: {
+      ...DEFAULT_MATERIAL_CONFIG,
+      color: '#ffffff',
+      doubleSided: true,
+    },
+  };
+}
+
+export function applyAiMeshOpsToObject(obj: THREE.Object3D, ops: MeshOperationId[] | undefined): boolean {
+  if (!Array.isArray(ops) || ops.length === 0) return false;
+  const mesh = findEditableMesh(obj);
+  if (!mesh) return false;
+  let modified = false;
+  for (const op of ops.slice(0, 6)) {
+    if (op === 'subdivide') {
+      const next = subdivideGeometry(mesh.geometry);
+      mesh.geometry.dispose();
+      mesh.geometry = next;
+      modified = true;
+    } else if (op === 'solidify') {
+      const next = solidifyGeometry(mesh.geometry, 0.08);
+      mesh.geometry.dispose();
+      mesh.geometry = next;
+      modified = true;
+    } else if (op === 'mirror_x') {
+      const next = mirrorXGeometry(mesh.geometry);
+      mesh.geometry.dispose();
+      mesh.geometry = next;
+      modified = true;
+    } else if (op === 'bevel') {
+      const next = bevelGeometry(mesh.geometry, 0.06);
+      mesh.geometry.dispose();
+      mesh.geometry = next;
+      modified = true;
+    } else if (op === 'smooth') {
+      smoothGeometry(mesh.geometry, 0.45);
+      modified = true;
+    } else if (op === 'noise') {
+      displaceNoiseGeometry(mesh.geometry, 0.14, 2.2);
+      modified = true;
+    } else if (op === 'twist') {
+      twistGeometry(mesh.geometry, Math.PI * 0.75);
+      modified = true;
+    } else if (op === 'taper') {
+      taperGeometry(mesh.geometry, 0.45);
+      modified = true;
+    } else if (op === 'bend') {
+      bendGeometry(mesh.geometry, Math.PI * 0.35);
+      modified = true;
+    }
+  }
+  if (modified) {
+    centerAndGroundGeometry(mesh.geometry);
+  }
+  return modified;
+}
+
+export function buildObjectFromAiSpec(
+  spec: AiSpawnObjectSpec,
+  isSoftwareGl: boolean,
+  maxAnisotropy: number
+): {
+  object: THREE.Object3D;
+  defaultMat: StudioMaterialConfig;
+  kind: NodeKind;
+  assetKey: string;
+  hasCustomGeometry: boolean;
+} {
+  // 1. Custom 2D text banner
+  if (spec.customBanner && spec.customBanner.title) {
+    const built = createCustomBannerMesh(spec.customBanner, maxAnisotropy);
+    return {
+      object: built.object,
+      defaultMat: built.defaultMat,
+      kind: 'shape2d',
+      assetKey: 'banner_2d',
+      hasCustomGeometry: false,
+    };
+  }
+
+  // 2. Custom multi-part composite 3D model
+  if (Array.isArray(spec.customParts) && spec.customParts.length > 0) {
+    const normalizeGeom = (
+      raw: unknown
+    ): 'box' | 'sphere' | 'cylinder' | 'cone' | 'torus' | 'capsule' | null => {
+      if (typeof raw !== 'string') return null;
+      const g = raw.toLowerCase().replace(/geometry$/i, '').replace(/[_-\s]/g, '');
+      if (g === 'box' || g === 'cube' || g === 'plane' || g === 'rect') return 'box';
+      if (g === 'sphere' || g === 'ball' || g === 'icosahedron' || g === 'dodecahedron') return 'sphere';
+      if (g === 'cylinder' || g === 'tube' || g === 'pipe' || g === 'disc') return 'cylinder';
+      if (g === 'cone' || g === 'pyramid') return 'cone';
+      if (g === 'torus' || g === 'ring' || g === 'donut' || g === 'torusknot') return 'torus';
+      if (g === 'capsule' || g === 'pill') return 'capsule';
+      return null;
+    };
+
+    const validParts = spec.customParts
+      .map((p) => {
+        if (!p || typeof p !== 'object') return null;
+        const geometry = normalizeGeom(p.geometry);
+        if (!geometry) return null;
+        const rawArgs = Array.isArray(p.args)
+          ? p.args.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+          : undefined;
+        return {
+          geometry,
+          args: rawArgs && rawArgs.length > 0 ? rawArgs : undefined,
+          position: p.position ? sanitizeVec3(p.position, [0, 0, 0]) : undefined,
+          rotation: p.rotation ? sanitizeVec3(p.rotation, [0, 0, 0]) : undefined,
+          scale: p.scale ? sanitizeVec3(p.scale, [1, 1, 1]) : undefined,
+          color: typeof p.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(p.color.trim())
+            ? p.color.trim()
+            : '#cbd5e1',
+          roughness: typeof p.roughness === 'number' && Number.isFinite(p.roughness)
+            ? Math.max(0, Math.min(1, p.roughness))
+            : 0.35,
+          metalness: typeof p.metalness === 'number' && Number.isFinite(p.metalness)
+            ? Math.max(0, Math.min(1, p.metalness))
+            : 0.25,
+          emissive: typeof p.emissive === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(p.emissive.trim())
+            ? p.emissive.trim()
+            : undefined,
+          emissiveIntensity:
+            typeof p.emissiveIntensity === 'number' && Number.isFinite(p.emissiveIntensity)
+              ? Math.max(0, Math.min(8, p.emissiveIntensity))
+              : 0,
+        };
+      })
+      .filter((p): p is NonNullable<typeof p> => p !== null)
+      .slice(0, 48);
+
+    if (validParts.length > 0) {
+      const built = buildPluginAssetObject(
+        {
+          key: 'ai_composite',
+          name: spec.name,
+          description: 'Model 3D kustom dibuat oleh AI Director',
+          type: 'composite',
+          parts: validParts,
+        },
+        maxAnisotropy
+      );
+      // Preserve individual per-part colors, roughness, metalness, and emissive glow!
+      return {
+        object: built.object,
+        defaultMat: built.defaultMat,
+        kind: 'custom_mesh',
+        assetKey: 'ai_composite',
+        hasCustomGeometry: true,
+      };
+    }
+  }
+
+  // 3. Custom 2D sketch (extrude / lathe / flat polygon)
+  if (spec.customSketch && Array.isArray(spec.customSketch.points) && spec.customSketch.points.length >= 3) {
+    const sk = spec.customSketch;
+    const pts = sk.points
+      .filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
+      .map((p) => ({
+        x: Math.max(-2.5, Math.min(2.5, Number(p.x))),
+        y: Math.max(-2.5, Math.min(2.5, Number(p.y))),
+      }));
+
+    const modeMap = {
+      lathe: 'lathe3d' as const,
+      plane: 'shape2d' as const,
+      extrude: 'extrude3d' as const,
+    };
+    const buildMode = modeMap[sk.mode] ?? 'extrude3d';
+    const geo = buildGeometryFrom2DSketch(pts, {
+      mode: buildMode,
+      smoothSpline: buildMode === 'lathe3d',
+      extrudeDepth: typeof sk.depth === 'number' ? Math.max(0.05, Math.min(4, sk.depth)) : 0.3,
+      bevelSize: sk.bevel === false ? 0 : 0.03,
+      bevelThickness: sk.bevel === false ? 0 : 0.03,
+      latheSegments: typeof sk.segments === 'number' ? Math.max(12, Math.min(64, Math.round(sk.segments))) : 32,
+      tubeRadius: 0.1,
+    });
+    centerAndGroundGeometry(geo);
+    const matPatch = sanitizeMaterialPatch(spec.material);
+    const nextMat: StudioMaterialConfig = {
+      ...DEFAULT_MATERIAL_CONFIG,
+      color: '#e2e8f0',
+      doubleSided: buildMode === 'shape2d',
+      ...matPatch,
+    };
+    const mesh = new THREE.Mesh(
+      geo,
+      new THREE.MeshPhysicalMaterial({
+        color: nextMat.color,
+        roughness: nextMat.roughness,
+        metalness: nextMat.metalness,
+        side: nextMat.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+      })
+    );
+    mesh.castShadow = buildMode !== 'shape2d';
+    mesh.receiveShadow = true;
+    applyMaterialConfigToObject(mesh, nextMat, isSoftwareGl, maxAnisotropy, true);
+    applyAiMeshOpsToObject(mesh, spec.meshOps);
+    return {
+      object: mesh,
+      defaultMat: nextMat,
+      kind: buildMode === 'shape2d' ? 'shape2d' : 'custom_mesh',
+      assetKey: `ai_sketch_${buildMode}`,
+      hasCustomGeometry: true,
+    };
+  }
+
+  // 4. Built-in catalog asset (fallback to 'box' if unknown key)
+  const catalogMatch = BUILTIN_ASSET_CATALOG.find((c) => c.key === spec.assetKey);
+  const resolvedKey = catalogMatch ? catalogMatch.key : 'box';
+  const built = buildBuiltinObject(resolvedKey, isSoftwareGl, maxAnisotropy);
+  const matPatch = sanitizeMaterialPatch(spec.material);
+  const nextMat: StudioMaterialConfig = { ...built.defaultMat, ...matPatch };
+  if (Object.keys(matPatch).length > 0 && resolvedKey !== 'banner_2d') {
+    applyMaterialConfigToObject(built.object, nextMat, isSoftwareGl, maxAnisotropy, true);
+  }
+  const hasCustomGeometry = applyAiMeshOpsToObject(built.object, spec.meshOps);
+
+  return {
+    object: built.object,
+    defaultMat: nextMat,
+    kind: catalogMatch?.category ?? 'primitive',
+    assetKey: resolvedKey,
+    hasCustomGeometry,
+  };
+}
+
+export async function requestAiScenePlan(
+  prompt: string,
+  sceneContext: AiSceneContext,
+  history: AiChatMessage[],
+  actionScope: AiActionScope = 'auto'
+): Promise<AiScenePlan> {
+  const res = await fetch('/api/ai/director', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt,
+      sceneContext,
+      actionScope,
+      history: history
+        .filter((m) => !m.error)
+        .slice(-6)
+        .map((m) => ({ role: m.role, text: m.text })),
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Permintaan AI gagal (HTTP ${res.status}).`);
+  }
+  if (!data?.plan || typeof data.plan !== 'object') {
+    throw new Error('Format respons AI tidak valid.');
+  }
+  return data.plan as AiScenePlan;
+}

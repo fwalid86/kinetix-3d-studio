@@ -1,0 +1,290 @@
+import * as THREE from 'three';
+import { CharacterActionId } from '../types/studio';
+
+export interface HumanRigRefs {
+  bodyRoot: THREE.Group;
+  upperBody: THREE.Group;
+  head: THREE.Group;
+  armL: THREE.Group;
+  forearmL: THREE.Group;
+  armR: THREE.Group;
+  forearmR: THREE.Group;
+  legL: THREE.Group;
+  kneeL: THREE.Group;
+  footL: THREE.Group;
+  legR: THREE.Group;
+  kneeR: THREE.Group;
+  footR: THREE.Group;
+  baseBodyY: number;
+}
+
+/**
+ * Applies smooth procedural skeletal/pivot animation to a rigged realistic_human model
+ * at any exact timeline time `t` (works deterministically for scrubbing & video export).
+ */
+function applyLipSyncOverlay(rig: HumanRigRefs, time: number, lipSyncAmp: number) {
+  if (lipSyncAmp <= 0.005) return;
+  const amp = Math.max(0, Math.min(1, lipSyncAmp));
+  const nod = Math.sin(time * 9.2) * 0.068 * amp + amp * 0.045;
+  const yaw = Math.sin(time * 3.7 + 0.6) * 0.075 * amp;
+  const roll = Math.cos(time * 5.1) * 0.038 * amp;
+
+  rig.head.rotation.x += nod;
+  rig.head.rotation.y += yaw;
+  rig.head.rotation.z += roll;
+  rig.upperBody.rotation.x += amp * 0.022;
+  rig.bodyRoot.position.y += Math.abs(Math.sin(time * 7.5)) * 0.007 * amp;
+
+  // Gentle speaking squash/stretch pulse on head mouth region if present
+  const mouth = rig.head.getObjectByName('human_mouth');
+  if (mouth) {
+    mouth.scale.y = 1 + amp * 1.45;
+  }
+}
+
+export function applyCharacterRigAnimation(
+  obj: THREE.Object3D,
+  action: CharacterActionId | undefined,
+  speed = 1.0,
+  time = 0,
+  lipSyncAmp = 0
+): void {
+  const rig = obj.userData.humanRig as HumanRigRefs | undefined;
+  if (!rig) return;
+
+  const act = action ?? 'none';
+
+  // Reset to clean neutral standing pose
+  rig.bodyRoot.position.y = rig.baseBodyY;
+  rig.bodyRoot.rotation.set(0, 0, 0);
+  rig.upperBody.rotation.set(0, 0, 0);
+  rig.head.rotation.set(0, 0, 0);
+
+  const mouth = rig.head.getObjectByName('human_mouth');
+  if (mouth) {
+    mouth.scale.y = 1;
+  }
+
+  rig.armL.rotation.set(0, 0, -0.14);
+  rig.forearmL.rotation.set(-0.18, 0, 0);
+  rig.armR.rotation.set(0, 0, 0.14);
+  rig.forearmR.rotation.set(-0.18, 0, 0);
+
+  rig.legL.rotation.set(0, 0, 0);
+  rig.kneeL.rotation.set(0, 0, 0);
+  rig.footL.rotation.set(0, 0, 0);
+  rig.legR.rotation.set(0, 0, 0);
+  rig.kneeR.rotation.set(0, 0, 0);
+  rig.footR.rotation.set(0, 0, 0);
+
+  if (act === 'none') {
+    applyLipSyncOverlay(rig, time, lipSyncAmp);
+    return;
+  }
+
+  const spd = Math.max(0.2, Math.min(3.0, speed));
+
+  if (act === 'idle') {
+    const breath = Math.sin(time * 2.1 * spd);
+    const sway = Math.sin(time * 0.9 * spd);
+    rig.bodyRoot.position.y = rig.baseBodyY + breath * 0.008;
+    rig.upperBody.rotation.x = breath * 0.018;
+    rig.upperBody.rotation.z = sway * 0.016;
+    rig.head.rotation.y = Math.sin(time * 0.65 * spd) * 0.14;
+    rig.head.rotation.x = Math.cos(time * 1.05 * spd) * 0.03;
+    rig.armL.rotation.z = -0.14 - breath * 0.02;
+    rig.armR.rotation.z = 0.14 + breath * 0.02;
+    rig.armL.rotation.x = sway * 0.03;
+    rig.armR.rotation.x = -sway * 0.03;
+    applyLipSyncOverlay(rig, time, lipSyncAmp);
+    return;
+  }
+
+  if (act === 'wave') {
+    const breath = Math.sin(time * 2.2 * spd);
+    const wave = Math.sin(time * 6.5 * spd);
+    rig.bodyRoot.position.y = rig.baseBodyY + breath * 0.009;
+    rig.upperBody.rotation.z = -0.05 + wave * 0.025;
+    rig.head.rotation.z = 0.07 - wave * 0.03;
+    rig.head.rotation.y = Math.sin(time * 1.2 * spd) * 0.08;
+
+    // Right arm raised & waving enthusiastically
+    rig.armR.rotation.set(-0.35, 0.15, 2.45 + wave * 0.14);
+    rig.forearmR.rotation.set(-0.2, 0, -0.35 + wave * 0.42);
+
+    // Left arm relaxed
+    rig.armL.rotation.set(0.06, 0, -0.18);
+    rig.forearmL.rotation.set(-0.28, 0, 0);
+    applyLipSyncOverlay(rig, time, lipSyncAmp);
+    return;
+  }
+
+  if (act === 'walk') {
+    // Natural human stride (~1.05 full left-right cycles per second at speed 1)
+    const phase = time * 1.05 * spd * Math.PI * 2;
+    const sL = Math.sin(phase);
+    const sR = Math.sin(phase + Math.PI);
+
+    // Vertical double-frequency bob (highest at passing pose, lowest at contact)
+    const bob = (1 - Math.abs(Math.sin(phase))) * 0.042;
+    rig.bodyRoot.position.y = rig.baseBodyY + bob - 0.015;
+    // Slight forward lean & gentle pelvic roll
+    rig.bodyRoot.rotation.z = sL * 0.032;
+    rig.bodyRoot.rotation.y = sL * 0.055;
+
+    // Counter-rotating shoulders/chest for natural gait
+    rig.upperBody.rotation.x = 0.055;
+    rig.upperBody.rotation.y = -sL * 0.11;
+    rig.upperBody.rotation.z = -sL * 0.025;
+    rig.head.rotation.y = sL * 0.055;
+    rig.head.rotation.x = -0.03 + Math.cos(phase * 2) * 0.018;
+
+    // Hip flexion (negative X swings leg forward in Three.js +Z forward human model)
+    rig.legL.rotation.x = -sL * 0.54;
+    rig.legR.rotation.x = -sR * 0.54;
+
+    // Knee flexion (positive X bends shin backward naturally; clamped >= 0.04)
+    const kneeBendL = Math.max(0.04, Math.sin(phase - 0.95) * 0.78 + 0.18);
+    const kneeBendR = Math.max(0.04, Math.sin(phase + Math.PI - 0.95) * 0.78 + 0.18);
+    rig.kneeL.rotation.x = kneeBendL;
+    rig.kneeR.rotation.x = kneeBendR;
+
+    // Subtle ankle heel-strike & toe-off pitch
+    rig.footL.rotation.x = -Math.cos(phase) * 0.16 - kneeBendL * 0.18;
+    rig.footR.rotation.x = -Math.cos(phase + Math.PI) * 0.16 - kneeBendR * 0.18;
+
+    // Counter-phase arm swing
+    rig.armL.rotation.x = sL * 0.46;
+    rig.armR.rotation.x = sR * 0.46;
+    rig.armL.rotation.z = -0.12;
+    rig.armR.rotation.z = 0.12;
+    rig.forearmL.rotation.x = -0.22 - Math.max(0, -sL) * 0.42;
+    rig.forearmR.rotation.x = -0.22 - Math.max(0, -sR) * 0.42;
+    applyLipSyncOverlay(rig, time, lipSyncAmp);
+    return;
+  }
+
+  if (act === 'run') {
+    const phase = time * 1.65 * spd * Math.PI * 2;
+    const sL = Math.sin(phase);
+    const sR = Math.sin(phase + Math.PI);
+
+    const bounce = Math.abs(Math.cos(phase)) * 0.095;
+    rig.bodyRoot.position.y = rig.baseBodyY + bounce - 0.03;
+    rig.bodyRoot.rotation.z = sL * 0.045;
+    rig.bodyRoot.rotation.y = sL * 0.08;
+
+    rig.upperBody.rotation.x = 0.18;
+    rig.upperBody.rotation.y = -sL * 0.18;
+    rig.head.rotation.x = -0.11;
+    rig.head.rotation.y = sL * 0.09;
+
+    rig.legL.rotation.x = -sL * 0.92;
+    rig.legR.rotation.x = -sR * 0.92;
+
+    const kneeBendL = Math.max(0.12, Math.sin(phase - 1.05) * 1.25 + 0.35);
+    const kneeBendR = Math.max(0.12, Math.sin(phase + Math.PI - 1.05) * 1.25 + 0.35);
+    rig.kneeL.rotation.x = kneeBendL;
+    rig.kneeR.rotation.x = kneeBendR;
+
+    rig.footL.rotation.x = -Math.cos(phase) * 0.24 - kneeBendL * 0.12;
+    rig.footR.rotation.x = -Math.cos(phase + Math.PI) * 0.24 - kneeBendR * 0.12;
+
+    rig.armL.rotation.x = sL * 0.88;
+    rig.armR.rotation.x = sR * 0.88;
+    rig.armL.rotation.z = -0.16;
+    rig.armR.rotation.z = 0.16;
+    rig.forearmL.rotation.x = -0.95 - Math.max(0, -sL) * 0.45;
+    rig.forearmR.rotation.x = -0.95 - Math.max(0, -sR) * 0.45;
+    applyLipSyncOverlay(rig, time, lipSyncAmp);
+    return;
+  }
+
+  if (act === 'talk') {
+    const t = time * spd;
+    const breath = Math.sin(t * 2.2);
+    const gestA = Math.sin(t * 4.4);
+    const gestB = Math.cos(t * 3.1 + 0.8);
+    rig.bodyRoot.position.y = rig.baseBodyY + breath * 0.01;
+    rig.upperBody.rotation.x = 0.04 + Math.sin(t * 1.9) * 0.028;
+    rig.upperBody.rotation.y = Math.sin(t * 1.3) * 0.09;
+    rig.upperBody.rotation.z = Math.cos(t * 1.7) * 0.025;
+    rig.head.rotation.x = Math.sin(t * 3.6) * 0.075;
+    rig.head.rotation.y = Math.sin(t * 1.6) * 0.14;
+    rig.head.rotation.z = Math.cos(t * 2.1) * 0.045;
+
+    // Alternating expressive open-hand presenter gestures
+    rig.armR.rotation.set(-0.62 + gestA * 0.24, -0.15, 0.36 + Math.abs(gestA) * 0.16);
+    rig.forearmR.rotation.set(-0.95 - gestA * 0.28, 0, -0.18 + gestB * 0.16);
+    rig.armL.rotation.set(-0.54 + gestB * 0.22, 0.15, -0.34 - Math.abs(gestB) * 0.14);
+    rig.forearmL.rotation.set(-0.88 - gestB * 0.26, 0, 0.18 - gestA * 0.14);
+    applyLipSyncOverlay(rig, time, lipSyncAmp);
+    return;
+  }
+
+  if (act === 'point') {
+    const t = time * spd;
+    const pulse = Math.sin(t * 3.8);
+    rig.bodyRoot.position.y = rig.baseBodyY + Math.sin(t * 2.0) * 0.008;
+    rig.upperBody.rotation.y = -0.18;
+    rig.upperBody.rotation.x = 0.04;
+    rig.head.rotation.y = 0.12 + Math.sin(t * 1.4) * 0.06;
+    rig.head.rotation.x = -0.06 + pulse * 0.02;
+
+    // Right arm extended forward & slightly up pointing at a subject/chart
+    rig.armR.rotation.set(-1.38 + pulse * 0.07, -0.22, 0.58 + pulse * 0.04);
+    rig.forearmR.rotation.set(-0.14 + pulse * 0.05, 0, -0.08);
+
+    // Left arm balanced casually
+    rig.armL.rotation.set(0.12, 0, -0.24);
+    rig.forearmL.rotation.set(-0.48, 0, 0.12);
+    applyLipSyncOverlay(rig, time, lipSyncAmp);
+    return;
+  }
+
+  if (act === 'celebrate') {
+    const t = time * spd;
+    const hop = Math.abs(Math.sin(t * 4.8)) * 0.11;
+    const pump = Math.sin(t * 4.8);
+    rig.bodyRoot.position.y = rig.baseBodyY + hop;
+    rig.bodyRoot.rotation.z = Math.sin(t * 2.4) * 0.04;
+    rig.upperBody.rotation.x = -0.08 + pump * 0.05;
+    rig.head.rotation.x = -0.14 + pump * 0.06;
+    rig.head.rotation.z = Math.sin(t * 2.4) * 0.08;
+
+    // Both arms raised high pumping in excitement
+    rig.armR.rotation.set(-0.25, 0.1, 2.55 + pump * 0.22);
+    rig.forearmR.rotation.set(-0.25 - Math.max(0, pump) * 0.35, 0, -0.2);
+    rig.armL.rotation.set(-0.25, -0.1, -2.55 - pump * 0.22);
+    rig.forearmL.rotation.set(-0.25 - Math.max(0, pump) * 0.35, 0, 0.2);
+
+    // Subtle knee spring
+    const knee = Math.max(0, -pump) * 0.28;
+    rig.legL.rotation.x = -knee * 0.5;
+    rig.legR.rotation.x = -knee * 0.5;
+    rig.kneeL.rotation.x = knee;
+    rig.kneeR.rotation.x = knee;
+    applyLipSyncOverlay(rig, time, lipSyncAmp);
+    return;
+  }
+
+  if (act === 'think') {
+    const t = time * spd;
+    const sway = Math.sin(t * 1.1);
+    rig.bodyRoot.position.y = rig.baseBodyY + Math.sin(t * 1.8) * 0.006;
+    rig.upperBody.rotation.z = sway * 0.03;
+    rig.upperBody.rotation.y = 0.08;
+    rig.head.rotation.z = 0.14 + sway * 0.03;
+    rig.head.rotation.x = 0.08 + Math.cos(t * 0.9) * 0.03;
+    rig.head.rotation.y = -0.1 + Math.sin(t * 0.7) * 0.08;
+
+    // Right hand raised thoughtfully near chin
+    rig.armR.rotation.set(-1.18, -0.35, 0.26);
+    rig.forearmR.rotation.set(-1.68, 0.15, -0.38);
+
+    // Left arm folded across waist
+    rig.armL.rotation.set(-0.42, 0.45, -0.18);
+    rig.forearmL.rotation.set(-1.25, 0, 0.55);
+  }
+  applyLipSyncOverlay(rig, time, lipSyncAmp);
+}
