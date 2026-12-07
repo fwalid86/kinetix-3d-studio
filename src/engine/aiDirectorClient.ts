@@ -6,6 +6,7 @@ import {
   AiGenerationStyle,
   AiKeyframeSpec,
   AiMeshOpSpec,
+  AiModelPreference,
   AiSceneContext,
   AiScenePlan,
   AiSpawnObjectSpec,
@@ -571,8 +572,38 @@ export function buildObjectFromAiSpec(
 }
 
 const AI_PROMPT_HISTORY_KEY = 'kinetix_ai_prompt_history_v1';
+const AI_MODEL_PREF_KEY = 'kinetix_ai_model_pref_v1';
 const AI_PROMPT_HISTORY_LIMIT = 100;
 const AI_REQUEST_TIMEOUT_MS = 90000;
+
+export function loadAiModelPreference(): AiModelPreference {
+  try {
+    const raw = window.localStorage.getItem(AI_MODEL_PREF_KEY);
+    if (raw === 'auto' || raw === 'gemini_lite' || raw === 'free_alt') {
+      return raw;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'auto';
+}
+
+export function saveAiModelPreference(pref: AiModelPreference): void {
+  try {
+    window.localStorage.setItem(AI_MODEL_PREF_KEY, pref);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function formatAiModelLabel(modelUsed?: string): string {
+  if (!modelUsed) return '';
+  if (modelUsed.startsWith('pollinations:')) return 'Pollinations Free AI';
+  if (modelUsed.startsWith('groq:')) return `Groq (${modelUsed.slice('groq:'.length)})`;
+  if (modelUsed.startsWith('cerebras:')) return `Cerebras (${modelUsed.slice('cerebras:'.length)})`;
+  if (modelUsed.startsWith('openrouter:')) return `OpenRouter Free`;
+  return modelUsed;
+}
 
 export interface StoredAiPromptHistoryEntry {
   text: string;
@@ -677,14 +708,21 @@ export async function compressViewportSnapshotDataUrl(
   }
 }
 
-export async function requestAiScenePlan(
+export interface AiScenePlanResponseMeta {
+  plan: AiScenePlan;
+  modelUsed?: string;
+  usedFallback?: boolean;
+}
+
+export async function requestAiScenePlanWithMeta(
   prompt: string,
   sceneContext: AiSceneContext,
   history: AiChatMessage[],
   actionScope: AiActionScope = 'auto',
   generationStyle: AiGenerationStyle = 'auto',
-  viewportImage?: AiViewportImagePayload
-): Promise<AiScenePlan> {
+  viewportImage?: AiViewportImagePayload,
+  modelPreference: AiModelPreference = loadAiModelPreference()
+): Promise<AiScenePlanResponseMeta> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS);
 
@@ -698,6 +736,7 @@ export async function requestAiScenePlan(
         sceneContext,
         actionScope,
         generationStyle,
+        modelPreference,
         ...(viewportImage ? { viewportImage } : {}),
         history: history
           .filter((m) => !m.error)
@@ -713,7 +752,11 @@ export async function requestAiScenePlan(
     if (!data?.plan || typeof data.plan !== 'object') {
       throw new Error('Format respons AI tidak valid.');
     }
-    return data.plan as AiScenePlan;
+    return {
+      plan: data.plan as AiScenePlan,
+      modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
+      usedFallback: Boolean(data.usedFallback),
+    };
   } catch (err: unknown) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new Error('Permintaan AI timeout (melebihi 90 detik). Klik Coba Lagi untuk mengulang.');
@@ -725,6 +768,27 @@ export async function requestAiScenePlan(
   } finally {
     window.clearTimeout(timeoutId);
   }
+}
+
+export async function requestAiScenePlan(
+  prompt: string,
+  sceneContext: AiSceneContext,
+  history: AiChatMessage[],
+  actionScope: AiActionScope = 'auto',
+  generationStyle: AiGenerationStyle = 'auto',
+  viewportImage?: AiViewportImagePayload,
+  modelPreference: AiModelPreference = loadAiModelPreference()
+): Promise<AiScenePlan> {
+  const res = await requestAiScenePlanWithMeta(
+    prompt,
+    sceneContext,
+    history,
+    actionScope,
+    generationStyle,
+    viewportImage,
+    modelPreference
+  );
+  return res.plan;
 }
 
 export async function verifyAiScenePlan(params: {

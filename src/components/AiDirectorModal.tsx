@@ -19,15 +19,18 @@ import {
   Pencil,
   CornerDownLeft,
   Eye,
+  Cpu,
 } from 'lucide-react';
 import {
   AiActionScope,
   AiChatMessage,
   AiGenerationStyle,
+  AiModelPreference,
   AiPromptHistoryEntry,
 } from '../types/aiDirector';
 import {
   clearAiPromptHistory,
+  formatAiModelLabel,
   loadAiPromptHistory,
   saveAiPromptHistoryEntry,
 } from '../engine/aiDirectorClient';
@@ -41,13 +44,16 @@ interface AiDirectorModalProps {
   onChangeActionScope: (scope: AiActionScope) => void;
   generationStyle: AiGenerationStyle;
   onChangeGenerationStyle: (style: AiGenerationStyle) => void;
+  modelPreference?: AiModelPreference;
+  onChangeModelPreference?: (pref: AiModelPreference) => void;
   onSendPrompt: (prompt: string, scopeOverride?: AiActionScope) => Promise<void>;
   onRetryMessage?: (
     messageId: string,
     prompt: string,
     scope?: AiActionScope,
     style?: AiGenerationStyle,
-    nextAttempt?: number
+    nextAttempt?: number,
+    modelPreferenceOverride?: AiModelPreference
   ) => Promise<void>;
   onClearHistory: () => void;
   sceneNodeCount: number;
@@ -136,6 +142,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   onChangeActionScope,
   generationStyle,
   onChangeGenerationStyle,
+  modelPreference = 'auto',
+  onChangeModelPreference,
   onSendPrompt,
   onRetryMessage,
   onClearHistory,
@@ -312,9 +320,13 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
 
   const triggerRetry = async (
     msg: AiChatMessage,
-    retryText: string
+    retryText: string,
+    modelPreferenceOverride?: AiModelPreference
   ) => {
     if (loading || !retryText) return;
+    if (modelPreferenceOverride && onChangeModelPreference) {
+      onChangeModelPreference(modelPreferenceOverride);
+    }
     const updatedHistory = saveAiPromptHistoryEntry(retryText, msg.retryScope ?? actionScope);
     setTerminalHistory(updatedHistory);
     if (onRetryMessage) {
@@ -323,7 +335,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
         retryText,
         msg.retryScope,
         msg.retryStyle,
-        (msg.retryAttempt ?? 1) + 1
+        (msg.retryAttempt ?? 1) + 1,
+        modelPreferenceOverride
       );
     } else {
       await submit(retryText, msg.retryScope);
@@ -572,7 +585,7 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                   )}
                   {msg.text}
                   {msg.error && retryText && (
-                    <div className="mt-2 pt-2 border-t border-red-500/25 flex items-center justify-end gap-1.5">
+                    <div className="mt-2 pt-2 border-t border-red-500/25 flex flex-wrap items-center justify-end gap-1.5">
                       <button
                         type="button"
                         disabled={loading}
@@ -596,6 +609,16 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                       <button
                         type="button"
                         disabled={loading}
+                        onClick={() => triggerRetry(msg, retryText, 'free_alt')}
+                        title="Langsung alihkan ke model AI gratis alternatif & kirim ulang"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/45 text-[11px] font-semibold text-emerald-100 disabled:opacity-40 transition-colors"
+                      >
+                        <Cpu className="w-3 h-3" />
+                        Pakai AI Gratis
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
                         onClick={() => triggerRetry(msg, retryText)}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/25 hover:bg-red-500/40 border border-red-400/45 text-[11px] font-semibold text-red-100 disabled:opacity-40 transition-colors"
                       >
@@ -607,6 +630,15 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                   {msg.summary && (
                     <div className="mt-1.5 pt-1.5 border-t border-white/10 text-[10px] font-mono text-amber-300">
                       {msg.summary}
+                    </div>
+                  )}
+                  {!msg.error && msg.role === 'assistant' && msg.modelUsed && (
+                    <div className="mt-1 flex items-center gap-1.5 text-[9.5px] font-mono text-slate-400">
+                      <Cpu className="w-2.5 h-2.5 shrink-0 text-emerald-400/80" />
+                      <span className={msg.usedFallback ? 'text-emerald-300' : 'text-slate-400'}>
+                        {formatAiModelLabel(msg.modelUsed)}
+                        {msg.usedFallback ? ' (cadangan gratis aktif)' : ''}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -771,20 +803,31 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
 
       {/* Quick Retry Bar when latest AI response failed */}
       {latestErrorInfo && !loading && (
-        <div className="mx-3 mb-1.5 px-2.5 py-1.5 rounded-lg bg-red-950/70 border border-red-500/35 flex items-center justify-between gap-2 shrink-0">
+        <div className="mx-3 mb-1.5 px-2.5 py-1.5 rounded-lg bg-red-950/70 border border-red-500/35 flex items-center justify-between gap-1.5 shrink-0">
           <div className="flex items-center gap-1.5 min-w-0 text-[10px] text-red-200">
             <AlertCircle className="w-3.5 h-3.5 text-red-300 shrink-0" />
-            <span className="truncate">Respons terakhir gagal. Coba kirim ulang?</span>
+            <span className="truncate">Gagal diproses. Coba kirim ulang?</span>
           </div>
-          <button
-            type="button"
-            onClick={() => triggerRetry(latestErrorInfo.message, latestErrorInfo.prompt)}
-            title="Ulangi permintaan terakhir (Alt+R)"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-red-500/25 hover:bg-red-500/40 border border-red-400/45 text-[10px] font-semibold text-red-100 shrink-0 transition-colors"
-          >
-            <RotateCcw className="w-3 h-3" />
-            Coba Lagi
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => triggerRetry(latestErrorInfo.message, latestErrorInfo.prompt, 'free_alt')}
+              title="Kirim ulang langsung via model AI gratis alternatif"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/45 text-[10px] font-semibold text-emerald-100 shrink-0 transition-colors"
+            >
+              <Cpu className="w-3 h-3" />
+              AI Gratis
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerRetry(latestErrorInfo.message, latestErrorInfo.prompt)}
+              title="Ulangi permintaan terakhir (Alt+R)"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-red-500/25 hover:bg-red-500/40 border border-red-400/45 text-[10px] font-semibold text-red-100 shrink-0 transition-colors"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Ulangi
+            </button>
+          </div>
         </div>
       )}
 
@@ -796,6 +839,52 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
         }}
         className="p-3 bg-[#151a25] border-t border-white/10 shrink-0 space-y-2"
       >
+        {/* Model Routing Selector (Auto + Free Fallback vs Flash Lite vs Free Alt) */}
+        {onChangeModelPreference && (
+          <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#0d1017] border border-white/10">
+            {(
+              [
+                {
+                  id: 'auto',
+                  label: 'Auto + Cadangan',
+                  title: 'Gemini utama, otomatis pindah ke Flash Lite / AI gratis jika 503 atau penuh',
+                },
+                {
+                  id: 'gemini_lite',
+                  label: 'Flash Lite',
+                  title: 'Utamakan Gemini 3.1 Flash Lite cepat + cadangan AI gratis',
+                },
+                {
+                  id: 'free_alt',
+                  label: 'AI Gratis Alt',
+                  title: 'Langsung pakai model AI gratis alternatif (Pollinations / Groq / Cerebras / OpenRouter)',
+                },
+              ] as const
+            ).map((mp) => {
+              const active = modelPreference === mp.id;
+              return (
+                <button
+                  key={mp.id}
+                  type="button"
+                  disabled={loading}
+                  title={mp.title}
+                  onClick={() => onChangeModelPreference(mp.id)}
+                  className={`flex items-center justify-center gap-1 py-1 px-1.5 rounded-md text-[10px] font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? mp.id === 'free_alt'
+                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50 font-semibold'
+                        : 'bg-amber-500/20 text-amber-200 border border-amber-400/50 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  <Cpu className="w-3 h-3 shrink-0" />
+                  {mp.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Engine Style Selector */}
         <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#0d1017] border border-white/10">
           {(

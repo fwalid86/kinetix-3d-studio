@@ -17,6 +17,8 @@ const AI_MODEL = 'gemini-4-hydrogen';
 const AI_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 const AI_MODEL_CHAIN = [AI_MODEL, AI_FALLBACK_MODEL] as const;
 
+type AiModelPreference = 'auto' | 'gemini_lite' | 'free_alt';
+
 // =========================================================================
 // Server-side API Key Pool & Automatic Rotation on Quota / Rate Limit (429)
 // Configure multiple keys in Settings > Secrets using:
@@ -446,15 +448,45 @@ function isQuotaOrRateLimitError(err: unknown): boolean {
   return status === 429 || /RESOURCE_EXHAUSTED|quota exceeded|rate.?limit/i.test(msg);
 }
 
+function isTransientOrUnavailableError(err: unknown): boolean {
+  const e = err as { status?: number; statusCode?: number; message?: string };
+  const status = e?.status ?? e?.statusCode;
+  const msg = e?.message || '';
+  if (status === 503 || status === 502 || status === 504 || status === 500 || status === 408 || status === 404) {
+    return true;
+  }
+  return /UNAVAILABLE|high demand|overloaded|capacity|temporarily|try again later|NOT_FOUND|timed?\s*out|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+    msg
+  );
+}
+
 function isDailyQuotaError(err: unknown): boolean {
   const msg = (err as { message?: string })?.message || '';
   return /PerDay|per day|GenerateRequestsPerDay/i.test(msg);
 }
 
+function extractReadableErrorMessage(rawMsg: string): string {
+  const trimmed = rawMsg.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: string }; message?: string };
+      const inner = parsed?.error?.message || parsed?.message;
+      if (typeof inner === 'string' && inner.trim()) {
+        return inner.trim();
+      }
+    } catch {
+      // ignore non-json
+    }
+  }
+  return trimmed;
+}
+
 function formatFriendlyGeminiError(err: unknown): { status: number; message: string } {
   const e = err as { status?: number; statusCode?: number; message?: string };
   const status = e?.status ?? e?.statusCode ?? 500;
-  const rawMsg = e?.message || 'Terjadi kesalahan saat menghubungi Gemini AI.';
+  const rawMsg = extractReadableErrorMessage(
+    e?.message || 'Terjadi kesalahan saat menghubungi AI.'
+  );
   const totalKeys = getGeminiApiKeys().length;
 
   if (status === 400 && /API_KEY_INVALID|API key/i.test(rawMsg)) {
@@ -475,7 +507,7 @@ function formatFriendlyGeminiError(err: unknown): { status: number; message: str
     const keyHint =
       totalKeys > 1
         ? ` Semua ${totalKeys} API key cadangan sudah dicoba dan sedang terkena limit.`
-        : ' Tambahkan GEMINI_API_KEYS atau GEMINI_API_KEY_2 di Settings > Secrets untuk rotasi otomatis, atau gunakan API key berbayar.';
+        : ' Tambahkan GEMINI_API_KEYS atau GEMINI_API_KEY_2 di Settings > Secrets untuk rotasi otomatis, atau pilih model Cadangan Gratis.';
     if (isDailyQuotaError(err)) {
       return {
         status: 429,
@@ -485,6 +517,13 @@ function formatFriendlyGeminiError(err: unknown): { status: number; message: str
     return {
       status: 429,
       message: `Permintaan Gemini AI sedang padat (429)${retryHint}.${keyHint}`,
+    };
+  }
+  if (isTransientOrUnavailableError(err)) {
+    return {
+      status: status >= 500 && status < 600 ? status : 503,
+      message:
+        'Server model AI utama & cadangan gratis sedang sibuk sementara (503). Silakan klik Coba Lagi beberapa saat lagi.',
     };
   }
   return {
@@ -504,14 +543,15 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxRetries = 1): Pro
         (err as { status?: number; statusCode?: number })?.status ??
         (err as { statusCode?: number })?.statusCode;
       // Never retry client errors or quota exhaustion (rotate key/model instead)
-      if (status && status >= 400 && status < 500 && status !== 429) {
+      if (status && status >= 400 && status < 500 && status !== 429 && status !== 404 && status !== 408) {
         throw err;
       }
-      if (isQuotaOrRateLimitError(err)) {
+      if (isQuotaOrRateLimitError(err) || status === 503 || /UNAVAILABLE|high demand|overloaded/i.test((err as { message?: string })?.message || '')) {
+        // Immediately rotate to fallback model/key on 429 or 503 high demand instead of sleeping on same overloaded endpoint
         throw err;
       }
       if (attempt < maxRetries) {
-        await new Promise((resolve) => setTimeout(resolve, 600 * Math.pow(2, attempt)));
+        await new Promise((resolve) => setTimeout(resolve, 450 * Math.pow(2, attempt)));
       }
     }
   }
@@ -520,7 +560,8 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxRetries = 1): Pro
 
 async function generateWithModelFallback<T>(
   runner: (ai: GoogleGenAI, model: string) => Promise<T>,
-  label: string
+  label: string,
+  preferredOrder: 'auto' | 'gemini_lite' = 'auto'
 ): Promise<{ result: T; modelUsed: string; keySlot: number }> {
   const keys = getGeminiApiKeys();
   if (keys.length === 0) {
@@ -530,13 +571,18 @@ async function generateWithModelFallback<T>(
     );
   }
 
+  const orderedModels =
+    preferredOrder === 'gemini_lite'
+      ? [AI_FALLBACK_MODEL, AI_MODEL]
+      : [...AI_MODEL_CHAIN];
+
   const now = Date.now();
   // Build ordered (keyIndex, model) attempts: prefer primary model across all ready keys first,
   // then fallback model across all ready keys; if all are cooling, try earliest-expiring ones.
   const readyAttempts: Array<{ keyIndex: number; model: string }> = [];
   const coolingAttempts: Array<{ keyIndex: number; model: string; until: number }> = [];
 
-  for (const model of AI_MODEL_CHAIN) {
+  for (const model of orderedModels) {
     const orderedKeys = getOrderedKeyIndices('gemini', keys.length, model);
     for (const keyIndex of orderedKeys) {
       const authUntil = keyScopeCooldownUntil.get(makeKeyFingerprint('gemini', keyIndex, 'auth')) ?? 0;
@@ -555,7 +601,7 @@ async function generateWithModelFallback<T>(
       ? readyAttempts
       : coolingAttempts
           .sort((a, b) => a.until - b.until)
-          .slice(0, Math.min(coolingAttempts.length, keys.length * AI_MODEL_CHAIN.length))
+          .slice(0, Math.min(coolingAttempts.length, keys.length * orderedModels.length))
           .map(({ keyIndex, model }) => ({ keyIndex, model }));
 
   let lastErr: unknown;
@@ -577,7 +623,6 @@ async function generateWithModelFallback<T>(
           makeKeyFingerprint('gemini', keyIndex, model),
           Date.now() + cooldownMs
         );
-        // Advance active key pointer so the next request starts on another key
         if (keys.length > 1) {
           activeProviderKeyIndex.set('gemini', (keyIndex + 1) % keys.length);
         }
@@ -585,6 +630,18 @@ async function generateWithModelFallback<T>(
           const next = attempts[i + 1];
           console.warn(
             `[${label}] key #${keyIndex + 1}/${keys.length} (${model}) hit 429, rotating to key #${next.keyIndex + 1}/${keys.length} (${next.model})`
+          );
+          continue;
+        }
+      } else if (isTransientOrUnavailableError(err)) {
+        keyScopeCooldownUntil.set(
+          makeKeyFingerprint('gemini', keyIndex, model),
+          Date.now() + 45 * 1000
+        );
+        if (hasNext) {
+          const next = attempts[i + 1];
+          console.warn(
+            `[${label}] key #${keyIndex + 1}/${keys.length} (${model}) unavailable/503, falling back to key #${next.keyIndex + 1}/${keys.length} (${next.model})`
           );
           continue;
         }
@@ -606,6 +663,226 @@ async function generateWithModelFallback<T>(
     }
   }
   throw lastErr;
+}
+
+interface FreeChatCompletionCandidate {
+  providerId: string;
+  label: string;
+  endpoint: string;
+  model: string;
+  apiKeys: string[];
+  requiresKey: boolean;
+  extraHeaders?: Record<string, string>;
+}
+
+function getFreeExternalAiCandidates(): FreeChatCompletionCandidate[] {
+  const candidates: FreeChatCompletionCandidate[] = [];
+
+  const groqKeys = collectEnvApiKeys('GROQ_API_KEY');
+  if (groqKeys.length > 0) {
+    candidates.push(
+      {
+        providerId: 'groq',
+        label: 'Groq Free (Llama 3.3 70B)',
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        model: 'llama-3.3-70b-versatile',
+        apiKeys: groqKeys,
+        requiresKey: true,
+      },
+      {
+        providerId: 'groq',
+        label: 'Groq Free (Llama 3.1 8B)',
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        model: 'llama-3.1-8b-instant',
+        apiKeys: groqKeys,
+        requiresKey: true,
+      }
+    );
+  }
+
+  const cerebrasKeys = collectEnvApiKeys('CEREBRAS_API_KEY');
+  if (cerebrasKeys.length > 0) {
+    candidates.push({
+      providerId: 'cerebras',
+      label: 'Cerebras Free (Llama 3.3 70B)',
+      endpoint: 'https://api.cerebras.ai/v1/chat/completions',
+      model: 'llama-3.3-70b',
+      apiKeys: cerebrasKeys,
+      requiresKey: true,
+    });
+  }
+
+  const openRouterKeys = collectEnvApiKeys('OPENROUTER_API_KEY');
+  if (openRouterKeys.length > 0) {
+    candidates.push(
+      {
+        providerId: 'openrouter',
+        label: 'OpenRouter Free (Llama 3.3 70B)',
+        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+        model: 'meta-llama/llama-3.3-70b-instruct:free',
+        apiKeys: openRouterKeys,
+        requiresKey: true,
+        extraHeaders: { 'X-Title': 'Kinetix 3D Studio' },
+      },
+      {
+        providerId: 'openrouter',
+        label: 'OpenRouter Free (Qwen 2.5 Coder 32B)',
+        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+        model: 'qwen/qwen-2.5-coder-32b-instruct:free',
+        apiKeys: openRouterKeys,
+        requiresKey: true,
+        extraHeaders: { 'X-Title': 'Kinetix 3D Studio' },
+      }
+    );
+  }
+
+  // Zero-key public free fallback (Pollinations OpenAI-compatible free tier)
+  candidates.push({
+    providerId: 'pollinations',
+    label: 'Pollinations Free AI',
+    endpoint: 'https://text.pollinations.ai/openai',
+    model: 'openai-fast',
+    apiKeys: [],
+    requiresKey: false,
+  });
+
+  return candidates;
+}
+
+const COMPACT_EXTERNAL_SYSTEM_INSTRUCTION = `Kamu adalah AI Director & 3D Technical Artist senior di Kinetix 3D Studio (Three.js).
+Kembalikan HANYA 1 objek JSON murni (tanpa markdown fence, tanpa teks di luar JSON).
+
+ATURAN SPASIAL & ANIMASI WAJIB:
+- Koordinat Y-UP (1 unit = 1m, lantai Y = 0, +X kanan, +Y atas, +Z depan). Rotasi dalam radian atau kx.deg(derajat).
+- Hindari rotasi patah/memutar ke belakang: untuk lengan menggantung (-Y) menghadap +Z, Rx < 0 mengayun ke depan (+Z); jika mengangkat ke samping |Rz| > 1.5 rad, pertahankan Rx >= 0 atau angkat lewat depan [-1.35, 0, 0.25]. Siku Rx <= 0, lutut Rx >= 0. Gunakan sudut [-Math.PI, Math.PI] kecuali roda/baling-baling.
+- Gunakan engsel kx.addJoint(nama, induk, [x,y,z]) + mesh anak dengan pivotAnchor ('top' untuk lengan/kaki menggantung, 'bottom' untuk torso/leher/tiang, 'left'/'right'/'front'/'back' untuk engsel lain) atau pakai kx.solveIK(pangkal, tengah, ujung, targetWorld, poleHint, { keyframeTime }).
+- Untuk karakter memegang alat (cangkul/pedang/alat), pakai realistic_human (characterAction: 'work'|'idle'|'walk'|'wave'|'point') + alat.attachToHand(orang, 'right', offset, rot) ATAU buat rig engsel lengkap dengan tangan memegang gagang di ujung sendi.
+- Baca KONTEKS SCENE SAAT INI (nodes[].worldPosition, worldBounds, id) sebelum mengubah/menempatkan objek.
+
+FORMAT JSON OUTPUT:
+{
+  "designBlueprint": "Ringkasan koordinat Y=0, ukuran meter, hierarki, dan kamera",
+  "reply": "Penjelasan singkat 1-3 kalimat Bahasa Indonesia",
+  "mode": "replace_scene" | "modify_scene" | "chat_only",
+  "projectTitle": "Judul Proyek",
+  "duration": 8,
+  "environment": "studio_dark" | "studio_light" | "daylight_world" | "sunset_world" | "night_world",
+  "scriptCode": "/* Opsional: kode JS sandbox kx.* & THREE.* tanpa import/window/document */",
+  "spawnObjects": [
+    { "name": "Nama", "assetKey": "box|sphere|cylinder|cone|torus|capsule|realistic_human|sports_coupe|drone_quad|mech_arm|modern_villa|wooden_cabin|realistic_tree_hd|pine_diorama|stage_plinth|banner_2d|callout_3d|director_camera", "position": [0,0,0], "rotation": [0,0,0], "scale": [1,1,1], "material": { "color": "#hex", "roughness": 0.4, "metalness": 0.2 }, "relativePlacement": { "targetName": "Target", "relation": "on_top|on_surface|left|right|front|back", "gap": 0.1 }, "snapToFloor": true, "characterAction": "none|idle|walk|run|wave|talk|point|celebrate|think|work", "keyframes": [{ "time": 0, "position": [0,0,0], "rotation": [0,0,0], "easing": "easeInOut" }] }
+  ],
+  "updateObjects": [{ "targetId": "id", "targetName": "nama", "position": [0,0,0], "rotation": [0,0,0], "material": { "color": "#hex" }, "keyframes": [] }],
+  "deleteObjects": [{ "targetId": "id", "targetName": "nama", "deleteAll": false }],
+  "sfx": [{ "id": "whoosh|ui_success_chime|act_explosion_boom", "startTime": 0.2, "volume": 0.8 }]
+}
+
+KONTRAK scriptCode (kx.* + THREE.*):
+- kx.clear() HANYA jika mode === "replace_scene" (JANGAN panggil saat modify_scene).
+- kx.setDuration(sec), kx.setEnvironment(env), kx.setCameraMode('director'), kx.setTime(0), kx.play()
+- kx.add(assetKey, { name, parent, parentSocket, position, rotation, scale, color, roughness, metalness, placeOnFloor, characterAction })
+- kx.addCustomMesh(new THREE.*Geometry(...), { name, parent, position, rotation, scale, pivotAnchor, groundToFloor, color, roughness, metalness })
+- kx.group(name, items, { pivot }), kx.addJoint(name, parent, [x,y,z], { limits }), kx.solveIK(sh, elb, hand, targetWorld, poleHint, { keyframeTime })
+- kx.addCamera({ name, position, cameraTarget, cameraFov }), kx.addLight('directional_light'|'point_light'|'spot_light', { name, position, lightColor, lightIntensity })
+- Method obj: obj.setPosition(x,y,z), obj.setRotation(rx,ry,rz), obj.placeOnFloor(0), obj.placeOnTopOf(t, gap), obj.placeNextTo(t, side, gap), obj.connectTo(t, 'bottom', 'top'), obj.attachToHand(orang, 'right'), obj.keyframe(t, { position, rotation, scale, easing }), obj.setLookAt(target)
+- Sebelum kx.play(), panggil kx.resolveOverlaps({ minGap: 0.35 }); kx.setTime(0); kx.play();`;
+
+async function callFreeExternalJsonModel(
+  systemPrompt: string,
+  userPrompt: string,
+  logLabel: string
+): Promise<{ json: Record<string, unknown>; modelUsed: string }> {
+  const candidates = getFreeExternalAiCandidates();
+  let lastErr: unknown;
+
+  for (const cand of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 38000);
+    try {
+      const needsCompact = cand.providerId === 'pollinations' || systemPrompt.length + userPrompt.length > 14500;
+      const effectiveSystem = needsCompact
+        ? systemPrompt.length <= 3000
+          ? systemPrompt
+          : COMPACT_EXTERNAL_SYSTEM_INSTRUCTION
+        : systemPrompt;
+      const maxUserBudget = cand.providerId === 'pollinations'
+        ? Math.max(2500, 14600 - effectiveSystem.length)
+        : 24000;
+      const effectiveUser =
+        userPrompt.length > maxUserBudget
+          ? `${userPrompt.slice(0, maxUserBudget - 120)}\n\n[Konteks diringkas agar sesuai batas token model cadangan.]`
+          : userPrompt;
+
+      const buildPayload = (withJsonFormat: boolean) => ({
+        model: cand.model,
+        ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+        temperature: 0.35,
+        messages: [
+          ...(effectiveSystem ? [{ role: 'system', content: effectiveSystem }] : []),
+          { role: 'user', content: effectiveUser },
+        ],
+      });
+
+      const doPost = async (apiKey?: string, withJsonFormat = true): Promise<Response> => {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          ...(cand.extraHeaders ?? {}),
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        };
+        return fetch(cand.endpoint, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify(buildPayload(withJsonFormat)),
+        });
+      };
+
+      let res: Response;
+      if (cand.requiresKey && cand.apiKeys.length > 0) {
+        res = await fetchWithKeyRotation(cand.providerId, cand.apiKeys, (key) => doPost(key, true));
+        if (res.status === 400) {
+          res = await fetchWithKeyRotation(cand.providerId, cand.apiKeys, (key) => doPost(key, false));
+        }
+      } else {
+        res = await doPost(undefined, true);
+        if (res.status === 400) {
+          res = await doPost(undefined, false);
+        }
+      }
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        throw Object.assign(
+          new Error(`${cand.label} HTTP ${res.status}: ${errBody.slice(0, 160)}`),
+          { statusCode: res.status }
+        );
+      }
+
+      const data = (await res.json()) as {
+        model?: string;
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const rawText = (data?.choices?.[0]?.message?.content ?? '').trim();
+      if (!rawText) {
+        throw new Error(`${cand.label} mengembalikan respons kosong.`);
+      }
+
+      const parsed = extractJsonObject(rawText);
+      const actualModel =
+        typeof data?.model === 'string' && data.model.trim()
+          ? `${cand.providerId}:${data.model.trim()}`
+          : cand.label;
+      console.log(`[${logLabel}] Fallback gratis berhasil via ${actualModel}`);
+      return { json: parsed, modelUsed: actualModel };
+    } catch (err: unknown) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[${logLabel}] Fallback gratis ${cand.label} gagal: ${msg}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw lastErr ?? new Error('Semua model AI gratis cadangan sedang tidak tersedia.');
 }
 
 async function runGeminiTtsWithKeyRotation<T>(
@@ -745,11 +1022,13 @@ function extractJsonObject(rawText: string): Record<string, unknown> {
   }
 }
 
-function compactSceneContextForPrompt(sceneContext: unknown): string {
+function compactSceneContextForPrompt(
+  sceneContext: unknown,
+  maxContextChars = 120000
+): string {
   if (!sceneContext || typeof sceneContext !== 'object') return '{}';
-  const MAX_CONTEXT_CHARS = 120000;
   const rawJson = JSON.stringify(sceneContext);
-  if (rawJson.length <= MAX_CONTEXT_CHARS) return rawJson;
+  if (rawJson.length <= maxContextChars) return rawJson;
 
   const ctxObj = sceneContext as {
     nodes?: Array<Record<string, unknown>>;
@@ -767,7 +1046,7 @@ function compactSceneContextForPrompt(sceneContext: unknown): string {
     return compactKfs.length > 0 ? { ...rest, keyframes: compactKfs } : rest;
   });
   const tier1 = JSON.stringify({ ...ctxObj, nodes: tier1Nodes });
-  if (tier1.length <= MAX_CONTEXT_CHARS) return tier1;
+  if (tier1.length <= maxContextChars) return tier1;
 
   // Tier 2: Spatial-only records preserving 100% of ALL objects' coordinates, bounds, rotation, scale, and hierarchy
   const tier2Nodes = allNodes.map((n) => ({
@@ -851,6 +1130,7 @@ async function startServer() {
         history,
         actionScope,
         generationStyle = 'auto',
+        modelPreference = 'auto',
         viewportImage,
       } = req.body ?? {};
       if (typeof prompt !== 'string' || !prompt.trim()) {
@@ -861,6 +1141,11 @@ async function startServer() {
         res.status(400).json({ error: 'Prompt terlalu panjang (maksimal 4000 karakter).' });
         return;
       }
+
+      const prefModel: AiModelPreference =
+        modelPreference === 'gemini_lite' || modelPreference === 'free_alt'
+          ? modelPreference
+          : 'auto';
 
       const validViewportImage = parseViewportImagePayload(viewportImage);
 
@@ -898,62 +1183,103 @@ async function startServer() {
             .join('\n')
         : '';
 
-      const contextJson = compactSceneContextForPrompt(sceneContext);
+      const buildDirectorPrompt = (maxCtxChars: number, includeImageNote: boolean) => {
+        const ctxJson = compactSceneContextForPrompt(sceneContext, maxCtxChars);
+        return [
+          scopeDirective,
+          styleDirective,
+          shortPromptExpansion,
+          includeImageNote && validViewportImage
+            ? 'SCREENSHOT VIEWPORT TERLAMPIR: Gunakan gambar render viewport 3D saat ini untuk melihat posisi, jarak, proporsi, celah sendi/prop, dan orientasi objek secara visual.'
+            : '',
+          `KONTEKS SCENE SAAT INI:\n${ctxJson}`,
+          safeHistory ? `RIWAYAT SINGKAT PERCAKAPAN:\n${safeHistory}` : '',
+          `PERMINTAAN PENGGUNA:\n${prompt.trim()}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+      };
 
-      const basePrompt = [
-        scopeDirective,
-        styleDirective,
-        shortPromptExpansion,
-        validViewportImage
-          ? 'SCREENSHOT VIEWPORT TERLAMPIR: Gunakan gambar render viewport 3D saat ini untuk melihat posisi, jarak, proporsi, celah sendi/prop, dan orientasi objek secara visual.'
-          : '',
-        `KONTEKS SCENE SAAT INI:\n${contextJson}`,
-        safeHistory ? `RIWAYAT SINGKAT PERCAKAPAN:\n${safeHistory}` : '',
-        `PERMINTAAN PENGGUNA:\n${prompt.trim()}`,
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+      const basePrompt = buildDirectorPrompt(120000, true);
 
-      const generatePlan = async (textPrompt: string) => {
-        const contents = validViewportImage
-          ? {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: validViewportImage.mimeType,
-                    data: validViewportImage.data,
+      const generatePlan = async (textPrompt: string, compactTextPrompt?: string) => {
+        let usedFallback = false;
+
+        if (prefModel !== 'free_alt' && getGeminiApiKeys().length > 0) {
+          const contents = validViewportImage
+            ? {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: validViewportImage.mimeType,
+                      data: validViewportImage.data,
+                    },
                   },
-                },
-                { text: textPrompt },
-              ],
-            }
-          : textPrompt;
+                  { text: textPrompt },
+                ],
+              }
+            : textPrompt;
 
-        const { result: response, modelUsed, keySlot } = await generateWithModelFallback(
-          (ai, model) =>
-            ai.models.generateContent({
-              model,
-              contents,
-              config: {
-                systemInstruction: SYSTEM_INSTRUCTION,
-                responseMimeType: 'application/json',
-                ...(model === AI_MODEL
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
-                  : {}),
-              },
-            }),
+          try {
+            const { result: response, modelUsed } = await generateWithModelFallback(
+              (ai, model) =>
+                ai.models.generateContent({
+                  model,
+                  contents,
+                  config: {
+                    systemInstruction: SYSTEM_INSTRUCTION,
+                    responseMimeType: 'application/json',
+                    ...(model === AI_MODEL
+                      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
+                      : {}),
+                  },
+                }),
+              'AI Director',
+              prefModel === 'gemini_lite' ? 'gemini_lite' : 'auto'
+            );
+            const rawText = (response.text ?? '').trim();
+            if (!rawText) {
+              throw new Error('AI tidak mengembalikan respons. Silakan coba lagi.');
+            }
+            return {
+              plan: extractJsonObject(rawText),
+              modelUsed,
+              usedFallback: modelUsed !== AI_MODEL,
+            };
+          } catch (geminiErr: unknown) {
+            const shouldTryExternalFree =
+              isQuotaOrRateLimitError(geminiErr) ||
+              isTransientOrUnavailableError(geminiErr) ||
+              isInvalidKeyOrAuthError(geminiErr);
+            if (!shouldTryExternalFree) {
+              throw geminiErr;
+            }
+            console.warn(
+              `[AI Director] Semua model Gemini tidak tersedia (${extractReadableErrorMessage((geminiErr as Error)?.message || '').slice(0, 120)}), beralih ke AI cadangan gratis...`
+            );
+            usedFallback = true;
+          }
+        } else {
+          usedFallback = prefModel !== 'free_alt';
+        }
+
+        const extPrompt = compactTextPrompt ?? buildDirectorPrompt(22000, false);
+        const extRes = await callFreeExternalJsonModel(
+          SYSTEM_INSTRUCTION,
+          extPrompt,
           'AI Director'
         );
-        const rawText = (response.text ?? '').trim();
-        if (!rawText) {
-          throw new Error('AI tidak mengembalikan respons. Silakan coba lagi.');
-        }
-        return { plan: extractJsonObject(rawText), modelUsed, keySlot };
+        return {
+          plan: extRes.json,
+          modelUsed: extRes.modelUsed,
+          usedFallback: true,
+        };
       };
 
       const firstPass = await generatePlan(basePrompt);
       let plan = firstPass.plan;
       let modelUsed = firstPass.modelUsed;
+      let usedFallback = firstPass.usedFallback;
 
       // Quality guard: validate either scriptCode or spawnObjects
       const scriptCodeStr = typeof plan.scriptCode === 'string' ? plan.scriptCode.trim() : '';
@@ -969,20 +1295,24 @@ async function startServer() {
         (rawSpawns.length === 0 || brokenCount > 0 || rawSpawns.every((s) => !s.keyframes?.length && !s.motionPreset));
 
       if ((!hasValidScript && brokenCount > 0) || missingNewSceneContent) {
-        const repairPrompt = `${basePrompt}
+        const repairNote = `
 
 PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa geometri/rigging/animasi valid. Kembalikan ulang JSON LENGKAP dengan:
 1. "designBlueprint" yang jelas (pembagian zona area, ukuran meter, lantai Y=0, hierarki bagian bergerak, jarak aman antar-Box3, posisi kamera).
 2. Jika memakai "scriptCode": pastikan kode JavaScript lengkap (tanpa import/window) memakai kx.group(), kx.add()/kx.addCustomMesh(), connectTo/attachToSocket/solveIK agar semua bagian & prop menyatu tanpa celah, keyframe(), kx.addCamera(), dan akhiri dengan kx.resolveOverlaps({ minGap: 0.35 }) sebelum kx.play().
 3. Jika memakai "spawnObjects": setiap objek wajib punya assetKey valid dari katalog atau customParts lengkap (>= 6 bagian) + koordinat berjarak aman (tidak berdempetan/menembus) + keyframes animasi + director_camera.`;
         try {
-          const repairedPass = await generatePlan(repairPrompt);
+          const repairedPass = await generatePlan(
+            `${basePrompt}${repairNote}`,
+            `${buildDirectorPrompt(22000, false)}${repairNote}`
+          );
           if (repairedPass.plan && typeof repairedPass.plan === 'object') {
             plan = repairedPass.plan;
             modelUsed = repairedPass.modelUsed;
+            usedFallback = usedFallback || repairedPass.usedFallback;
           }
         } catch (repairErr: unknown) {
-          if (!isQuotaOrRateLimitError(repairErr)) {
+          if (!isQuotaOrRateLimitError(repairErr) && !isTransientOrUnavailableError(repairErr)) {
             throw repairErr;
           }
         }
@@ -1005,10 +1335,10 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa
         0
       );
       console.log(
-        `[AI Director] model=${modelUsed} vision=${Boolean(validViewportImage)} mode=${String(plan.mode)} script=${hasScript ? (plan.scriptCode as string).length : 0}ch spawns=${finalSpawns.length} deletes=${finalDeletes.length} customParts=${totalParts} keyframes=${totalKfs}`
+        `[AI Director] model=${modelUsed} fallback=${usedFallback} vision=${Boolean(validViewportImage)} mode=${String(plan.mode)} script=${hasScript ? (plan.scriptCode as string).length : 0}ch spawns=${finalSpawns.length} deletes=${finalDeletes.length} customParts=${totalParts} keyframes=${totalKfs}`
       );
 
-      res.json({ plan, modelUsed });
+      res.json({ plan, modelUsed, usedFallback });
     } catch (err: unknown) {
       const { status, message } = formatFriendlyGeminiError(err);
       console.warn(`[AI Director] HTTP ${status}: ${message}`);
@@ -1436,24 +1766,7 @@ Format JSON output:
   ]
 }`;
 
-      const { result: response, modelUsed } = await generateWithModelFallback(
-        (ai, model) =>
-          ai.models.generateContent({
-            model,
-            contents: [{ role: 'user', parts: [{ text: sbPrompt }] }],
-            config: {
-              responseMimeType: 'application/json',
-              ...(model === AI_MODEL
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                : { temperature: 0.6 }),
-            },
-          }),
-        'Storyboard AI'
-      );
-
-      const raw = (response.text || '').trim();
-      const cleaned = raw.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
-      const parsed = JSON.parse(cleaned) as {
+      let parsed: {
         projectTitle?: string;
         summary?: string;
         scenes?: Array<{
@@ -1464,6 +1777,46 @@ Format JSON output:
           visualPrompt?: string;
         }>;
       };
+      let modelUsed = '';
+
+      try {
+        if (getGeminiApiKeys().length === 0) {
+          throw Object.assign(new Error('No Gemini key'), { statusCode: 500 });
+        }
+        const gemRes = await generateWithModelFallback(
+          (ai, model) =>
+            ai.models.generateContent({
+              model,
+              contents: [{ role: 'user', parts: [{ text: sbPrompt }] }],
+              config: {
+                responseMimeType: 'application/json',
+                ...(model === AI_MODEL
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : { temperature: 0.6 }),
+              },
+            }),
+          'Storyboard AI'
+        );
+        const raw = (gemRes.result.text || '').trim();
+        parsed = extractJsonObject(raw) as typeof parsed;
+        modelUsed = gemRes.modelUsed;
+      } catch (gemErr: unknown) {
+        if (
+          !isQuotaOrRateLimitError(gemErr) &&
+          !isTransientOrUnavailableError(gemErr) &&
+          !isInvalidKeyOrAuthError(gemErr) &&
+          getGeminiApiKeys().length > 0
+        ) {
+          throw gemErr;
+        }
+        const ext = await callFreeExternalJsonModel(
+          'Kamu adalah sutradara storyboard 3D. Kembalikan 1 objek JSON murni saja.',
+          sbPrompt,
+          'Storyboard AI'
+        );
+        parsed = ext.json as typeof parsed;
+        modelUsed = ext.modelUsed;
+      }
 
       const validEnvs = new Set([
         'studio_dark',

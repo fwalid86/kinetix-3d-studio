@@ -27,6 +27,8 @@ export type AiActionScope = 'auto' | 'new_project' | 'current_project';
 
 export type AiGenerationStyle = 'auto' | 'script_rig' | 'fast_json';
 
+export type AiModelPreference = 'auto' | 'gemini_lite' | 'free_alt';
+
 export type MaterialPresetId = 'chrome' | 'gold' | 'glass' | 'carbon' | 'wood' | 'neon';
 
 export type CompositingPresetId = 'neutral' | 'cinema_warm' | 'neon_bloom' | 'noir' | 'reset';
@@ -490,10 +492,13 @@ export interface AiChatMessage {
   role: 'user' | 'assistant';
   text: string;
   summary?: string;
+  modelUsed?: string;
+  usedFallback?: boolean;
   error?: boolean;
   retryPrompt?: string;
   retryScope?: AiActionScope;
   retryStyle?: AiGenerationStyle;
+  retryModelPreference?: AiModelPreference;
   retryAttempt?: number;
   timestamp: number;
 }

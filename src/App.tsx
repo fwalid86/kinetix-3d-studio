@@ -250,6 +250,7 @@ import {
   AiChatMessage,
   AiDeleteObjectSpec,
   AiGenerationStyle,
+  AiModelPreference,
   AiRelativePlacementSpec,
   AiScenePlan,
   AiStudioActionId,
@@ -262,13 +263,17 @@ import {
   applyAiMeshOpsToObject,
   buildObjectFromAiSpec,
   compressViewportSnapshotDataUrl,
+  formatAiModelLabel,
+  loadAiModelPreference,
   requestAiScenePlan,
+  requestAiScenePlanWithMeta,
   sanitizeCharacterAction,
   sanitizeEnvironment,
   sanitizeKeyframes,
   sanitizeMaterialPatch,
   sanitizeScreenPreview,
   sanitizeVec3,
+  saveAiModelPreference,
   verifyAiScenePlan,
 } from './engine/aiDirectorClient';
 import {
@@ -582,6 +587,9 @@ export default function App() {
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
   const [aiActionScope, setAiActionScope] = useState<AiActionScope>('auto');
   const [aiGenerationStyle, setAiGenerationStyle] = useState<AiGenerationStyle>('auto');
+  const [aiModelPreference, setAiModelPreference] = useState<AiModelPreference>(() =>
+    loadAiModelPreference()
+  );
   const [audioPanelOpen, setAudioPanelOpen] = useState(false);
   const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
@@ -3829,10 +3837,16 @@ export default function App() {
     async (
       prompt: string,
       scopeOverride?: AiActionScope,
-      options?: { replaceMessageId?: string; styleOverride?: AiGenerationStyle; retryAttempt?: number }
+      options?: {
+        replaceMessageId?: string;
+        styleOverride?: AiGenerationStyle;
+        modelPreferenceOverride?: AiModelPreference;
+        retryAttempt?: number;
+      }
     ) => {
       const effectiveScope = scopeOverride ?? aiActionScope;
       const effectiveStyle = options?.styleOverride ?? aiGenerationStyle;
+      const effectiveModelPref = options?.modelPreferenceOverride ?? aiModelPreference;
       const currentAttempt = options?.retryAttempt ?? 1;
       const replaceId = options?.replaceMessageId;
 
@@ -3875,7 +3889,12 @@ export default function App() {
 
       try {
         let preViewportImg: AiViewportImagePayload | undefined;
-        if (aiVisualQaEnabled && nodesRef.current.length > 0 && viewportRef.current) {
+        if (
+          aiVisualQaEnabled &&
+          effectiveModelPref !== 'free_alt' &&
+          nodesRef.current.length > 0 &&
+          viewportRef.current
+        ) {
           const rawSnap = await viewportRef.current.captureCompositedDataUrl();
           preViewportImg = await compressViewportSnapshotDataUrl(rawSnap, 960, 0.76);
         }
@@ -3902,20 +3921,35 @@ export default function App() {
           activeStoryboardSceneId,
         });
 
-        const plan = await requestAiScenePlan(
+        const planRes = await requestAiScenePlanWithMeta(
           prompt,
           ctx,
           historyForRequest,
           effectiveScope,
           effectiveStyle,
-          preViewportImg
+          preViewportImg,
+          effectiveModelPref
         );
+        const plan = planRes.plan;
         let summary = applyAiScenePlan(plan, effectiveScope);
         if (Array.isArray(plan.ttsVoiceovers) && plan.ttsVoiceovers.length > 0) {
           void enqueueAiTtsVoiceovers(plan.ttsVoiceovers);
         }
 
-        if (aiVisualQaEnabled && plan.mode !== 'chat_only' && viewportRef.current) {
+        const isExternalFreeUsed =
+          Boolean(planRes.modelUsed) &&
+          (planRes.modelUsed!.startsWith('pollinations:') ||
+            planRes.modelUsed!.startsWith('groq:') ||
+            planRes.modelUsed!.startsWith('cerebras:') ||
+            planRes.modelUsed!.startsWith('openrouter:'));
+
+        if (
+          aiVisualQaEnabled &&
+          plan.mode !== 'chat_only' &&
+          viewportRef.current &&
+          effectiveModelPref !== 'free_alt' &&
+          !isExternalFreeUsed
+        ) {
           await new Promise<void>((resolve) =>
             window.requestAnimationFrame(() =>
               window.requestAnimationFrame(() => window.setTimeout(resolve, 80))
@@ -3991,10 +4025,19 @@ export default function App() {
             role: 'assistant',
             text: plan.reply || 'Selesai diterapkan ke studio.',
             summary: summary || undefined,
+            modelUsed: planRes.modelUsed,
+            usedFallback: planRes.usedFallback,
             timestamp: Date.now(),
           },
         ]);
-        if (summary) {
+        if (planRes.usedFallback && planRes.modelUsed) {
+          const label = formatAiModelLabel(planRes.modelUsed);
+          showToast(
+            summary
+              ? `AI Studio (${label}): ${summary}`
+              : `AI Studio beralih otomatis ke ${label}`
+          );
+        } else if (summary) {
           showToast(`AI Studio: ${summary}`);
         }
       } catch (err: unknown) {
@@ -4009,11 +4052,12 @@ export default function App() {
             retryPrompt: prompt,
             retryScope: effectiveScope,
             retryStyle: effectiveStyle,
+            retryModelPreference: effectiveModelPref,
             retryAttempt: currentAttempt,
             timestamp: Date.now(),
           },
         ]);
-        showToast('Permintaan AI gagal. Klik "Coba Lagi" di panel AI.');
+        showToast('Permintaan AI gagal. Coba "Pakai AI Gratis" atau "Coba Lagi" di panel AI.');
       } finally {
         setAiLoading(false);
         setAiLoadingPhase('generating');
@@ -4025,6 +4069,7 @@ export default function App() {
       aiActionScope,
       aiGenerationStyle,
       aiMessages,
+      aiModelPreference,
       aiVisualQaEnabled,
       applyAiScenePlan,
       cameraViewMode,
@@ -9766,11 +9811,17 @@ export default function App() {
         onChangeActionScope={setAiActionScope}
         generationStyle={aiGenerationStyle}
         onChangeGenerationStyle={setAiGenerationStyle}
+        modelPreference={aiModelPreference}
+        onChangeModelPreference={(pref) => {
+          setAiModelPreference(pref);
+          saveAiModelPreference(pref);
+        }}
         onSendPrompt={handleSendAiPrompt}
-        onRetryMessage={(messageId, prompt, scope, style, nextAttempt) =>
+        onRetryMessage={(messageId, prompt, scope, style, nextAttempt, modelPreferenceOverride) =>
           handleSendAiPrompt(prompt, scope, {
             replaceMessageId: messageId,
             styleOverride: style,
+            modelPreferenceOverride,
             retryAttempt: nextAttempt,
           })
         }
