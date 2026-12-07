@@ -85,6 +85,7 @@ export interface SceneNodeMeta {
   cameraTarget?: Vec3Tuple;
   cameraFov?: number;
   hasCustomGeometry?: boolean;
+  assetMaxDim?: number;
   animationClips?: string[];
   activeClip?: string;
   characterAction?: CharacterActionId;
@@ -105,6 +106,7 @@ export interface SceneNodeMeta {
   customCallout?: Callout3DConfig;
   customCounter?: Counter3DConfig;
   customFlowArrow?: FlowArrow3DConfig;
+  customPieChart?: PieChart3DConfig;
 }
 
 export type ProceduralGeometrySpec =
@@ -169,6 +171,31 @@ export interface FlowArrow3DConfig {
   style: FlowArrowStyleId;
   showHead: boolean;
   label?: string;
+}
+
+export interface PieChart3DSlice {
+  label: string;
+  value: number;
+  color: string;
+}
+
+export type PieChartHighlightMode = 'auto_cycle' | 'manual' | 'none';
+
+export interface PieChart3DConfig {
+  title: string;
+  slices: PieChart3DSlice[];
+  startTime: number;
+  drawDuration: number;
+  highlightMode: PieChartHighlightMode;
+  highlightDuration: number;
+  activeSliceIndex: number;
+  donutRatio: number; // 0 = full pie, 0.25..0.72 = donut hole
+  showPercentages: boolean;
+  showLegend: boolean;
+  accentColor: string;
+  bgColor: string;
+  textColor: string;
+  billboard: boolean;
 }
 
 export type CharacterActionId =
@@ -484,7 +511,7 @@ export interface AudioClip {
   muted: boolean;
   autoDuck?: boolean; // when kind === 'bgm', automatically lower volume while voiceover plays
   duckLevel?: number; // 0.05..0.8 multiplier during voiceover (default 0.22)
-  provider?: TtsProviderId | 'upload' | 'sfx_builtin';
+  provider?: TtsProviderId | 'upload' | 'sfx_builtin' | 'sfx_bundled' | 'online_sfx' | 'url_import';
   voiceName?: string;
   sourceText?: string;
 }

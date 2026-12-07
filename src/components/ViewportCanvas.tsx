@@ -30,9 +30,11 @@ import {
   DEFAULT_CALLOUT_CONFIG,
   DEFAULT_COUNTER_CONFIG,
   DEFAULT_FLOW_ARROW_CONFIG,
+  DEFAULT_PIE_CHART_CONFIG,
   updateAnimatedCounterAtTime,
   updateCallout3DTexture,
   updateFlowArrowAtTime,
+  updatePieChart3DAtTime,
 } from '../engine/explainerWidgets';
 import {
   applyAnimatedMaterialOverrides,
@@ -68,6 +70,7 @@ import { fillPaintTexture, paintStrokeAtUv } from '../engine/texturePaintEngine'
 
 export interface ViewportHandle {
   registerObject: (id: string, obj: THREE.Object3D, clips?: THREE.AnimationClip[]) => void;
+  setObjectAnimations: (id: string, clips: THREE.AnimationClip[]) => void;
   removeObject: (id: string) => void;
   setObjectParent: (
     childId: string,
@@ -905,7 +908,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               const n = pNodes[i];
               const isBillboard =
                 (n.assetKey === 'callout_3d' && (n.customCallout?.billboard ?? true)) ||
-                (n.assetKey === 'counter_3d' && (n.customCounter?.billboard ?? true));
+                (n.assetKey === 'counter_3d' && (n.customCounter?.billboard ?? true)) ||
+                (n.assetKey === 'pie_chart_3d' && (n.customPieChart?.billboard ?? true));
               if (isBillboard) {
                 const o = curEng.objectMap.get(n.id);
                 if (o) o.quaternion.copy(camera.quaternion);
@@ -1929,7 +1933,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               node.kind !== 'realistic' &&
                 node.assetKey !== 'callout_3d' &&
                 node.assetKey !== 'counter_3d' &&
-                node.assetKey !== 'flow_arrow_3d'
+                node.assetKey !== 'flow_arrow_3d' &&
+                node.assetKey !== 'pie_chart_3d'
             );
           }
 
@@ -1997,6 +2002,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           updateAnimatedCounterAtTime(obj, node.customCounter ?? DEFAULT_COUNTER_CONFIG, currentTime);
         } else if (node.assetKey === 'flow_arrow_3d' || node.customFlowArrow) {
           updateFlowArrowAtTime(obj, node.customFlowArrow ?? DEFAULT_FLOW_ARROW_CONFIG, currentTime);
+        } else if (node.assetKey === 'pie_chart_3d' || node.customPieChart) {
+          updatePieChart3DAtTime(obj, node.customPieChart ?? DEFAULT_PIE_CHART_CONFIG, currentTime);
         } else if (node.assetKey === 'realistic_tree_hd') {
           updateRealisticTreeWind(obj, currentTime, (node.position[0] + node.position[2]) * 0.7);
         }
@@ -2302,6 +2309,20 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.userRoot.add(obj);
         eng.objectMap.set(id, obj);
 
+        if (clips && clips.length > 0) {
+          const mixer = new THREE.AnimationMixer(obj);
+          const action = mixer.clipAction(clips[0]);
+          action.play();
+          eng.mixerMap.set(id, mixer);
+        }
+        eng.requestRender();
+      },
+      setObjectAnimations: (id, clips) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const obj = eng.objectMap.get(id);
+        if (!obj) return;
+        eng.mixerMap.delete(id);
         if (clips && clips.length > 0) {
           const mixer = new THREE.AnimationMixer(obj);
           const action = mixer.clipAction(clips[0]);
@@ -2789,7 +2810,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                     node.kind !== 'realistic' &&
                       node.assetKey !== 'callout_3d' &&
                       node.assetKey !== 'counter_3d' &&
-                      node.assetKey !== 'flow_arrow_3d'
+                      node.assetKey !== 'flow_arrow_3d' &&
+                      node.assetKey !== 'pie_chart_3d'
                   );
                 }
                 if (node.kind === 'camera') {
@@ -2844,6 +2866,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                 updateAnimatedCounterAtTime(obj, node.customCounter ?? DEFAULT_COUNTER_CONFIG, t);
               } else if (node.assetKey === 'flow_arrow_3d' || node.customFlowArrow) {
                 updateFlowArrowAtTime(obj, node.customFlowArrow ?? DEFAULT_FLOW_ARROW_CONFIG, t);
+              } else if (node.assetKey === 'pie_chart_3d' || node.customPieChart) {
+                updatePieChart3DAtTime(obj, node.customPieChart ?? DEFAULT_PIE_CHART_CONFIG, t);
               } else if (node.assetKey === 'realistic_tree_hd') {
                 updateRealisticTreeWind(obj, t, (node.position[0] + node.position[2]) * 0.7);
               }
@@ -2891,7 +2915,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             activeNodes.forEach((node) => {
               const isBillboard =
                 (node.assetKey === 'callout_3d' && (node.customCallout?.billboard ?? true)) ||
-                (node.assetKey === 'counter_3d' && (node.customCounter?.billboard ?? true));
+                (node.assetKey === 'counter_3d' && (node.customCounter?.billboard ?? true)) ||
+                (node.assetKey === 'pie_chart_3d' && (node.customPieChart?.billboard ?? true));
               if (isBillboard) {
                 const obj = eng.objectMap.get(node.id);
                 if (obj) obj.quaternion.copy(eng.camera.quaternion);

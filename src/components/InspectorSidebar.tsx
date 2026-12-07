@@ -20,6 +20,7 @@ import {
   Crosshair,
   Eye,
   Grid3X3,
+  Trash2,
 } from 'lucide-react';
 import {
   CharacterActionId,
@@ -42,6 +43,8 @@ import {
   DEFAULT_CALLOUT_CONFIG,
   DEFAULT_COUNTER_CONFIG,
   DEFAULT_FLOW_ARROW_CONFIG,
+  DEFAULT_PIE_CHART_CONFIG,
+  clonePieChartConfig,
 } from '../engine/explainerWidgets';
 import { SketchPad2D } from './SketchPad2D';
 import {
@@ -772,6 +775,291 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                         />
                         <span>Tampilkan Kepala Panah</span>
                       </label>
+                    </div>
+                  );
+                })()}
+
+                {(selectedNode.assetKey === 'pie_chart_3d' || selectedNode.customPieChart) && (() => {
+                  const cfg = clonePieChartConfig(selectedNode.customPieChart);
+                  const patchPie = (patch: Partial<typeof cfg>) =>
+                    onUpdateNodeMeta(selectedNode.id, {
+                      customPieChart: clonePieChartConfig({ ...cfg, ...patch }),
+                    });
+                  const totalVal = cfg.slices.reduce((acc, s) => acc + Math.max(0.01, s.value), 0);
+                  const sliceColors = ['#38bdf8', '#34d399', '#f59e0b', '#f472b6', '#a78bfa', '#fb7185'];
+                  return (
+                    <div className="p-3 rounded-lg bg-[#171c28] border border-emerald-500/35 space-y-2.5">
+                      <div className="font-semibold text-emerald-300 flex items-center justify-between">
+                        <span>Diagram Lingkar Animasi</span>
+                        <span className="text-[10px] font-mono text-emerald-400/80">
+                          {cfg.slices.length} bagian
+                        </span>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-slate-400">Judul Diagram</label>
+                        <input
+                          type="text"
+                          value={cfg.title}
+                          onChange={(e) => patchPie({ title: e.target.value })}
+                          className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 text-xs text-slate-100"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                          <span>Bagian Statistik</span>
+                          <button
+                            type="button"
+                            disabled={cfg.slices.length >= 6}
+                            onClick={() => {
+                              const idx = cfg.slices.length;
+                              patchPie({
+                                slices: [
+                                  ...cfg.slices,
+                                  {
+                                    label: `Bagian ${idx + 1}`,
+                                    value: 15,
+                                    color: sliceColors[idx % sliceColors.length],
+                                  },
+                                ],
+                              });
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-40 text-emerald-200 font-medium"
+                          >
+                            + Tambah
+                          </button>
+                        </div>
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                          {cfg.slices.map((sl, idx) => {
+                            const pct = Math.round((Math.max(0.01, sl.value) / totalVal) * 100);
+                            return (
+                              <div
+                                key={idx}
+                                className="flex items-center gap-1.5 p-1.5 rounded bg-[#0d1017] border border-white/10"
+                              >
+                                <input
+                                  type="color"
+                                  value={sl.color}
+                                  onChange={(e) => {
+                                    const next = cfg.slices.map((s, i) =>
+                                      i === idx ? { ...s, color: e.target.value } : s
+                                    );
+                                    patchPie({ slices: next });
+                                  }}
+                                  className="w-5 h-5 rounded bg-transparent cursor-pointer shrink-0"
+                                />
+                                <input
+                                  type="text"
+                                  value={sl.label}
+                                  onChange={(e) => {
+                                    const next = cfg.slices.map((s, i) =>
+                                      i === idx ? { ...s, label: e.target.value } : s
+                                    );
+                                    patchPie({ slices: next });
+                                  }}
+                                  className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-[#151a25] border border-white/10 text-[11px] text-slate-100"
+                                />
+                                <input
+                                  type="number"
+                                  min={0.1}
+                                  step={1}
+                                  value={sl.value}
+                                  onChange={(e) => {
+                                    const val = Math.max(0.1, Number(e.target.value) || 0.1);
+                                    const next = cfg.slices.map((s, i) =>
+                                      i === idx ? { ...s, value: val } : s
+                                    );
+                                    patchPie({ slices: next });
+                                  }}
+                                  className="w-12 px-1 py-0.5 rounded bg-[#151a25] border border-white/10 font-mono text-[11px] text-slate-100 text-right"
+                                />
+                                <span className="text-[10px] font-mono text-slate-400 w-8 text-right shrink-0">
+                                  {pct}%
+                                </span>
+                                {cfg.slices.length > 1 && (
+                                  <button
+                                    type="button"
+                                    title="Hapus Bagian"
+                                    onClick={() => {
+                                      const next = cfg.slices.filter((_, i) => i !== idx);
+                                      patchPie({
+                                        slices: next,
+                                        activeSliceIndex: Math.min(cfg.activeSliceIndex, next.length - 1),
+                                      });
+                                    }}
+                                    className="p-0.5 rounded hover:bg-rose-500/20 text-slate-500 hover:text-rose-300"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-slate-400">Penyorotan Bagian (Highlight)</label>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              ['auto_cycle', 'Otomatis'],
+                              ['manual', 'Manual'],
+                              ['none', 'Mati'],
+                            ] as const
+                          ).map(([modeId, modeLabel]) => (
+                            <button
+                              key={modeId}
+                              type="button"
+                              onClick={() => patchPie({ highlightMode: modeId })}
+                              className={`py-1 rounded text-[10px] font-medium border transition-colors ${
+                                cfg.highlightMode === modeId
+                                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                  : 'bg-[#0d1017] border-white/10 text-slate-300 hover:border-white/25'
+                              }`}
+                            >
+                              {modeLabel}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {cfg.highlightMode === 'auto_cycle' && (
+                        <label className="block space-y-1 text-[10px] text-slate-400">
+                          <div className="flex justify-between">
+                            <span>Durasi Menonjolkan Tiap Bagian</span>
+                            <span className="font-mono text-slate-200">{cfg.highlightDuration.toFixed(1)} dtk</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.6}
+                            max={5}
+                            step={0.1}
+                            value={cfg.highlightDuration}
+                            onChange={(e) => patchPie({ highlightDuration: Number(e.target.value) })}
+                            className="w-full accent-emerald-400"
+                          />
+                        </label>
+                      )}
+
+                      {cfg.highlightMode === 'manual' && (
+                        <label className="block space-y-1 text-[10px] text-slate-400">
+                          <span>Bagian yang Ditonjolkan</span>
+                          <select
+                            value={cfg.activeSliceIndex}
+                            onChange={(e) => patchPie({ activeSliceIndex: Number(e.target.value) })}
+                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 text-xs text-slate-100"
+                          >
+                            <option value={-1}>Tidak Ada</option>
+                            {cfg.slices.map((s, idx) => (
+                              <option key={idx} value={idx}>
+                                {idx + 1}. {s.label} ({Math.round((s.value / totalVal) * 100)}%)
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400">
+                        <label className="space-y-1">
+                          <span>Mulai Gambar (dtk)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.1}
+                            value={cfg.startTime}
+                            onChange={(e) => patchPie({ startTime: Math.max(0, Number(e.target.value) || 0) })}
+                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-slate-100"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Durasi Sapuan (dtk)</span>
+                          <input
+                            type="number"
+                            min={0.2}
+                            step={0.1}
+                            value={cfg.drawDuration}
+                            onChange={(e) => patchPie({ drawDuration: Math.max(0.2, Number(e.target.value) || 1) })}
+                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-slate-100"
+                          />
+                        </label>
+                      </div>
+
+                      <label className="block space-y-1 text-[10px] text-slate-400">
+                        <div className="flex justify-between">
+                          <span>Bentuk Donut ({cfg.donutRatio < 0.2 ? 'Pie Penuh' : `${Math.round(cfg.donutRatio * 100)}%`})</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={0.72}
+                          step={0.04}
+                          value={cfg.donutRatio}
+                          onChange={(e) => patchPie({ donutRatio: Number(e.target.value) })}
+                          className="w-full accent-emerald-400"
+                        />
+                      </label>
+
+                      <div className="grid grid-cols-3 gap-2 text-[10px] text-slate-400">
+                        <label className="space-y-1">
+                          <span>Aksen</span>
+                          <input
+                            type="color"
+                            value={cfg.accentColor}
+                            onChange={(e) => patchPie({ accentColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Latar</span>
+                          <input
+                            type="color"
+                            value={cfg.bgColor}
+                            onChange={(e) => patchPie({ bgColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span>Teks</span>
+                          <input
+                            type="color"
+                            value={cfg.textColor}
+                            onChange={(e) => patchPie({ textColor: e.target.value })}
+                            className="w-full h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="space-y-1 pt-0.5 text-[11px] text-slate-200">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cfg.showPercentages}
+                            onChange={(e) => patchPie({ showPercentages: e.target.checked })}
+                            className="accent-emerald-400"
+                          />
+                          <span>Tampilkan Persentase di Segmen</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cfg.showLegend}
+                            onChange={(e) => patchPie({ showLegend: e.target.checked })}
+                            className="accent-emerald-400"
+                          />
+                          <span>Tampilkan Panel Legenda</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cfg.billboard}
+                            onChange={(e) => patchPie({ billboard: e.target.checked })}
+                            className="accent-emerald-400"
+                          />
+                          <span>Selalu Hadap Kamera (Billboard)</span>
+                        </label>
+                      </div>
                     </div>
                   );
                 })()}

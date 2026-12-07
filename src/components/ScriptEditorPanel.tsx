@@ -34,6 +34,7 @@ const AUTOCOMPLETE_ITEMS: Array<{ trigger: string; insert: string; detail: strin
   { trigger: 'kx.addCallout', insert: "addCallout('JUDUL', 'Subjudul', { position: [0, 3, 0], accentColor: '#fbbf24' })", detail: 'Label callout 3D billboard' },
   { trigger: 'kx.addCounter', insert: "addCounter('TOTAL', 0, 100, { suffix: '%', startTime: 0, endTime: 3 })", detail: 'Counter angka animasi' },
   { trigger: 'kx.addFlowArrow', insert: "addFlowArrow({ length: 3.2, color: '#38bdf8', style: 'chevron', speed: 1.5, label: 'ALIRAN' })", detail: 'Panah alur animasi' },
+  { trigger: 'kx.addPieChart', insert: "addPieChart('STATISTIK', [{ label: 'A', value: 45, color: '#38bdf8' }, { label: 'B', value: 35, color: '#34d399' }, { label: 'C', value: 20, color: '#f59e0b' }], { position: [0, 1.5, 0] })", detail: 'Diagram lingkar animasi' },
   { trigger: 'kx.group', insert: "group('Grup_Baru', [])", detail: 'Kelompokkan objek dalam grup' },
   { trigger: 'kx.get', insert: "get('NamaObjek')", detail: 'Cari objek berdasarkan nama/id' },
   { trigger: 'kx.list', insert: 'list()', detail: 'Ambil daftar semua objek' },

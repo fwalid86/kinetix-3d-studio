@@ -9,6 +9,8 @@ import {
   EnvironmentPreset,
   FlowArrow3DConfig,
   Keyframe,
+  PieChart3DConfig,
+  PieChart3DSlice,
   SceneEffectsConfig,
   SceneNodeMeta,
   ScreenPreviewId,
@@ -29,9 +31,12 @@ import {
   DEFAULT_CALLOUT_CONFIG,
   DEFAULT_COUNTER_CONFIG,
   DEFAULT_FLOW_ARROW_CONFIG,
+  DEFAULT_PIE_CHART_CONFIG,
+  clonePieChartConfig,
   updateAnimatedCounterAtTime,
   updateCallout3DTexture,
   updateFlowArrowAtTime,
+  updatePieChart3DAtTime,
 } from './explainerWidgets';
 import { BuiltinSfxId, generateProceduralSfx } from './proceduralSfx';
 import { AiRelativeRelation } from '../types/aiDirector';
@@ -101,6 +106,7 @@ export interface ScriptAddOptions {
   callout?: Partial<Callout3DConfig>;
   counter?: Partial<Counter3DConfig>;
   flowArrow?: Partial<FlowArrow3DConfig>;
+  pieChart?: Partial<PieChart3DConfig>;
 }
 
 export interface ScriptKeyframeOptions {
@@ -692,6 +698,7 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'kx.addCallout(title, subtitle?, opts?)', desc: 'Tambah Label Callout 3D billboard' },
   { sig: 'kx.addCounter(label, start, end, opts?)', desc: 'Tambah Counter Angka Animasi' },
   { sig: 'kx.addFlowArrow({ length, color, style, speed, label })', desc: 'Tambah Panah Alur Animasi (chevron/dots/dashed)' },
+  { sig: 'kx.addPieChart(title, slices?, opts?)', desc: 'Tambah Diagram Lingkar Animasi (Pie/Donut + sorot tiap bagian)' },
   { sig: 'kx.setSubtitles([{ startTime, endTime, text }])', desc: 'Ganti seluruh daftar subtitle sekaligus' },
   { sig: 'kx.group(name, [obj1, obj2, ...])', desc: 'Kelompokkan objek dalam 1 grup hierarki' },
   { sig: 'obj.setPosition(x,y,z) / setWorldPosition(x,y,z) / setRotation / setScale', desc: 'Ubah transform lokal atau dunia secara fluent (chaining)' },
@@ -1138,6 +1145,7 @@ export function executeStudioScript(
       assetKey !== 'callout_3d' &&
       assetKey !== 'counter_3d' &&
       assetKey !== 'flow_arrow_3d' &&
+      assetKey !== 'pie_chart_3d' &&
       assetKey !== 'banner_2d'
     ) {
       applyMaterialConfigToObject(built.object, mat, host.isSoftwareGl, host.maxAniso, true);
@@ -1155,10 +1163,15 @@ export function executeStudioScript(
       assetKey === 'flow_arrow_3d' || opts.flowArrow
         ? { ...DEFAULT_FLOW_ARROW_CONFIG, ...(opts.flowArrow ?? {}) }
         : undefined;
+    const customPieChart: PieChart3DConfig | undefined =
+      assetKey === 'pie_chart_3d' || opts.pieChart
+        ? clonePieChartConfig(opts.pieChart)
+        : undefined;
 
     if (customCallout) updateCallout3DTexture(built.object, customCallout);
     if (customCounter) updateAnimatedCounterAtTime(built.object, customCounter, 0);
     if (customFlowArrow) updateFlowArrowAtTime(built.object, customFlowArrow, 0);
+    if (customPieChart) updatePieChart3DAtTime(built.object, customPieChart, 0);
 
     const node: SceneNodeMeta = {
       id,
@@ -1186,6 +1199,7 @@ export function executeStudioScript(
       customCallout,
       customCounter,
       customFlowArrow,
+      customPieChart,
     };
 
     if (opts.pivotOffset) {
@@ -1507,6 +1521,48 @@ export function executeStudioScript(
           ...(style ? { style } : {}),
           ...(showHead !== undefined ? { showHead } : {}),
           ...(label !== undefined ? { label } : {}),
+        },
+      });
+    },
+    addPieChart(
+      title: string,
+      slices?: PieChart3DSlice[],
+      opts: ScriptAddOptions & Partial<PieChart3DConfig> = {}
+    ) {
+      const {
+        startTime,
+        drawDuration,
+        highlightMode,
+        highlightDuration,
+        activeSliceIndex,
+        donutRatio,
+        showPercentages,
+        showLegend,
+        accentColor,
+        bgColor,
+        textColor,
+        billboard,
+        ...baseOpts
+      } = opts;
+      return addAsset('pie_chart_3d', {
+        name: opts.name || `Diagram: ${title.slice(0, 18)}`,
+        position: opts.position ?? [0, 1.4, 0],
+        ...baseOpts,
+        pieChart: {
+          title,
+          slices: Array.isArray(slices) && slices.length > 0 ? slices : DEFAULT_PIE_CHART_CONFIG.slices,
+          ...(startTime !== undefined ? { startTime } : {}),
+          ...(drawDuration !== undefined ? { drawDuration } : {}),
+          ...(highlightMode !== undefined ? { highlightMode } : {}),
+          ...(highlightDuration !== undefined ? { highlightDuration } : {}),
+          ...(activeSliceIndex !== undefined ? { activeSliceIndex } : {}),
+          ...(donutRatio !== undefined ? { donutRatio } : {}),
+          ...(showPercentages !== undefined ? { showPercentages } : {}),
+          ...(showLegend !== undefined ? { showLegend } : {}),
+          ...(accentColor ? { accentColor } : {}),
+          ...(bgColor ? { bgColor } : {}),
+          ...(textColor ? { textColor } : {}),
+          ...(billboard !== undefined ? { billboard } : {}),
         },
       });
     },

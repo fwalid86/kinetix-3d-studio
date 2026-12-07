@@ -32,6 +32,7 @@ import {
   createAnimatedCounterObject,
   createCallout3DObject,
   createFlowArrow3DObject,
+  createPieChart3DObject,
 } from './explainerWidgets';
 
 export interface SerializedMeshPart {
@@ -224,11 +225,20 @@ export function rebuildObjectFromProjectNode(
   if (meta.customFlowArrow || meta.assetKey === 'flow_arrow_3d') {
     return createFlowArrow3DObject(meta.customFlowArrow ?? {}, maxAnisotropy);
   }
+  if (meta.customPieChart || meta.assetKey === 'pie_chart_3d') {
+    return createPieChart3DObject(meta.customPieChart ?? {}, maxAnisotropy);
+  }
   if (meta.customBanner && meta.customBanner.title) {
     return createCustomBannerMesh(meta.customBanner, maxAnisotropy).object;
   }
   if (meta.assetKey === 'banner_2d') {
     return buildBuiltinObject('banner_2d', isSoftwareGl, maxAnisotropy).object;
+  }
+
+  if (meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry) {
+    const grp = new THREE.Group();
+    grp.name = meta.name || 'Model GLB';
+    return grp;
   }
 
   // Prefer serialized custom/edited/imported geometry when available

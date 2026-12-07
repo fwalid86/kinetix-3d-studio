@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
+import dns from 'dns/promises';
+import net from 'net';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
@@ -183,6 +185,7 @@ const VALID_BUILTIN_KEYS = new Set([
   'callout_3d',
   'counter_3d',
   'flow_arrow_3d',
+  'pie_chart_3d',
   'star_2d',
   'point_light',
   'spot_light',
@@ -287,7 +290,7 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
 - Explainer 3D: \`explainer_arrow_3d\`, \`explainer_callout_pin\`, \`explainer_route_arc\`, \`explainer_chart_bars\`, \`explainer_check_badge\`, \`explainer_earth_globe\`
 - World & Arsitektur: \`world_terrain\`, \`modern_villa\`, \`city_tower\`, \`lighthouse\`, \`wooden_cabin\`, \`sailboat\`, \`street_lamp\`, \`wind_turbine\`
 - Primitive & Group: \`group\`, \`box\`, \`sphere\`, \`cylinder\`, \`cone\`, \`torus\`, \`torus_knot\`, \`icosahedron\`, \`capsule\`
-- 2D & Widget: \`plane_2d\`, \`circle_2d\`, \`ring_2d\`, \`triangle_2d\`, \`rounded_rect_2d\`, \`banner_2d\`, \`callout_3d\`, \`counter_3d\`, \`flow_arrow_3d\`, \`star_2d\`
+- 2D & Widget: \`plane_2d\`, \`circle_2d\`, \`ring_2d\`, \`triangle_2d\`, \`rounded_rect_2d\`, \`banner_2d\`, \`callout_3d\`, \`counter_3d\`, \`flow_arrow_3d\`, \`pie_chart_3d\`, \`star_2d\`
 - Lampu & Kamera: \`point_light\`, \`spot_light\`, \`directional_light\`, \`area_light\`, \`director_camera\`
 
 ### Contoh Referensi \`scriptCode\` Artikulasi Berkualitas Tinggi (Helikopter Lepas Landas):
@@ -299,7 +302,7 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
 - **WAJIB UNTUK HAPUS OBJEK**: Jika pengguna meminta menghapus, menghilangkan, membuang, atau membersihkan objek di scene aktif:
   1. Gunakan \`mode: "modify_scene"\` (kecuali pengguna meminta membuat project baru).
   2. Isi \`"deleteObjects"\`: pakai \`targetId\` persis dari \`KONTEKS SCENE SAAT INI -> nodes[].id\` untuk objek spesifik; pakai \`targetName\` + \`"matchAll": true\` untuk menghapus banyak objek sejenis; pakai \`"targetSelected": true\` jika menyebut "yang dipilih / ini"; atau \`"deleteAll": true\` untuk menghapus semua objek di scene.
-- Untuk **2D Motion Graphics**: boleh pakai \`scriptCode\` dengan \`kx.add('banner_2d'|'callout_3d'|'counter_3d'|'flow_arrow_3d', ...)\` + \`kx.setEnvironment('studio_dark')\` + kamera depan \`[0, 1.8, 8.5]\` target \`[0, 1.8, 0]\` FOV 38.`;
+- Untuk **2D Motion Graphics**: boleh pakai \`scriptCode\` dengan \`kx.add('banner_2d'|'callout_3d'|'counter_3d'|'flow_arrow_3d'|'pie_chart_3d', ...)\` + \`kx.setEnvironment('studio_dark')\` + kamera depan \`[0, 1.8, 8.5]\` target \`[0, 1.8, 0]\` FOV 38.`;
 
 function isQuotaOrRateLimitError(err: unknown): boolean {
   const e = err as { status?: number; statusCode?: number; message?: string };
@@ -1147,6 +1150,356 @@ Format JSON output:
       const { status, message } = formatFriendlyGeminiError(err);
       console.warn(`[Storyboard AI] HTTP ${status}: ${message}`);
       res.status(status).json({ error: message });
+    }
+  });
+
+  // =========================================================================
+  // Online Free SFX Search (Wikimedia Commons CC0 / Public Domain) & Safe Audio URL Proxy
+  // =========================================================================
+  const isPrivateOrReservedIp = (ip: string): boolean => {
+    const clean = ip.trim().toLowerCase();
+    if (!clean) return true;
+    if (clean.startsWith('::ffff:')) {
+      return isPrivateOrReservedIp(clean.slice(7));
+    }
+    if (net.isIPv4(clean)) {
+      const parts = clean.split('.').map(Number);
+      if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+      const [a, b] = parts;
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a >= 224) return true;
+      return false;
+    }
+    if (net.isIPv6(clean)) {
+      if (clean === '::' || clean === '::1') return true;
+      if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('ff')) {
+        return true;
+      }
+      return false;
+    }
+    return true;
+  };
+
+  const validatePublicAudioUrl = async (rawUrl: string): Promise<URL> => {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      throw Object.assign(new Error('Format URL audio tidak valid.'), { statusCode: 400 });
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw Object.assign(new Error('URL harus memakai protokol http:// atau https://.'), { statusCode: 400 });
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      throw Object.assign(new Error('Host URL tidak diizinkan.'), { statusCode: 400 });
+    }
+    if (net.isIP(host) !== 0) {
+      if (isPrivateOrReservedIp(host)) {
+        throw Object.assign(new Error('Alamat IP lokal/privat tidak diizinkan.'), { statusCode: 400 });
+      }
+      return parsed;
+    }
+    let resolved: Array<{ address: string }>;
+    try {
+      resolved = await dns.lookup(host, { all: true });
+    } catch {
+      throw Object.assign(new Error('Domain URL tidak dapat ditemukan.'), { statusCode: 400 });
+    }
+    if (!resolved || resolved.length === 0 || resolved.some((r) => isPrivateOrReservedIp(r.address))) {
+      throw Object.assign(new Error('Alamat tujuan URL tidak diizinkan.'), { statusCode: 400 });
+    }
+    return parsed;
+  };
+
+  const fetchPublicAudioBuffer = async (
+    rawUrl: string,
+    maxBytes = 10 * 1024 * 1024
+  ): Promise<{ buffer: Buffer; mimeType: string }> => {
+    let currentUrl = (await validatePublicAudioUrl(rawUrl)).toString();
+    let finalRes: Response | null = null;
+
+    for (let hops = 0; hops < 4; hops++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      let res: Response;
+      try {
+        res = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Kinetix3DStudio/1.0 (https://commons.wikimedia.org)',
+            Accept: 'audio/*, application/ogg, */*;q=0.5',
+          },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) {
+          throw Object.assign(new Error('Redirect URL tidak valid.'), { statusCode: 502 });
+        }
+        const nextResolved = new URL(loc, currentUrl).toString();
+        currentUrl = (await validatePublicAudioUrl(nextResolved)).toString();
+        continue;
+      }
+      finalRes = res;
+      break;
+    }
+
+    if (!finalRes) {
+      throw Object.assign(new Error('Terlalu banyak redirect pada URL audio.'), { statusCode: 502 });
+    }
+    if (!finalRes.ok) {
+      throw Object.assign(new Error(`Gagal mengunduh audio (HTTP ${finalRes.status}).`), {
+        statusCode: finalRes.status >= 400 && finalRes.status < 500 ? finalRes.status : 502,
+      });
+    }
+
+    const contentLen = Number(finalRes.headers.get('content-length') || 0);
+    if (contentLen > maxBytes) {
+      throw Object.assign(new Error('Ukuran file audio terlalu besar (maksimal 10 MB).'), {
+        statusCode: 413,
+      });
+    }
+
+    const rawCt = (finalRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (rawCt === 'audio/midi' || rawCt === 'audio/mid' || rawCt === 'audio/x-midi') {
+      throw Object.assign(new Error('Format MIDI tidak didukung oleh browser.'), { statusCode: 400 });
+    }
+
+    const lowerPath = new URL(currentUrl).pathname.toLowerCase();
+    const extMimeMap: Array<[string, string]> = [
+      ['.mp3', 'audio/mpeg'],
+      ['.wav', 'audio/wav'],
+      ['.ogg', 'audio/ogg'],
+      ['.oga', 'audio/ogg'],
+      ['.flac', 'audio/flac'],
+      ['.m4a', 'audio/mp4'],
+      ['.aac', 'audio/aac'],
+      ['.webm', 'audio/webm'],
+    ];
+    const matchedExt = extMimeMap.find(([ext]) => lowerPath.endsWith(ext));
+    const isAudioContentType =
+      rawCt.startsWith('audio/') ||
+      rawCt === 'application/ogg' ||
+      rawCt === 'video/ogg' ||
+      ((rawCt === '' || rawCt === 'application/octet-stream') && Boolean(matchedExt));
+
+    if (!isAudioContentType) {
+      throw Object.assign(
+        new Error('URL bukan file audio yang didukung (gunakan MP3, WAV, OGG, M4A, atau FLAC).'),
+        { statusCode: 400 }
+      );
+    }
+
+    const reader = finalRes.body?.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    if (reader) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw Object.assign(new Error('Ukuran file audio melebihi batas 10 MB.'), {
+              statusCode: 413,
+            });
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+    } else {
+      const buf = Buffer.from(await finalRes.arrayBuffer());
+      if (buf.byteLength > maxBytes) {
+        throw Object.assign(new Error('Ukuran file audio melebihi batas 10 MB.'), {
+          statusCode: 413,
+        });
+      }
+      chunks.push(buf);
+    }
+
+    const audioBuf = Buffer.concat(chunks);
+    if (audioBuf.byteLength === 0) {
+      throw Object.assign(new Error('File audio dari URL kosong.'), { statusCode: 502 });
+    }
+
+    const normalizedMime =
+      rawCt === 'application/ogg' || rawCt === 'video/ogg'
+        ? 'audio/ogg'
+        : rawCt === 'audio/x-wav'
+        ? 'audio/wav'
+        : rawCt.startsWith('audio/')
+        ? rawCt
+        : matchedExt?.[1] || 'audio/mpeg';
+
+    return { buffer: audioBuf, mimeType: normalizedMime };
+  };
+
+  app.get('/api/sfx/search', async (req, res) => {
+    try {
+      const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (!rawQ) {
+        res.status(400).json({ error: 'Kata kunci pencarian SFX tidak boleh kosong.' });
+        return;
+      }
+      const cleanQ = rawQ.replace(/[^\p{L}\p{N}\s_-]/gu, ' ').trim().slice(0, 80);
+      if (!cleanQ) {
+        res.status(400).json({ error: 'Kata kunci tidak valid.' });
+        return;
+      }
+
+      const queryCommons = async (searchExpr: string, limit = 16) => {
+        const apiUrl = new URL('https://commons.wikimedia.org/w/api.php');
+        apiUrl.searchParams.set('action', 'query');
+        apiUrl.searchParams.set('generator', 'search');
+        apiUrl.searchParams.set('gsrsearch', searchExpr);
+        apiUrl.searchParams.set('gsrnamespace', '6');
+        apiUrl.searchParams.set('gsrlimit', String(limit));
+        apiUrl.searchParams.set('prop', 'imageinfo');
+        apiUrl.searchParams.set('iiprop', 'url|mime|size|mediatype|extmetadata');
+        apiUrl.searchParams.set('format', 'json');
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const r = await fetch(apiUrl.toString(), {
+            signal: controller.signal,
+            headers: {
+              'User-Agent': 'Kinetix3DStudio/1.0 (https://commons.wikimedia.org)',
+            },
+          });
+          if (!r.ok) {
+            throw new Error(`Wikimedia API HTTP ${r.status}`);
+          }
+          const data = (await r.json()) as {
+            query?: {
+              pages?: Record<
+                string,
+                {
+                  pageid?: number;
+                  title?: string;
+                  index?: number;
+                  imageinfo?: Array<{
+                    url?: string;
+                    descriptionurl?: string;
+                    mime?: string;
+                    size?: number;
+                    duration?: number;
+                    mediatype?: string;
+                    extmetadata?: {
+                      LicenseShortName?: { value?: string };
+                    };
+                  }>;
+                }
+              >;
+            };
+          };
+          return Object.values(data.query?.pages ?? {});
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      // First try Sound_effects category, then widen to general audio files
+      let pages = await queryCommons(`filetype:audio incategory:"Sound_effects" ${cleanQ}`, 16);
+      if (pages.length < 4) {
+        const broader = await queryCommons(`filetype:audio ${cleanQ}`, 18);
+        const seen = new Set(pages.map((p) => p.pageid));
+        for (const p of broader) {
+          if (!seen.has(p.pageid)) {
+            pages.push(p);
+            seen.add(p.pageid);
+          }
+        }
+      }
+
+      const disallowedExts = ['.mid', '.midi', '.kar'];
+      const results = pages
+        .map((p) => {
+          const info = p.imageinfo?.[0];
+          const url = info?.url || '';
+          const mime = (info?.mime || '').toLowerCase();
+          const size = Number(info?.size || 0);
+          const duration = Number(info?.duration || 0);
+          if (!url || info?.mediatype !== 'AUDIO') return null;
+          if (mime.includes('midi') || disallowedExts.some((e) => url.toLowerCase().includes(e))) {
+            return null;
+          }
+          if (size <= 0 || size > 10 * 1024 * 1024) return null;
+
+          const rawFileName = (p.title || '').replace(/^File:/i, '');
+          if (/^[a-z]{2}(-[a-z]{2,4})?-/i.test(rawFileName)) {
+            return null;
+          }
+          const cleanTitle = (p.title || 'Efek Suara')
+            .replace(/^File:/i, '')
+            .replace(/\.[a-z0-9]{2,5}$/i, '')
+            .replace(/[_-]+/g, ' ')
+            .trim();
+          const rawLicense = info?.extmetadata?.LicenseShortName?.value || '';
+          const license = rawLicense.replace(/<[^>]*>/g, '').trim();
+
+          return {
+            id: String(p.pageid ?? cleanTitle),
+            title: cleanTitle,
+            url,
+            descriptionUrl: info?.descriptionurl,
+            duration: Number.isFinite(duration) && duration > 0 ? Number(duration.toFixed(2)) : 0,
+            size,
+            mime,
+            license: license || 'Wikimedia Commons',
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .sort((a, b) => {
+          // Prefer concise SFX clips (<= 20s) over long recordings
+          const aShort = a.duration > 0 && a.duration <= 20 ? 0 : 1;
+          const bShort = b.duration > 0 && b.duration <= 20 ? 0 : 1;
+          if (aShort !== bShort) return aShort - bShort;
+          return (a.duration || 999) - (b.duration || 999);
+        })
+        .slice(0, 12);
+
+      res.json({ results });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal mencari SFX online.';
+      console.warn('[SFX Search Error]', msg);
+      res.status(502).json({ error: `Gagal mengambil daftar SFX dari internet: ${msg}` });
+    }
+  });
+
+  app.post('/api/audio/fetch-url', async (req, res) => {
+    try {
+      const { url } = req.body ?? {};
+      if (typeof url !== 'string' || !url.trim()) {
+        res.status(400).json({ error: 'URL audio tidak boleh kosong.' });
+        return;
+      }
+      const { buffer, mimeType } = await fetchPublicAudioBuffer(url);
+      res.json({
+        audioBase64: buffer.toString('base64'),
+        mimeType,
+      });
+    } catch (err: unknown) {
+      const e = err as { statusCode?: number; message?: string };
+      const status = e?.statusCode && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 502;
+      res.status(status).json({ error: e?.message || 'Gagal mengunduh audio dari internet.' });
     }
   });
 

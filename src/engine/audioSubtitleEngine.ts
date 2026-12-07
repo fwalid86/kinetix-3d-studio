@@ -137,6 +137,50 @@ export async function generateTtsAudio(params: {
   };
 }
 
+export interface OnlineSfxResult {
+  id: string;
+  title: string;
+  url: string;
+  descriptionUrl?: string;
+  duration: number;
+  size: number;
+  mime: string;
+  license?: string;
+}
+
+export async function searchOnlineSfx(query: string): Promise<OnlineSfxResult[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const res = await fetch(`/api/sfx/search?q=${encodeURIComponent(q)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal mencari efek suara online (HTTP ${res.status}).`);
+  }
+  return Array.isArray(data?.results) ? (data.results as OnlineSfxResult[]) : [];
+}
+
+export async function importAudioFromUrl(
+  url: string
+): Promise<{ dataUrl: string; mimeType: string; duration: number }> {
+  const res = await fetch('/api/audio/fetch-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: url.trim() }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal mengunduh audio dari URL (HTTP ${res.status}).`);
+  }
+  const mimeType = typeof data.mimeType === 'string' && data.mimeType ? data.mimeType : 'audio/mpeg';
+  const dataUrl = `data:${mimeType};base64,${data.audioBase64}`;
+  const buffer = await decodeAudioDataUrl(dataUrl);
+  return {
+    dataUrl,
+    mimeType,
+    duration: Number(buffer.duration.toFixed(2)),
+  };
+}
+
 const decodedCache = new Map<string, AudioBuffer>();
 
 export async function decodeAudioDataUrl(dataUrl: string): Promise<AudioBuffer> {

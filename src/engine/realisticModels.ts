@@ -3,6 +3,7 @@ import {
   createAnimatedCounterObject,
   createCallout3DObject,
   createFlowArrow3DObject,
+  createPieChart3DObject,
 } from './explainerWidgets';
 import { AssetCatalogItem, StudioMaterialConfig, StudioPluginAssetDef } from '../types/studio';
 import {
@@ -199,6 +200,7 @@ export const BUILTIN_ASSET_CATALOG: AssetCatalogItem[] = [
   { key: 'callout_3d', name: 'Label Callout 3D', category: 'shape2d', description: 'Label anotasi 3D dengan panah penunjuk yang selalu menghadap kamera' },
   { key: 'counter_3d', name: 'Counter Angka Animasi', category: 'shape2d', description: 'Widget angka naik/turun otomatis (0%→85%, tahun, Rp) sinkron timeline' },
   { key: 'flow_arrow_3d', name: 'Panah Alur Animasi', category: 'shape2d', description: 'Panah/garis aliran chevron/titik bergerak sinkron timeline untuk explainer' },
+  { key: 'pie_chart_3d', name: 'Diagram Lingkar Animasi', category: 'shape2d', description: 'Grafik pie/donut animasi yang menonjolkan setiap bagian statistik secara bergantian' },
   { key: 'star_2d', name: 'Bintang 2D / 3D', category: 'shape2d', description: 'Bintang vektor yang bisa diekstrusi' },
   // Lights & Cameras
   { key: 'point_light', name: 'Point Light', category: 'light', description: 'Sumber cahaya titik omnidirectional' },
@@ -1767,6 +1769,13 @@ export function buildBuiltinObject(
 
   if (key === 'flow_arrow_3d') {
     const obj = createFlowArrow3DObject({}, maxAnisotropy);
+    matConfig.doubleSided = true;
+    matConfig.color = '#ffffff';
+    return { object: obj, defaultMat: matConfig };
+  }
+
+  if (key === 'pie_chart_3d') {
+    const obj = createPieChart3DObject({}, maxAnisotropy);
     matConfig.doubleSided = true;
     matConfig.color = '#ffffff';
     return { object: obj, defaultMat: matConfig };

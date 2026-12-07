@@ -145,9 +145,12 @@ import {
   DEFAULT_CALLOUT_CONFIG,
   DEFAULT_COUNTER_CONFIG,
   DEFAULT_FLOW_ARROW_CONFIG,
+  DEFAULT_PIE_CHART_CONFIG,
+  clonePieChartConfig,
   updateAnimatedCounterAtTime,
   updateCallout3DTexture,
   updateFlowArrowAtTime,
+  updatePieChart3DAtTime,
 } from './engine/explainerWidgets';
 import {
   KinetixProjectData,
@@ -168,6 +171,10 @@ import {
   importProjectZipBundle,
 } from './engine/projectZipBundle';
 import { HomeScreen } from './components/HomeScreen';
+import {
+  ProjectLoadingOverlay,
+  ProjectLoadingState,
+} from './components/ProjectLoadingOverlay';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import {
   PersonalAssetItem,
@@ -495,6 +502,8 @@ export default function App() {
   const currentTimeRef = useRef(0);
   const lastAudioTimeRef = useRef(0);
   const sampleLoadSeqRef = useRef(0);
+  const projectLoadDismissTimerRef = useRef<number | null>(null);
+  const [projectLoading, setProjectLoading] = useState<ProjectLoadingState | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [webglCaps, setWebglCaps] = useState({ isSoftwareGl: false, maxAniso: 4 });
 
@@ -700,6 +709,7 @@ export default function App() {
         customCallout: assetKey === 'callout_3d' ? { ...DEFAULT_CALLOUT_CONFIG } : undefined,
         customCounter: assetKey === 'counter_3d' ? { ...DEFAULT_COUNTER_CONFIG } : undefined,
         customFlowArrow: assetKey === 'flow_arrow_3d' ? { ...DEFAULT_FLOW_ARROW_CONFIG } : undefined,
+        customPieChart: assetKey === 'pie_chart_3d' ? clonePieChartConfig() : undefined,
         keyframes: customKeyframes || [],
       };
 
@@ -718,6 +728,273 @@ export default function App() {
     [plugins, webglCaps]
   );
 
+  const clearProjectLoadDismissTimer = useCallback(() => {
+    if (projectLoadDismissTimerRef.current !== null) {
+      window.clearTimeout(projectLoadDismissTimerRef.current);
+      projectLoadDismissTimerRef.current = null;
+    }
+  }, []);
+
+  const dismissProjectLoading = useCallback(() => {
+    clearProjectLoadDismissTimer();
+    setProjectLoading(null);
+  }, [clearProjectLoadDismissTimer]);
+
+  const finishProjectLoading = useCallback(
+    (
+      loadSeq: number,
+      title: string,
+      totalAssets: number,
+      hadErrors = false,
+      downloadedBytes?: number,
+      totalBytes?: number
+    ) => {
+      if (sampleLoadSeqRef.current !== loadSeq) return;
+      clearProjectLoadDismissTimer();
+      window.requestAnimationFrame(() => {
+        if (sampleLoadSeqRef.current !== loadSeq) return;
+        setProjectLoading({
+          loadSeq,
+          title,
+          phaseLabel: hadErrors
+            ? 'Proyek dimuat (sebagian aset gagal)'
+            : 'Proyek siap dijalankan!',
+          detailLabel:
+            totalAssets > 0
+              ? `${totalAssets} model 3D & animasi aktif di viewport`
+              : 'Geometri, kamera, & timeline aktif',
+          percent: 100,
+          completedAssets: totalAssets,
+          totalAssets,
+          downloadedBytes,
+          totalBytes,
+          status: 'completed',
+        });
+        projectLoadDismissTimerRef.current = window.setTimeout(() => {
+          projectLoadDismissTimerRef.current = null;
+          setProjectLoading((curr) =>
+            curr && curr.loadSeq === loadSeq ? null : curr
+          );
+        }, 420);
+      });
+    },
+    [clearProjectLoadDismissTimer]
+  );
+
+  const hydrateBundledGlbNode = useCallback(
+    (
+      nodeId: string,
+      assetUrl: string,
+      targetMaxDim: number | undefined,
+      loadSeq: number,
+      options?: {
+        materialOverride?: Partial<StudioMaterialConfig>;
+        defaultMat?: StudioMaterialConfig;
+        onDownloadProgress?: (ratio: number, loadedBytes: number, totalBytes: number) => void;
+        onPhaseChange?: (phase: 'downloading' | 'parsing') => void;
+      }
+    ): Promise<boolean> => {
+      return importThreeAssetFromUrl(assetUrl, {
+        targetMaxDim: targetMaxDim ?? 12,
+        onDownloadProgress: options?.onDownloadProgress,
+        onPhaseChange: options?.onPhaseChange,
+      })
+        .then((res) => {
+          if (sampleLoadSeqRef.current !== loadSeq) return false;
+          const vp = viewportRef.current;
+          if (!vp) return false;
+          const hostObj = vp.getObject(nodeId);
+          if (!hostObj) return false;
+          hostObj.add(res.object);
+          if (options?.materialOverride && options?.defaultMat) {
+            applyMaterialConfigToObject(
+              res.object,
+              { ...options.defaultMat, ...options.materialOverride },
+              webglCaps.isSoftwareGl,
+              webglCaps.maxAniso,
+              true
+            );
+          }
+          if (res.clips.length > 0) {
+            vp.setObjectAnimations(nodeId, res.clips);
+            setNodes((prev) =>
+              prev.map((n) =>
+                n.id === nodeId
+                  ? { ...n, animationClips: res.clips.map((c) => c.name || 'Animasi') }
+                  : n
+              )
+            );
+          } else {
+            vp.requestRender();
+          }
+          return true;
+        })
+        .catch((err) => {
+          if (sampleLoadSeqRef.current === loadSeq) {
+            console.warn('[Bundled GLB Load Error]', assetUrl, err);
+          }
+          return false;
+        });
+    },
+    [webglCaps]
+  );
+
+  const runProjectLoadProgress = useCallback(
+    (
+      loadSeq: number,
+      title: string,
+      nodeCount: number,
+      durationSec: number,
+      pendingGlbTasks: Array<{
+        nodeId: string;
+        assetUrl: string;
+        assetName: string;
+        targetMaxDim?: number;
+        materialOverride?: Partial<StudioMaterialConfig>;
+        defaultMat?: StudioMaterialConfig;
+      }>
+    ) => {
+      clearProjectLoadDismissTimer();
+
+      if (pendingGlbTasks.length === 0) {
+        setProjectLoading({
+          loadSeq,
+          title,
+          phaseLabel: 'Membangun geometri & material 3D...',
+          detailLabel: `${nodeCount} objek · ${durationSec}s timeline`,
+          percent: 25,
+          completedAssets: 0,
+          totalAssets: 0,
+          status: 'loading',
+        });
+        window.setTimeout(() => {
+          if (sampleLoadSeqRef.current !== loadSeq) return;
+          setProjectLoading({
+            loadSeq,
+            title,
+            phaseLabel: 'Menyelaraskan kamera & timeline...',
+            detailLabel: `${nodeCount} objek · menyiapkan render viewport`,
+            percent: 72,
+            completedAssets: 0,
+            totalAssets: 0,
+            status: 'loading',
+          });
+        }, 110);
+        window.setTimeout(() => {
+          finishProjectLoading(loadSeq, title, 0);
+        }, 230);
+        return;
+      }
+
+      const total = pendingGlbTasks.length;
+      const ratios = new Float32Array(total);
+      const urlByteMap = new Map<string, { loaded: number; total: number }>();
+      let completedCount = 0;
+      let errorCount = 0;
+      let lastCommittedPercent = 16;
+      let latestPhaseLabel = 'Mengunduh & mendekode aset 3D (.glb)...';
+      let latestDetailLabel = `Mempersiapkan ${total} model 3D...`;
+
+      const computeBytes = () => {
+        let downloaded = 0;
+        let expected = 0;
+        urlByteMap.forEach((v) => {
+          downloaded += v.loaded;
+          expected += v.total;
+        });
+        return { downloaded, expected };
+      };
+
+      const commitProgress = (force = false) => {
+        if (sampleLoadSeqRef.current !== loadSeq) return;
+        let sum = 0;
+        for (let i = 0; i < total; i++) sum += ratios[i];
+        const avg = sum / total;
+        const nextPercent = Math.min(98, Math.max(16, Math.round(16 + avg * 82)));
+        if (!force && nextPercent <= lastCommittedPercent) return;
+        lastCommittedPercent = nextPercent;
+        const { downloaded, expected } = computeBytes();
+        setProjectLoading({
+          loadSeq,
+          title,
+          phaseLabel: latestPhaseLabel,
+          detailLabel: latestDetailLabel,
+          percent: nextPercent,
+          completedAssets: completedCount,
+          totalAssets: total,
+          downloadedBytes: expected > 0 ? downloaded : undefined,
+          totalBytes: expected > 0 ? expected : undefined,
+          status: 'loading',
+        });
+      };
+
+      setProjectLoading({
+        loadSeq,
+        title,
+        phaseLabel: latestPhaseLabel,
+        detailLabel: latestDetailLabel,
+        percent: 16,
+        completedAssets: 0,
+        totalAssets: total,
+        status: 'loading',
+      });
+
+      const taskPromises = pendingGlbTasks.map((task, idx) =>
+        hydrateBundledGlbNode(task.nodeId, task.assetUrl, task.targetMaxDim, loadSeq, {
+          materialOverride: task.materialOverride,
+          defaultMat: task.defaultMat,
+          onDownloadProgress: (ratio, loadedBytes, totalBytes) => {
+            if (sampleLoadSeqRef.current !== loadSeq) return;
+            urlByteMap.set(task.assetUrl, { loaded: loadedBytes, total: totalBytes });
+            const weighted = Math.min(0.82, ratio * 0.82);
+            if (weighted > ratios[idx]) {
+              ratios[idx] = weighted;
+            }
+            latestPhaseLabel = 'Mengunduh model 3D (.glb)...';
+            latestDetailLabel = `Mengunduh: ${task.assetName}`;
+            commitProgress(false);
+          },
+          onPhaseChange: (phase) => {
+            if (sampleLoadSeqRef.current !== loadSeq) return;
+            if (phase === 'parsing') {
+              ratios[idx] = Math.max(ratios[idx], 0.88);
+              latestPhaseLabel = 'Mendekode geometri & tekstur 3D...';
+              latestDetailLabel = `Memproses: ${task.assetName}`;
+              commitProgress(true);
+            }
+          },
+        }).then((ok) => {
+          if (sampleLoadSeqRef.current !== loadSeq) return;
+          ratios[idx] = 1;
+          completedCount += 1;
+          if (!ok) errorCount += 1;
+          latestPhaseLabel =
+            completedCount < total
+              ? 'Memuat aset 3D ke scene...'
+              : 'Menyelesaikan render scene 3D...';
+          latestDetailLabel = ok
+            ? `Selesai: ${task.assetName} (${completedCount}/${total})`
+            : `Lewati aset bermasalah: ${task.assetName}`;
+          commitProgress(true);
+        })
+      );
+
+      void Promise.all(taskPromises).then(() => {
+        if (sampleLoadSeqRef.current !== loadSeq) return;
+        const { downloaded, expected } = computeBytes();
+        finishProjectLoading(
+          loadSeq,
+          title,
+          total,
+          errorCount > 0,
+          expected > 0 ? downloaded : undefined,
+          expected > 0 ? expected : undefined
+        );
+      });
+    },
+    [clearProjectLoadDismissTimer, finishProjectLoading, hydrateBundledGlbNode]
+  );
+
   // Load any Sample Project with Dynamic Camera Choreography
   const loadSampleProject = useCallback(
     (projectId: SampleProjectId) => {
@@ -725,6 +1002,7 @@ export default function App() {
       const bp = SAMPLE_PROJECTS.find((p) => p.id === projectId);
       if (!vp || !bp) return;
 
+      const loadSeq = ++sampleLoadSeqRef.current;
       vp.clearScene();
       setStagedPoseNodeIds([]);
       setStagedMaterialNodeIds([]);
@@ -732,17 +1010,27 @@ export default function App() {
       const refToNodeId = new Map<string, string>();
       const pendingParents: Array<{ childId: string; parentRefId: string }> = [];
       const pendingLookAts: Array<{ nodeId: string; targetRefId: string }> = [];
+      const pendingGlbTasks: Array<{
+        nodeId: string;
+        assetUrl: string;
+        assetName: string;
+        targetMaxDim?: number;
+        materialOverride?: Partial<StudioMaterialConfig>;
+        defaultMat?: StudioMaterialConfig;
+      }> = [];
       let camNodeId: string | null = null;
 
       bp.items.forEach((item) => {
         const isGroup = item.kind === 'group' || item.assetKey === 'group';
-        const built = isGroup
-          ? {
-              object: new THREE.Group(),
-              defaultMat: { ...DEFAULT_MATERIAL_CONFIG },
-            }
-          : buildBuiltinObject(item.assetKey, webglCaps.isSoftwareGl, webglCaps.maxAniso);
-        if (isGroup) built.object.name = item.name;
+        const isBundledGlb = Boolean(item.assetUrl);
+        const built =
+          isGroup || isBundledGlb
+            ? {
+                object: new THREE.Group(),
+                defaultMat: { ...DEFAULT_MATERIAL_CONFIG },
+              }
+            : buildBuiltinObject(item.assetKey, webglCaps.isSoftwareGl, webglCaps.maxAniso);
+        if (isGroup || isBundledGlb) built.object.name = item.name;
         const id = makeId('obj');
         if (item.refId) refToNodeId.set(item.refId, id);
         if (item.pivotOffset) {
@@ -754,7 +1042,7 @@ export default function App() {
         const nextMat: StudioMaterialConfig = item.materialOverride
           ? { ...built.defaultMat, ...item.materialOverride }
           : built.defaultMat;
-        if (item.materialOverride && !isGroup) {
+        if (item.materialOverride && !isGroup && !isBundledGlb) {
           applyMaterialConfigToObject(
             built.object,
             nextMat,
@@ -849,6 +1137,16 @@ export default function App() {
         }
 
         vp.registerObject(id, built.object);
+        if (item.assetUrl) {
+          pendingGlbTasks.push({
+            nodeId: id,
+            assetUrl: item.assetUrl,
+            assetName: item.name,
+            targetMaxDim: item.targetMaxDim,
+            materialOverride: item.materialOverride,
+            defaultMat: built.defaultMat,
+          });
+        }
 
         const kfs: Keyframe[] = item.keyframes.map((k, idx) => ({
           ...k,
@@ -860,6 +1158,7 @@ export default function App() {
           name: item.name,
           kind: item.kind,
           assetKey: item.assetKey,
+          assetMaxDim: item.targetMaxDim,
           visible: true,
           locked: item.locked ?? false,
           position: item.position,
@@ -927,7 +1226,6 @@ export default function App() {
       setDuration(bp.duration);
       setCurrentTime(0);
 
-      const loadSeq = ++sampleLoadSeqRef.current;
       const immediateAudio: AudioClip[] = [];
       if (bp.audioPresets?.bgm) {
         const bgmSpec = bp.audioPresets.bgm;
@@ -1059,9 +1357,10 @@ export default function App() {
         setCameraViewMode(camNodeId ? 'director' : 'orbit');
         setIsPlaying(true);
       }
+      runProjectLoadProgress(loadSeq, bp.title, builtNodes.length, bp.duration, pendingGlbTasks);
       showToast(`Memuat proyek "${bp.title}"`);
     },
-    [webglCaps, showToast]
+    [webglCaps, showToast, runProjectLoadProgress]
   );
 
   const syncLightObjectProps = useCallback(
@@ -1131,8 +1430,11 @@ export default function App() {
           subtitleConfig,
           nodes: nodes.map((meta) => {
             const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
+            const isBundledGlb =
+              meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry;
             const needsParts =
               !isBanner &&
+              !isBundledGlb &&
               (meta.hasCustomGeometry ||
                 meta.kind === 'custom_mesh' ||
                 meta.kind === 'shape2d' ||
@@ -1338,8 +1640,11 @@ export default function App() {
               subtitleConfig: scriptSubConfig,
               nodes: scriptNodes.map((meta) => {
                 const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
+                const isBundledGlb =
+                  meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry;
                 const needsParts =
                   !isBanner &&
+                  !isBundledGlb &&
                   (meta.hasCustomGeometry ||
                     meta.kind === 'custom_mesh' ||
                     meta.kind === 'shape2d' ||
@@ -2017,8 +2322,11 @@ export default function App() {
           subtitleConfig,
           nodes: workingNodes.map((meta) => {
             const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
+            const isBundledGlb =
+              meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry;
             const needsParts =
               !isBanner &&
+              !isBundledGlb &&
               (meta.hasCustomGeometry ||
                 meta.kind === 'custom_mesh' ||
                 meta.kind === 'shape2d' ||
@@ -2236,8 +2544,11 @@ export default function App() {
       const vp = viewportRef.current;
       const serializedNodes = nodes.map((meta) => {
         const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
+        const isBundledGlb =
+          meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry;
         const needsParts =
           !isBanner &&
+          !isBundledGlb &&
           (meta.hasCustomGeometry ||
             meta.kind === 'custom_mesh' ||
             meta.kind === 'shape2d' ||
@@ -2298,8 +2609,11 @@ export default function App() {
     const vp = viewportRef.current;
     return nodes.map((meta) => {
       const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
+      const isBundledGlb =
+        meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry;
       const needsParts =
         !isBanner &&
+        !isBundledGlb &&
         (meta.hasCustomGeometry ||
           meta.kind === 'custom_mesh' ||
           meta.kind === 'shape2d' ||
@@ -2316,11 +2630,18 @@ export default function App() {
     (rec: StoryboardSceneRecord, autoPlay = true) => {
       const vp = viewportRef.current;
       if (!vp) return;
+      const loadSeq = ++sampleLoadSeqRef.current;
       vp.clearScene();
       setStagedPoseNodeIds([]);
       setStagedMaterialNodeIds([]);
 
       const restoredNodes: SceneNodeMeta[] = [];
+      const pendingGlbTasks: Array<{
+        nodeId: string;
+        assetUrl: string;
+        assetName: string;
+        targetMaxDim?: number;
+      }> = [];
       let camId: string | null = null;
 
       rec.nodes.forEach((item) => {
@@ -2339,6 +2660,14 @@ export default function App() {
           syncLightObjectProps(obj, m);
         }
         vp.registerObject(m.id, obj);
+        if (m.kind === 'imported' && m.assetKey.startsWith('/models/') && !m.hasCustomGeometry) {
+          pendingGlbTasks.push({
+            nodeId: m.id,
+            assetUrl: m.assetKey,
+            assetName: m.name,
+            targetMaxDim: m.assetMaxDim,
+          });
+        }
         restoredNodes.push(m);
         if (m.kind === 'camera') camId = m.id;
       });
@@ -2367,8 +2696,24 @@ export default function App() {
       setActiveStoryboardSceneId(rec.id);
       setAudioSyncEpoch((e) => e + 1);
       setIsPlaying(autoPlay);
+      if (pendingGlbTasks.length > 0 || !storyboardPlayingAll) {
+        runProjectLoadProgress(
+          loadSeq,
+          rec.title || 'Scene Storyboard',
+          restoredNodes.length,
+          rec.duration || 6,
+          pendingGlbTasks
+        );
+      }
     },
-    [plugins, syncLightObjectProps, webglCaps.isSoftwareGl, webglCaps.maxAniso]
+    [
+      plugins,
+      syncLightObjectProps,
+      webglCaps.isSoftwareGl,
+      webglCaps.maxAniso,
+      storyboardPlayingAll,
+      runProjectLoadProgress,
+    ]
   );
 
   const syncActiveStoryboardScene = useCallback(
@@ -2576,8 +2921,11 @@ export default function App() {
           setNodes((latestNodes) => {
             const ser = latestNodes.map((meta) => {
               const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
+              const isBundledGlb =
+                meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry;
               const needsParts =
                 !isBanner &&
+                !isBundledGlb &&
                 (meta.hasCustomGeometry ||
                   meta.kind === 'custom_mesh' ||
                   meta.kind === 'shape2d' ||
@@ -2847,6 +3195,8 @@ export default function App() {
     (title: string, withStudioRig: boolean) => {
       const vp = viewportRef.current;
       if (!vp) return;
+      ++sampleLoadSeqRef.current;
+      dismissProjectLoading();
       vp.clearScene();
       setStagedPoseNodeIds([]);
       setStagedMaterialNodeIds([]);
@@ -2950,7 +3300,7 @@ export default function App() {
       setIsPlaying(withStudioRig);
       showToast(`Project baru "${title}" siap digunakan`);
     },
-    [webglCaps, showToast]
+    [webglCaps, showToast, dismissProjectLoading]
   );
 
   const handleSaveToBrowser = useCallback(
@@ -2993,6 +3343,7 @@ export default function App() {
     (data: KinetixProjectData) => {
       const vp = viewportRef.current;
       if (!vp) return;
+      const loadSeq = ++sampleLoadSeqRef.current;
       vp.clearScene();
       setStagedPoseNodeIds([]);
       setStagedMaterialNodeIds([]);
@@ -3002,6 +3353,12 @@ export default function App() {
       setHistoryCounts({ undo: 0, redo: 0 });
 
       const restoredNodes: SceneNodeMeta[] = [];
+      const pendingGlbTasks: Array<{
+        nodeId: string;
+        assetUrl: string;
+        assetName: string;
+        targetMaxDim?: number;
+      }> = [];
       let camId: string | null = null;
 
       data.nodes.forEach((item) => {
@@ -3041,6 +3398,14 @@ export default function App() {
           });
         }
         vp.registerObject(m.id, obj);
+        if (m.kind === 'imported' && m.assetKey.startsWith('/models/') && !m.hasCustomGeometry) {
+          pendingGlbTasks.push({
+            nodeId: m.id,
+            assetUrl: m.assetKey,
+            assetName: m.name,
+            targetMaxDim: m.assetMaxDim,
+          });
+        }
         restoredNodes.push(m);
         if (m.kind === 'camera') camId = m.id;
       });
@@ -3088,9 +3453,16 @@ export default function App() {
       setStoryboardPlayingAll(false);
       setCameraViewMode(data.cameraViewMode || (camId ? 'director' : 'orbit'));
       setIsPlaying(true);
+      runProjectLoadProgress(
+        loadSeq,
+        data.title,
+        restoredNodes.length,
+        data.duration || 8,
+        pendingGlbTasks
+      );
       showToast(`Project "${data.title}" berhasil dimuat!`);
     },
-    [plugins, webglCaps, showToast]
+    [plugins, webglCaps, showToast, runProjectLoadProgress]
   );
 
   const handleDeleteSavedProject = useCallback(
@@ -3123,7 +3495,8 @@ export default function App() {
       selectedNode.kind === 'realistic' ||
       selectedNode.assetKey === 'callout_3d' ||
       selectedNode.assetKey === 'counter_3d' ||
-      selectedNode.assetKey === 'flow_arrow_3d';
+      selectedNode.assetKey === 'flow_arrow_3d' ||
+      selectedNode.assetKey === 'pie_chart_3d';
     const nextMaterial =
       !isStagedMat && ev.hasMaterialTrack
         ? {
@@ -3183,7 +3556,8 @@ export default function App() {
             n.kind === 'group' ||
             n.assetKey === 'callout_3d' ||
             n.assetKey === 'counter_3d' ||
-            n.assetKey === 'flow_arrow_3d';
+            n.assetKey === 'flow_arrow_3d' ||
+            n.assetKey === 'pie_chart_3d';
           const matFields = isWidgetOrRich
             ? {}
             : {
@@ -3397,6 +3771,8 @@ export default function App() {
           updateAnimatedCounterAtTime(obj, n.customCounter ?? DEFAULT_COUNTER_CONFIG, currentTime);
         } else if (n.assetKey === 'flow_arrow_3d' || n.customFlowArrow) {
           updateFlowArrowAtTime(obj, n.customFlowArrow ?? DEFAULT_FLOW_ARROW_CONFIG, currentTime);
+        } else if (n.assetKey === 'pie_chart_3d' || n.customPieChart) {
+          updatePieChart3DAtTime(obj, n.customPieChart ?? DEFAULT_PIE_CHART_CONFIG, currentTime);
         } else if (
           n.kind !== 'group' &&
           n.assetKey !== 'banner_2d' &&
@@ -4643,6 +5019,12 @@ export default function App() {
           if (effectivePatch.customCounter) {
             updateAnimatedCounterAtTime(obj, effectivePatch.customCounter, currentTimeRef.current);
           }
+          if (effectivePatch.customFlowArrow) {
+            updateFlowArrowAtTime(obj, effectivePatch.customFlowArrow, currentTimeRef.current);
+          }
+          if (effectivePatch.customPieChart) {
+            updatePieChart3DAtTime(obj, effectivePatch.customPieChart, currentTimeRef.current);
+          }
         }
         return updated;
       })
@@ -4668,7 +5050,8 @@ export default function App() {
         prevNode?.kind === 'realistic' ||
         prevNode?.assetKey === 'callout_3d' ||
         prevNode?.assetKey === 'counter_3d' ||
-        prevNode?.assetKey === 'flow_arrow_3d';
+        prevNode?.assetKey === 'flow_arrow_3d' ||
+        prevNode?.assetKey === 'pie_chart_3d';
       const baseMaterial: StudioMaterialConfig | undefined = prevNode
         ? {
             ...prevNode.material,
@@ -7191,6 +7574,20 @@ export default function App() {
             setAutosaveDraft(null);
           }}
           onImportProjectJsonFile={async (file) => {
+            const importLoadSeq = ++sampleLoadSeqRef.current;
+            clearProjectLoadDismissTimer();
+            setProjectLoading({
+              loadSeq: importLoadSeq,
+              title: file.name,
+              phaseLabel: file.name.toLowerCase().endsWith('.zip')
+                ? 'Mengekstrak bundel proyek ZIP...'
+                : 'Membaca file proyek JSON...',
+              detailLabel: 'Memvalidasi struktur scene, aset, & audio',
+              percent: 12,
+              completedAssets: 0,
+              totalAssets: 0,
+              status: 'loading',
+            });
             try {
               if (file.name.toLowerCase().endsWith('.zip')) {
                 const res = await importProjectZipBundle(file);
@@ -7209,6 +7606,7 @@ export default function App() {
                 showToast(`Proyek "${parsed.title}" berhasil diimpor`);
               }
             } catch (err) {
+              dismissProjectLoading();
               const msg = err instanceof Error ? err.message : 'File proyek tidak valid.';
               showToast(`Gagal impor: ${msg}`);
             }
@@ -7411,6 +7809,9 @@ export default function App() {
         screenPreview={screenPreview}
         onClose={() => setAiPromptOpen(false)}
       />
+
+      {/* Project Loading Progress Overlay */}
+      <ProjectLoadingOverlay state={projectLoading} onDismiss={dismissProjectLoading} />
     </div>
   );
 }

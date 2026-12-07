@@ -95,6 +95,7 @@ function buildCompactProjectJsonForPrompt(opts: ExternalPromptBuildOptions): str
       ...(n.customCallout ? { customCallout: n.customCallout } : {}),
       ...(n.customCounter ? { customCounter: n.customCounter } : {}),
       ...(n.customFlowArrow ? { customFlowArrow: n.customFlowArrow } : {}),
+      ...(n.customPieChart ? { customPieChart: n.customPieChart } : {}),
       ...(n.customBanner ? { customBanner: n.customBanner } : {}),
     },
   }));
@@ -584,6 +585,7 @@ Tugas Anda adalah merancang dan menghasilkan **1 file JSON project lengkap (\`.k
   - \`assetKey: "callout_3d"\`: \`customCallout: { title, subtitle?, accentColor, bgColor, textColor, billboard, pointerEnabled? }\`
   - \`assetKey: "counter_3d"\`: \`customCounter: { label, startValue, endValue, prefix?, suffix?, decimals?, startTime, endTime, accentColor, bgColor, textColor, billboard }\`
   - \`assetKey: "flow_arrow_3d"\`: \`customFlowArrow: { length, thickness, color, bgColor, speed, style: "chevron"|"dots"|"dashed", showHead, label? }\`
+  - \`assetKey: "pie_chart_3d"\`: \`customPieChart: { title, slices: [{ label, value, color }], startTime, drawDuration, highlightMode: "auto_cycle"|"manual"|"none", highlightDuration, activeSliceIndex, donutRatio, showPercentages, showLegend, accentColor, bgColor, textColor, billboard }\`
   - \`assetKey: "banner_2d"\`: \`customBanner: { title, subtitle?, bgColor?, bgColorEnd?, accentColor?, textColor?, width?, height? }\`
 - **Bundel Multi-File \`.zip\` *(opsional jika AI menghasilkan ZIP berisi JSON + aset eksternal)***:
   - Simpan manifest sebagai \`project.kinetix3d.json\` di root ZIP dan taruh model (\`.glb\`, \`.gltf\`, \`.obj\`, \`.fbx\`, \`.stl\`, \`.svg\`) atau audio (\`.mp3\`, \`.wav\`, \`.ogg\`) di folder \`assets/\`.
@@ -703,6 +705,7 @@ Tugas Anda adalah menerjemahkan ide animasi pengguna menjadi **script JavaScript
 - \`kx.addCallout(title, subtitle?, opts?)\` — Label anotasi 3D billboard (\`accentColor, bgColor, textColor, billboard, pointerEnabled\`).
 - \`kx.addCounter(label, startValue, endValue, opts?)\` — Widget angka animasi (\`prefix, suffix, decimals, startTime, endTime, billboard\`).
 - \`kx.addFlowArrow({ length, thickness, color, bgColor, speed, style, showHead, label, position, rotation })\` — Panah aliran animasi (\`style: 'chevron' | 'dots' | 'dashed'\`).
+- \`kx.addPieChart(title, slices?, opts?)\` — Diagram lingkar (pie/donut) animasi yang menonjolkan setiap bagian statistik.
 - \`kx.get(idOrName)\` / \`kx.list()\` / \`kx.selected()\` / \`kx.select(itemOrArray)\` / \`kx.remove(target)\`
 - \`kx.deg(degrees)\` — Konversi derajat ke radian.
 - \`kx.assets()\` — Daftar seluruh \`assetKey\` valid.

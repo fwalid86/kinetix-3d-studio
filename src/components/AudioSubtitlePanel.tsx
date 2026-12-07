@@ -14,6 +14,9 @@ import {
   AlertCircle,
   Music,
   Sparkles,
+  Globe,
+  Search,
+  Link2,
 } from 'lucide-react';
 import {
   AudioClip,
@@ -25,19 +28,29 @@ import {
 } from '../types/studio';
 import {
   DEFAULT_TTS_PROVIDERS,
+  OnlineSfxResult,
   TTS_VOICES_BY_PROVIDER,
   TtsProviderInfo,
   autoGenerateSubtitleCues,
   decodeAudioDataUrl,
   fetchTtsProviders,
   generateTtsAudio,
+  importAudioFromUrl,
   readFileAsDataUrl,
+  searchOnlineSfx,
 } from '../engine/audioSubtitleEngine';
 import {
   BUILTIN_SFX_CATALOG,
   BuiltinSfxId,
   generateProceduralSfx,
 } from '../engine/proceduralSfx';
+import {
+  BUNDLED_SFX_CATEGORIES,
+  BundledSfxCategoryId,
+  BundledSfxSpec,
+  DEFAULT_BUNDLED_SFX_CATALOG,
+  loadBundledSfxAsDataUrl,
+} from '../engine/defaultSfxPack';
 
 interface AudioSubtitlePanelProps {
   open: boolean;
@@ -103,8 +116,21 @@ export const AudioSubtitlePanel: React.FC<AudioSubtitlePanelProps> = ({
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [batchTtsStatus, setBatchTtsStatus] = useState<string | null>(null);
 
+  const [bundledCategory, setBundledCategory] = useState<'all' | BundledSfxCategoryId>('all');
+  const [bundledFilter, setBundledFilter] = useState<string>('');
+  const [bundledBusyId, setBundledBusyId] = useState<string | null>(null);
+
+  const [sfxQuery, setSfxQuery] = useState<string>('whoosh');
+  const [sfxSearching, setSfxSearching] = useState<boolean>(false);
+  const [sfxResults, setSfxResults] = useState<OnlineSfxResult[]>([]);
+  const [sfxHasSearched, setSfxHasSearched] = useState<boolean>(false);
+  const [sfxBusyId, setSfxBusyId] = useState<string | null>(null);
+  const [audioUrlInput, setAudioUrlInput] = useState<string>('');
+  const [importingUrl, setImportingUrl] = useState<boolean>(false);
+
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onlineAudioCacheRef = useRef<Map<string, { dataUrl: string; duration: number }>>(new Map());
 
   useEffect(() => {
     if (open) {
@@ -280,6 +306,67 @@ export const AudioSubtitlePanel: React.FC<AudioSubtitlePanelProps> = ({
     }
   };
 
+  const handlePreviewBundledSfx = async (spec: BundledSfxSpec) => {
+    const previewKey = `bundled_${spec.id}`;
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current = null;
+    }
+    if (previewingId === previewKey) {
+      setPreviewingId(null);
+      return;
+    }
+    setBundledBusyId(spec.id);
+    setErrorMsg(null);
+    try {
+      const loaded = await loadBundledSfxAsDataUrl(spec);
+      const audio = new Audio(loaded.dataUrl);
+      audio.volume = 0.85;
+      audio.onended = () => setPreviewingId(null);
+      audio.onerror = () => setPreviewingId(null);
+      previewAudioRef.current = audio;
+      setPreviewingId(previewKey);
+      await audio.play().catch(() => setPreviewingId(null));
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memutar pratinjau SFX bawaan.');
+    } finally {
+      setBundledBusyId(null);
+    }
+  };
+
+  const handleAddBundledSfx = async (spec: BundledSfxSpec) => {
+    setBundledBusyId(spec.id);
+    setErrorMsg(null);
+    try {
+      const loaded = await loadBundledSfxAsDataUrl(spec);
+      const clipStart = startAtPlayhead ? Number(Math.max(0, currentTime).toFixed(2)) : 0;
+      const clip: AudioClip = {
+        id: makeLocalId('sfx'),
+        name: `SFX: ${spec.label}`,
+        kind: 'sfx',
+        dataUrl: loaded.dataUrl,
+        startTime: clipStart,
+        duration: loaded.duration,
+        volume: 0.9,
+        muted: false,
+        provider: 'sfx_bundled',
+        sourceText: spec.license,
+      };
+      onAddAudioClip(clip, false);
+      try {
+        const audio = new Audio(loaded.dataUrl);
+        audio.volume = 0.75;
+        audio.play().catch(() => {});
+      } catch {
+        // ignore autoplay blocks
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menambahkan SFX bawaan.');
+    } finally {
+      setBundledBusyId(null);
+    }
+  };
+
   const togglePreviewClip = (clip: AudioClip) => {
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
@@ -296,6 +383,133 @@ export const AudioSubtitlePanel: React.FC<AudioSubtitlePanelProps> = ({
     previewAudioRef.current = audio;
     setPreviewingId(clip.id);
     audio.play().catch(() => setPreviewingId(null));
+  };
+
+  const handleSearchOnlineSfx = async (overrideQuery?: string) => {
+    const q = (overrideQuery ?? sfxQuery).trim();
+    if (!q || sfxSearching) return;
+    if (overrideQuery !== undefined) setSfxQuery(overrideQuery);
+    setSfxSearching(true);
+    setErrorMsg(null);
+    try {
+      const items = await searchOnlineSfx(q);
+      setSfxResults(items);
+      setSfxHasSearched(true);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mencari efek suara online.');
+    } finally {
+      setSfxSearching(false);
+    }
+  };
+
+  const resolveOnlineSfxCached = async (item: OnlineSfxResult) => {
+    const cached = onlineAudioCacheRef.current.get(item.id);
+    if (cached) return cached;
+    const fetched = await importAudioFromUrl(item.url);
+    const entry = { dataUrl: fetched.dataUrl, duration: fetched.duration };
+    onlineAudioCacheRef.current.set(item.id, entry);
+    return entry;
+  };
+
+  const handlePreviewOnlineSfx = async (item: OnlineSfxResult) => {
+    const previewKey = `online_${item.id}`;
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current = null;
+    }
+    if (previewingId === previewKey) {
+      setPreviewingId(null);
+      return;
+    }
+    setSfxBusyId(item.id);
+    setErrorMsg(null);
+    try {
+      const entry = await resolveOnlineSfxCached(item);
+      const audio = new Audio(entry.dataUrl);
+      audio.volume = 0.85;
+      audio.onended = () => setPreviewingId(null);
+      audio.onerror = () => setPreviewingId(null);
+      previewAudioRef.current = audio;
+      setPreviewingId(previewKey);
+      await audio.play().catch(() => setPreviewingId(null));
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memutar pratinjau SFX.');
+    } finally {
+      setSfxBusyId(null);
+    }
+  };
+
+  const handleAddOnlineSfx = async (item: OnlineSfxResult) => {
+    setSfxBusyId(item.id);
+    setErrorMsg(null);
+    try {
+      const entry = await resolveOnlineSfxCached(item);
+      const clipStart = startAtPlayhead ? Number(Math.max(0, currentTime).toFixed(2)) : 0;
+      const clip: AudioClip = {
+        id: makeLocalId('sfx'),
+        name: `SFX: ${item.title.slice(0, 28)}`,
+        kind: 'sfx',
+        dataUrl: entry.dataUrl,
+        startTime: clipStart,
+        duration: entry.duration,
+        volume: 0.9,
+        muted: false,
+        provider: 'online_sfx',
+        sourceText: item.license,
+      };
+      onAddAudioClip(clip, false);
+      try {
+        const audio = new Audio(entry.dataUrl);
+        audio.volume = 0.75;
+        audio.play().catch(() => {});
+      } catch {
+        // ignore autoplay blocks
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengunduh SFX dari internet.');
+    } finally {
+      setSfxBusyId(null);
+    }
+  };
+
+  const handleImportAudioUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = audioUrlInput.trim();
+    if (!cleanUrl || importingUrl) return;
+    setImportingUrl(true);
+    setErrorMsg(null);
+    try {
+      const res = await importAudioFromUrl(cleanUrl);
+      let label = 'Audio Internet';
+      try {
+        const parsed = new URL(cleanUrl);
+        const seg = decodeURIComponent(parsed.pathname.split('/').pop() || '');
+        const base = seg.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+        if (base) label = base.slice(0, 32);
+      } catch {
+        // fallback name
+      }
+      const clipStart = startAtPlayhead ? Number(Math.max(0, currentTime).toFixed(2)) : 0;
+      const clip: AudioClip = {
+        id: makeLocalId('aud'),
+        name: label,
+        kind: uploadKind,
+        dataUrl: res.dataUrl,
+        startTime: clipStart,
+        duration: res.duration,
+        volume: uploadKind === 'bgm' ? 0.35 : 0.95,
+        muted: false,
+        autoDuck: uploadKind === 'bgm' ? true : undefined,
+        duckLevel: uploadKind === 'bgm' ? 0.22 : undefined,
+        provider: 'url_import',
+      };
+      onAddAudioClip(clip, uploadKind === 'voiceover' && autoExtendDur);
+      setAudioUrlInput('');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengimpor audio dari URL.');
+    } finally {
+      setImportingUrl(false);
+    }
   };
 
   return (
@@ -575,7 +789,7 @@ export const AudioSubtitlePanel: React.FC<AudioSubtitlePanelProps> = ({
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-200 flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  Efek Suara (SFX) Bawaan
+                  SFX Sintetis Cepat
                 </span>
                 <span className="text-[10px] font-mono text-amber-300">
                   @ {currentTime.toFixed(1)}s
@@ -605,6 +819,277 @@ export const AudioSubtitlePanel: React.FC<AudioSubtitlePanelProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Curated Default Internet SFX Pack (Bundled in /public/sfx) */}
+            {(() => {
+              const qNorm = bundledFilter.trim().toLowerCase();
+              const filteredBundled = DEFAULT_BUNDLED_SFX_CATALOG.filter((item) => {
+                if (bundledCategory !== 'all' && item.category !== bundledCategory) return false;
+                if (!qNorm) return true;
+                return (
+                  item.label.toLowerCase().includes(qNorm) ||
+                  item.description.toLowerCase().includes(qNorm) ||
+                  item.category.toLowerCase().includes(qNorm)
+                );
+              });
+              return (
+                <div className="p-3 rounded-lg bg-[#171c28] border border-amber-500/30 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-300 flex items-center gap-1.5">
+                      <Volume2 className="w-3.5 h-3.5" />
+                      Pustaka SFX Default ({DEFAULT_BUNDLED_SFX_CATALOG.length})
+                    </span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200">
+                      Siap Pakai Offline
+                    </span>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3 h-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={bundledFilter}
+                      onChange={(e) => setBundledFilter(e.target.value)}
+                      placeholder="Filter SFX default (mis: laser, tepuk, hujan, ledakan)..."
+                      className="w-full pl-6 pr-2 py-1.5 rounded bg-[#0d1017] border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setBundledCategory('all')}
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                        bundledCategory === 'all'
+                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                          : 'bg-[#0d1017] text-slate-300 border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      Semua ({DEFAULT_BUNDLED_SFX_CATALOG.length})
+                    </button>
+                    {BUNDLED_SFX_CATEGORIES.map((cat) => {
+                      const count = DEFAULT_BUNDLED_SFX_CATALOG.filter((s) => s.category === cat.id).length;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setBundledCategory(cat.id)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                            bundledCategory === cat.id
+                              ? 'bg-amber-500 text-slate-950 border-amber-400'
+                              : 'bg-[#0d1017] text-slate-300 border-white/10 hover:border-white/25'
+                          }`}
+                        >
+                          {cat.label} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                    {filteredBundled.length === 0 ? (
+                      <div className="p-2.5 rounded bg-[#0d1017] border border-white/5 text-[11px] text-slate-400 text-center">
+                        Tidak ada SFX default yang cocok dengan filter tersebut.
+                      </div>
+                    ) : (
+                      filteredBundled.map((spec) => {
+                        const isBusy = bundledBusyId === spec.id;
+                        const isPrev = previewingId === `bundled_${spec.id}`;
+                        return (
+                          <div
+                            key={spec.id}
+                            className="p-2 rounded bg-[#0d1017] border border-white/10 hover:border-amber-500/35 flex items-center justify-between gap-2 transition-colors"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: spec.accent }}
+                                />
+                                <span className="text-[11px] font-semibold text-slate-100 truncate">
+                                  {spec.label}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-400 flex items-center gap-1.5 truncate mt-0.5">
+                                <span className="font-mono text-amber-300">{spec.duration.toFixed(2)}s</span>
+                                <span className="truncate">· {spec.description}</span>
+                                <span className="text-slate-500 shrink-0">· {spec.license}</span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handlePreviewBundledSfx(spec)}
+                                title="Putar Pratinjau"
+                                className="p-1.5 rounded bg-white/5 hover:bg-white/15 disabled:opacity-40 text-slate-200"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : isPrev ? (
+                                  <Square className="w-3 h-3 text-amber-400" />
+                                ) : (
+                                  <Play className="w-3 h-3 text-amber-300" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleAddBundledSfx(spec)}
+                                className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 disabled:opacity-40 border border-amber-400/40 text-amber-200 text-[10px] font-semibold flex items-center gap-1"
+                              >
+                                <Plus className="w-3 h-3" />
+                                Pakai
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Online SFX Search & Direct Audio URL Import */}
+            <div className="p-3 rounded-lg bg-[#171c28] border border-sky-500/30 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-sky-300 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5" />
+                  Efek Suara dari Internet
+                </span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">
+                  Gratis CC0 / Publik
+                </span>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSearchOnlineSfx();
+                }}
+                className="flex gap-1.5"
+              >
+                <div className="relative flex-1">
+                  <Search className="w-3 h-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={sfxQuery}
+                    onChange={(e) => setSfxQuery(e.target.value)}
+                    placeholder="Cari SFX (mis: applause, bell, laser, rain)..."
+                    className="w-full pl-6 pr-2 py-1.5 rounded bg-[#0d1017] border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={sfxSearching || !sfxQuery.trim()}
+                  className="px-2.5 py-1.5 rounded bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold text-[11px] flex items-center gap-1 shrink-0"
+                >
+                  {sfxSearching ? <Loader2 className="w-3 h-3 animate-spin" /> : <Search className="w-3 h-3" />}
+                  Cari
+                </button>
+              </form>
+
+              <div className="flex flex-wrap gap-1">
+                {['whoosh', 'bell', 'applause', 'laser', 'click', 'rain', 'camera', 'explosion'].map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    disabled={sfxSearching}
+                    onClick={() => void handleSearchOnlineSfx(tag)}
+                    className="px-1.5 py-0.5 rounded bg-[#0d1017] hover:bg-sky-500/15 border border-white/10 hover:border-sky-400/40 text-[10px] text-slate-300 capitalize transition-colors"
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+
+              {sfxHasSearched && (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                  {sfxResults.length === 0 ? (
+                    <div className="p-2.5 rounded bg-[#0d1017] border border-white/5 text-[11px] text-slate-400 text-center">
+                      Tidak ditemukan efek suara untuk kata kunci tersebut. Coba kata kunci bahasa Inggris singkat.
+                    </div>
+                  ) : (
+                    sfxResults.map((item) => {
+                      const isBusy = sfxBusyId === item.id;
+                      const isPrev = previewingId === `online_${item.id}`;
+                      const sizeKb = Math.max(1, Math.round(item.size / 1024));
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-2 rounded bg-[#0d1017] border border-white/10 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-medium text-slate-100 truncate" title={item.title}>
+                              {item.title}
+                            </div>
+                            <div className="text-[10px] text-slate-400 flex items-center gap-1.5 truncate">
+                              {item.duration > 0 && <span className="font-mono text-sky-300">{item.duration.toFixed(1)}s</span>}
+                              <span>· {sizeKb} KB</span>
+                              {item.license && <span className="truncate">· {item.license}</span>}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handlePreviewOnlineSfx(item)}
+                              title="Putar Pratinjau"
+                              className="p-1.5 rounded bg-white/5 hover:bg-white/15 disabled:opacity-40 text-slate-200"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : isPrev ? (
+                                <Square className="w-3 h-3 text-amber-400" />
+                              ) : (
+                                <Play className="w-3 h-3 text-sky-300" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleAddOnlineSfx(item)}
+                              className="px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 disabled:opacity-40 border border-sky-400/40 text-sky-200 text-[10px] font-semibold flex items-center gap-1"
+                            >
+                              <Plus className="w-3 h-3" />
+                              Pakai
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* Direct Audio URL Importer */}
+              <form onSubmit={handleImportAudioUrl} className="pt-1.5 border-t border-white/10 space-y-1.5">
+                <div className="text-[10px] text-slate-400">
+                  Atau tempel URL file audio langsung (.mp3 / .wav / .ogg) sebagai{' '}
+                  <span className="text-slate-200 font-medium uppercase">{uploadKind}</span>:
+                </div>
+                <div className="flex gap-1.5">
+                  <div className="relative flex-1">
+                    <Link2 className="w-3 h-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="url"
+                      value={audioUrlInput}
+                      onChange={(e) => setAudioUrlInput(e.target.value)}
+                      placeholder="https://.../suara.mp3"
+                      className="w-full pl-6 pr-2 py-1 rounded bg-[#0d1017] border border-white/10 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={importingUrl || !audioUrlInput.trim()}
+                    className="px-2.5 py-1 rounded bg-[#232a3b] hover:bg-[#2d364c] disabled:opacity-40 text-[11px] text-slate-100 border border-white/10 flex items-center gap-1 shrink-0"
+                  >
+                    {importingUrl ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Impor'}
+                  </button>
+                </div>
+              </form>
             </div>
 
             {/* Active Audio Clips List */}

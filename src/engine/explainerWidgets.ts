@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import type { Callout3DConfig, Counter3DConfig, FlowArrow3DConfig } from '../types/studio';
+import type {
+  Callout3DConfig,
+  Counter3DConfig,
+  FlowArrow3DConfig,
+  PieChart3DConfig,
+} from '../types/studio';
 
 export const DEFAULT_CALLOUT_CONFIG: Callout3DConfig = {
   title: 'FAKTA PENTING',
@@ -587,4 +592,403 @@ export function updateFlowArrowAtTime(
   paintFlowArrowCanvas(canvas, merged, phase);
   texture.needsUpdate = true;
   obj.userData.lastFlowKey = key;
+}
+
+export const DEFAULT_PIE_CHART_CONFIG: PieChart3DConfig = {
+  title: 'DISTRIBUSI STATISTIK',
+  slices: [
+    { label: 'Teknologi', value: 38, color: '#38bdf8' },
+    { label: 'Edukasi', value: 28, color: '#34d399' },
+    { label: 'Kreatif', value: 21, color: '#f59e0b' },
+    { label: 'Lainnya', value: 13, color: '#f472b6' },
+  ],
+  startTime: 0.3,
+  drawDuration: 2.0,
+  highlightMode: 'auto_cycle',
+  highlightDuration: 1.8,
+  activeSliceIndex: 0,
+  donutRatio: 0.56,
+  showPercentages: true,
+  showLegend: true,
+  accentColor: '#38bdf8',
+  bgColor: '#0f172a',
+  textColor: '#f8fafc',
+  billboard: true,
+};
+
+export function clonePieChartConfig(cfg?: Partial<PieChart3DConfig>): PieChart3DConfig {
+  const baseSlices =
+    Array.isArray(cfg?.slices) && cfg.slices.length > 0
+      ? cfg.slices
+      : DEFAULT_PIE_CHART_CONFIG.slices;
+  return {
+    ...DEFAULT_PIE_CHART_CONFIG,
+    ...(cfg ?? {}),
+    slices: baseSlices.map((s) => ({
+      label: String(s.label || 'Bagian'),
+      value: Math.max(0.1, Number(s.value) || 0),
+      color: s.color || '#38bdf8',
+    })),
+  };
+}
+
+interface PieEvalState {
+  drawProgress: number;
+  activeIdx: number;
+  popAmount: number;
+}
+
+function evaluatePieStateAtTime(cfg: PieChart3DConfig, time: number): PieEvalState {
+  const startT = Number.isFinite(cfg.startTime) ? Math.max(0, cfg.startTime) : 0.3;
+  const drawDur = Number.isFinite(cfg.drawDuration) ? Math.max(0.1, cfg.drawDuration) : 2.0;
+  const rawDraw = Math.max(0, Math.min(1, (time - startT) / drawDur));
+  const drawProgress = 1 - Math.pow(1 - rawDraw, 3);
+
+  const count = cfg.slices.length;
+  let activeIdx = -1;
+  let popAmount = 0;
+
+  if (count > 0) {
+    if (cfg.highlightMode === 'auto_cycle') {
+      const cycleStart = startT + drawDur;
+      if (time >= cycleStart) {
+        const elapsed = time - cycleStart;
+        const slotDur = Math.max(0.35, Number(cfg.highlightDuration) || 1.8);
+        activeIdx = Math.floor(elapsed / slotDur) % count;
+        const u = (elapsed % slotDur) / slotDur;
+        if (u < 0.18) {
+          const p = u / 0.18;
+          popAmount = 1 - Math.pow(1 - p, 3);
+        } else if (u <= 0.86) {
+          popAmount = 1;
+        } else {
+          const p = (1 - u) / 0.14;
+          popAmount = Math.max(0, 1 - Math.pow(1 - p, 2));
+        }
+      }
+    } else if (cfg.highlightMode === 'manual') {
+      const idx = Math.round(cfg.activeSliceIndex);
+      if (idx >= 0 && idx < count && drawProgress > 0.8) {
+        activeIdx = idx;
+        popAmount = Math.min(1, (drawProgress - 0.8) / 0.2);
+      }
+    }
+  }
+
+  return { drawProgress, activeIdx, popAmount };
+}
+
+function paintPieChartCanvas(
+  canvas: HTMLCanvasElement,
+  cfg: PieChart3DConfig,
+  state: PieEvalState
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const cardX = 24;
+  const cardY = 24;
+  const cardW = w - 48;
+  const cardH = h - 48;
+
+  // Outer shadow & dark glass panel
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+  ctx.shadowBlur = 26;
+  ctx.shadowOffsetY = 10;
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 34);
+  ctx.fillStyle = cfg.bgColor || '#0f172a';
+  ctx.fill();
+  ctx.restore();
+
+  const grad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
+  grad.addColorStop(0, 'rgba(255,255,255,0.08)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.22)');
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 34);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 34);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = cfg.accentColor || '#38bdf8';
+  ctx.stroke();
+
+  // Header title
+  const titleText = (cfg.title || 'DISTRIBUSI STATISTIK').trim().toUpperCase();
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.font = '800 30px "Inter", "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = cfg.textColor || '#f8fafc';
+  ctx.fillText(titleText, cardX + 38, cardY + 50, cardW - 76);
+
+  // Subtle accent underline
+  drawRoundedRect(ctx, cardX + 38, cardY + 74, 96, 5, 2.5);
+  ctx.fillStyle = cfg.accentColor || '#38bdf8';
+  ctx.fill();
+  ctx.restore();
+
+  const slices = cfg.slices.length > 0 ? cfg.slices : DEFAULT_PIE_CHART_CONFIG.slices;
+  const total = slices.reduce((acc, s) => acc + Math.max(0.01, Number(s.value) || 0), 0);
+
+  const hasLegend = cfg.showLegend;
+  const cx = hasLegend ? cardX + cardW * 0.30 : cardX + cardW * 0.5;
+  const cy = cardY + cardH * 0.56;
+  const outerR = hasLegend ? 168 : 185;
+  const donutRatio = Math.max(0, Math.min(0.74, Number(cfg.donutRatio) || 0));
+  const innerR = donutRatio >= 0.2 ? outerR * donutRatio : 0;
+
+  // Base background ring track
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+  if (innerR > 0) {
+    ctx.arc(cx, cy, innerR, 0, Math.PI * 2, true);
+  }
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.fill();
+  ctx.restore();
+
+  const totalSweep = Math.PI * 2 * state.drawProgress;
+  let startAngle = -Math.PI / 2;
+  let accumulated = 0;
+
+  // Precompute slice spans
+  const sliceGeoms = slices.map((s, idx) => {
+    const val = Math.max(0.01, Number(s.value) || 0);
+    const pct = (val / total) * 100;
+    const targetSpan = (val / total) * Math.PI * 2;
+    const visSpan = Math.max(0, Math.min(targetSpan, totalSweep - accumulated));
+    const sStart = startAngle;
+    const sEnd = sStart + visSpan;
+    startAngle += targetSpan;
+    accumulated += targetSpan;
+    return {
+      idx,
+      slice: s,
+      val,
+      pct,
+      sStart,
+      sEnd,
+      visSpan,
+    };
+  });
+
+  // Draw non-active slices first, then active slice on top for clean glow & explosion
+  const drawOrder = [
+    ...sliceGeoms.filter((g) => g.idx !== state.activeIdx),
+    ...sliceGeoms.filter((g) => g.idx === state.activeIdx),
+  ];
+
+  for (const g of drawOrder) {
+    if (g.visSpan <= 0.002) continue;
+    const isActive = g.idx === state.activeIdx && state.popAmount > 0.01;
+    const midAngle = g.sStart + g.visSpan / 2;
+    const explodeDist = isActive ? 22 * state.popAmount : 0;
+    const scx = cx + Math.cos(midAngle) * explodeDist;
+    const scy = cy + Math.sin(midAngle) * explodeDist;
+    const rOut = outerR + (isActive ? 10 * state.popAmount : 0);
+    const rIn = innerR;
+
+    ctx.save();
+    if (state.activeIdx >= 0 && !isActive && state.popAmount > 0.01) {
+      ctx.globalAlpha = 1 - 0.45 * state.popAmount;
+    }
+
+    if (isActive) {
+      ctx.shadowColor = g.slice.color;
+      ctx.shadowBlur = 26 * state.popAmount;
+    }
+
+    ctx.beginPath();
+    if (rIn > 0) {
+      ctx.arc(scx, scy, rOut, g.sStart, g.sEnd, false);
+      ctx.arc(scx, scy, rIn, g.sEnd, g.sStart, true);
+    } else {
+      ctx.moveTo(scx, scy);
+      ctx.arc(scx, scy, rOut, g.sStart, g.sEnd, false);
+    }
+    ctx.closePath();
+    ctx.fillStyle = g.slice.color || '#38bdf8';
+    ctx.fill();
+
+    // Slice separator / active outline
+    ctx.lineWidth = isActive ? 4 : 3;
+    ctx.strokeStyle = isActive ? '#ffffff' : cfg.bgColor || '#0f172a';
+    ctx.stroke();
+    ctx.restore();
+
+    // Percentage tag inside slice when large enough
+    if (cfg.showPercentages && g.visSpan > 0.34 && state.drawProgress > 0.2) {
+      const labelR = rIn > 0 ? (rIn + rOut) / 2 : rOut * 0.64;
+      const lx = scx + Math.cos(midAngle) * labelR;
+      const ly = scy + Math.sin(midAngle) * labelR;
+      const shownPct = Math.round(g.pct * state.drawProgress);
+
+      ctx.save();
+      if (state.activeIdx >= 0 && !isActive && state.popAmount > 0.01) {
+        ctx.globalAlpha = 1 - 0.4 * state.popAmount;
+      }
+      ctx.font = isActive
+        ? '900 26px "Inter", "Segoe UI", system-ui, sans-serif'
+        : '800 22px "Inter", "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.shadowColor = 'rgba(0,0,0,0.65)';
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`${shownPct}%`, lx, ly);
+      ctx.restore();
+    }
+  }
+
+  // Donut center readout (shows highlighted slice clearly!)
+  if (innerR > 0) {
+    const activeGeom =
+      state.activeIdx >= 0 && state.popAmount > 0.15 ? sliceGeoms[state.activeIdx] : null;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    if (activeGeom) {
+      ctx.font = `900 ${Math.round(innerR * 0.52)}px "Inter", "Segoe UI", system-ui, sans-serif`;
+      ctx.fillStyle = activeGeom.slice.color || cfg.textColor || '#f8fafc';
+      ctx.fillText(`${Math.round(activeGeom.pct)}%`, cx, cy - 10, innerR * 1.65);
+
+      ctx.font = '700 21px "Inter", "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = cfg.textColor || '#f8fafc';
+      ctx.fillText(activeGeom.slice.label.toUpperCase(), cx, cy + 28, innerR * 1.7);
+    } else {
+      const pctDone = Math.round(state.drawProgress * 100);
+      ctx.font = `900 ${Math.round(innerR * 0.48)}px "Inter", "Segoe UI", system-ui, sans-serif`;
+      ctx.fillStyle = cfg.textColor || '#f8fafc';
+      ctx.fillText(`${pctDone}%`, cx, cy - 10, innerR * 1.65);
+
+      ctx.font = '700 20px "Inter", "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = cfg.accentColor || '#38bdf8';
+      ctx.fillText('TOTAL', cx, cy + 26, innerR * 1.65);
+    }
+    ctx.restore();
+  }
+
+  // Right-side interactive legend highlighting the active slice
+  if (hasLegend) {
+    const legX = cardX + cardW * 0.56;
+    const legW = cardW * 0.40;
+    const maxVisible = Math.min(slices.length, 6);
+    const legTop = cardY + 106;
+    const availH = cardH - 134;
+    const rowGap = 12;
+    const rowH = Math.min(62, Math.floor((availH - rowGap * (maxVisible - 1)) / maxVisible));
+
+    for (let i = 0; i < maxVisible; i++) {
+      const g = sliceGeoms[i];
+      const ry = legTop + i * (rowH + rowGap);
+      const isActive = i === state.activeIdx && state.popAmount > 0.1;
+
+      ctx.save();
+      if (state.activeIdx >= 0 && !isActive && state.popAmount > 0.1) {
+        ctx.globalAlpha = 1 - 0.35 * state.popAmount;
+      }
+
+      drawRoundedRect(ctx, legX, ry, legW, rowH, 14);
+      ctx.fillStyle = isActive ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.04)';
+      ctx.fill();
+
+      ctx.lineWidth = isActive ? 3 : 1.5;
+      ctx.strokeStyle = isActive ? g.slice.color : 'rgba(255,255,255,0.12)';
+      ctx.stroke();
+
+      // Left color indicator bar / dot
+      drawRoundedRect(ctx, legX + 12, ry + 11, 10, rowH - 22, 5);
+      ctx.fillStyle = g.slice.color;
+      ctx.fill();
+
+      // Label
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.font = isActive
+        ? '800 23px "Inter", "Segoe UI", system-ui, sans-serif'
+        : '600 21px "Inter", "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = cfg.textColor || '#f8fafc';
+      ctx.fillText(g.slice.label, legX + 34, ry + rowH / 2, legW - 132);
+
+      // Percentage right-aligned
+      ctx.textAlign = 'right';
+      ctx.font = '800 24px "Inter", "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = isActive ? g.slice.color : '#cbd5e1';
+      ctx.fillText(`${Math.round(g.pct * state.drawProgress)}%`, legX + legW - 16, ry + rowH / 2);
+      ctx.restore();
+    }
+  }
+}
+
+export function createPieChart3DObject(
+  config: Partial<PieChart3DConfig> = {},
+  maxAniso = 4
+): THREE.Group {
+  const cfg = clonePieChartConfig(config);
+  const group = new THREE.Group();
+  group.name = 'pie_chart_3d_root';
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 560;
+  const previewState = evaluatePieStateAtTime(cfg, cfg.startTime + cfg.drawDuration);
+  paintPieChartCanvas(canvas, cfg, previewState);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = Math.min(8, maxAniso);
+  texture.needsUpdate = true;
+
+  const geo = new THREE.PlaneGeometry(3.2, 1.75);
+  const mat = new THREE.MeshBasicMaterial({
+    map: texture,
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'pie_chart_3d_panel';
+  mesh.position.y = 0.92;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  group.add(mesh);
+
+  group.userData.widgetKind = 'pie_chart_3d';
+  group.userData.widgetCanvas = canvas;
+  group.userData.widgetTexture = texture;
+  group.userData.lastPieKey = '';
+
+  return group;
+}
+
+export function updatePieChart3DAtTime(
+  obj: THREE.Object3D,
+  cfg: PieChart3DConfig,
+  time: number
+) {
+  const merged = clonePieChartConfig(cfg);
+  const state = evaluatePieStateAtTime(merged, time);
+  const drawStep = Math.round(state.drawProgress * 120);
+  const popStep = Math.round(state.popAmount * 40);
+  const slicesSig = merged.slices.map((s) => `${s.label}:${s.value}:${s.color}`).join(',');
+  const key = `${drawStep}|${state.activeIdx}|${popStep}|${merged.title}|${merged.donutRatio}|${merged.showPercentages}|${merged.showLegend}|${merged.bgColor}|${merged.textColor}|${merged.accentColor}|${slicesSig}`;
+
+  if (obj.userData.lastPieKey === key) return;
+
+  const canvas = obj.userData.widgetCanvas as HTMLCanvasElement | undefined;
+  const texture = obj.userData.widgetTexture as THREE.CanvasTexture | undefined;
+  if (!canvas || !texture) return;
+
+  paintPieChartCanvas(canvas, merged, state);
+  texture.needsUpdate = true;
+  obj.userData.lastPieKey = key;
 }
