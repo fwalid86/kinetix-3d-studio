@@ -91,6 +91,8 @@ export interface ViewportHandle {
   setCameraPreset: (preset: 'perspective' | 'front' | 'top' | 'side' | 'cinematic') => void;
   refreshEditHandles: () => void;
   pushGeoSnapshot: (id: string) => void;
+  captureMeshGeometry: (id: string) => THREE.BufferGeometry | null;
+  restoreMeshGeometry: (id: string, geo: THREE.BufferGeometry) => boolean;
   undoGeo: (id: string) => boolean;
   redoGeo: (id: string) => boolean;
   selectAllSubElements: () => void;
@@ -151,6 +153,7 @@ interface ViewportCanvasProps {
   onVertexIdsSelected: (vertexIds: number[]) => void;
   onPolyPointAdd: (pt: Vec3Tuple) => void;
   onGeometryMutated: () => void;
+  onGeoCommit?: (nodeId: string, prevGeometry: THREE.BufferGeometry, label: string) => void;
   cursor3D: Vec3Tuple;
   placeCursorMode: boolean;
   onSetCursor3D: (pos: Vec3Tuple) => void;
@@ -224,6 +227,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onVertexIdsSelected,
       onPolyPointAdd,
       onGeometryMutated,
+      onGeoCommit,
       cursor3D,
       placeCursorMode,
       onSetCursor3D,
@@ -279,6 +283,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       dragStartPivotLocal: THREE.Vector3;
       dragStartProxyMatInv: THREE.Matrix4;
       isDraggingSubObj: boolean;
+      pendingGeoCommit: {
+        nodeId: string;
+        prevGeo: THREE.BufferGeometry;
+        label: string;
+        dirty: boolean;
+      } | null;
       isDraggingMultiObj: boolean;
       multiDragStartProxyMatInv: THREE.Matrix4;
       multiDragStartObjects: Array<{
@@ -338,6 +348,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onVertexIdsSelected,
       onPolyPointAdd,
       onGeometryMutated,
+      onGeoCommit,
       cursor3D,
       placeCursorMode,
       onSetCursor3D,
@@ -384,6 +395,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onVertexIdsSelected,
       onPolyPointAdd,
       onGeometryMutated,
+      onGeoCommit,
       cursor3D,
       placeCursorMode,
       onSetCursor3D,
@@ -912,7 +924,14 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                 (n.assetKey === 'pie_chart_3d' && (n.customPieChart?.billboard ?? true));
               if (isBillboard) {
                 const o = curEng.objectMap.get(n.id);
-                if (o) o.quaternion.copy(camera.quaternion);
+                if (o) {
+                  if (o.parent && o.parent !== curEng.userRoot) {
+                    o.parent.getWorldQuaternion(_quatA);
+                    o.quaternion.copy(_quatA).invert().multiply(camera.quaternion);
+                  } else {
+                    o.quaternion.copy(camera.quaternion);
+                  }
+                }
               }
             }
           }
@@ -1075,6 +1094,13 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             const mesh = findEditableMesh(eng.objectMap.get(selId) ?? null);
             if (mesh) {
               pushGeoSnapshotInternal(selId);
+              eng.pendingGeoCommit?.prevGeo.dispose();
+              eng.pendingGeoCommit = {
+                nodeId: selId,
+                prevGeo: mesh.geometry.clone(),
+                label: 'Edit Vertex/Face',
+                dirty: false,
+              };
               eng.isDraggingSubObj = true;
               eng.vertexProxy.updateMatrixWorld();
               eng.dragStartProxyMatInv.copy(eng.vertexProxy.matrixWorld).invert();
@@ -1120,17 +1146,31 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           return;
         }
 
-        if (mode === 'animate' && selId) {
-          const obj = eng.objectMap.get(selId);
-          if (obj) {
+        if (mode === 'animate' && (selId || eng.transformControls.object)) {
+          const attachedId =
+            (eng.transformControls.object?.userData?.nodeId as string | undefined) || selId;
+          const obj = attachedId ? eng.objectMap.get(attachedId) : undefined;
+          if (attachedId && obj) {
             commit(
-              selId,
+              attachedId,
               [Number(obj.position.x.toFixed(3)), Number(obj.position.y.toFixed(3)), Number(obj.position.z.toFixed(3))],
               [Number(obj.rotation.x.toFixed(3)), Number(obj.rotation.y.toFixed(3)), Number(obj.rotation.z.toFixed(3))],
               [Number(obj.scale.x.toFixed(3)), Number(obj.scale.y.toFixed(3)), Number(obj.scale.z.toFixed(3))]
             );
           }
         } else if (mode === 'model_edit') {
+          if (eng.pendingGeoCommit) {
+            if (eng.pendingGeoCommit.dirty) {
+              propsRef.current.onGeoCommit?.(
+                eng.pendingGeoCommit.nodeId,
+                eng.pendingGeoCommit.prevGeo,
+                eng.pendingGeoCommit.label
+              );
+            } else {
+              eng.pendingGeoCommit.prevGeo.dispose();
+            }
+            eng.pendingGeoCommit = null;
+          }
           rebuildEditHandles();
           propsRef.current.onGeometryMutated();
         }
@@ -1156,6 +1196,21 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             _mat4B.decompose(item.obj.position, _quatA, item.obj.scale);
             item.obj.rotation.setFromQuaternion(_quatA);
             item.obj.updateMatrixWorld();
+          }
+          const curNodes = propsRef.current.nodes;
+          if (curNodes.some((n) => Boolean(n.lookAtTargetId))) {
+            eng.userRoot.updateMatrixWorld(true);
+            curNodes.forEach((n) => {
+              if (!n.lookAtTargetId || n.lookAtTargetId === n.id) return;
+              const o = eng.objectMap.get(n.id);
+              const tObj = eng.objectMap.get(n.lookAtTargetId);
+              if (!o || !tObj) return;
+              tObj.getWorldPosition(_vec3A);
+              o.getWorldPosition(_vec3B);
+              if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
+              o.lookAt(_vec3A);
+              o.updateMatrixWorld(true);
+            });
           }
           for (const child of eng.selectionOverlayGroup.children) {
             if (child instanceof THREE.BoxHelper) {
@@ -1193,6 +1248,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               mir,
               snp ? 0.1 : 0
             );
+            if (eng.pendingGeoCommit) {
+              eng.pendingGeoCommit.dirty = true;
+            }
           }
         }
         if (mode === 'animate' && !eng.isDraggingSubObj) {
@@ -1222,6 +1280,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
       const raycaster = new THREE.Raycaster();
       let isSculpting = false;
+      let pendingSculptCommit: { nodeId: string; prevGeo: THREE.BufferGeometry } | null = null;
       let isTexturePainting = false;
       let activePaintMesh: THREE.Mesh | null = null;
       let lastPaintUv: { u: number; v: number } | null = null;
@@ -1337,6 +1396,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             const hits = raycaster.intersectObject(mesh, false);
             if (hits.length > 0) {
               pushGeoSnapshotInternal(selId);
+              pendingSculptCommit?.prevGeo.dispose();
+              pendingSculptCommit = { nodeId: selId, prevGeo: mesh.geometry.clone() };
               isSculpting = true;
               controls.enabled = false;
               doSculptAtPointer(ev);
@@ -1391,6 +1452,14 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         if (isSculpting) {
           isSculpting = false;
           controls.enabled = true;
+          if (pendingSculptCommit) {
+            propsRef.current.onGeoCommit?.(
+              pendingSculptCommit.nodeId,
+              pendingSculptCommit.prevGeo,
+              'Sculpt Mesh'
+            );
+            pendingSculptCommit = null;
+          }
           propsRef.current.onGeometryMutated();
           return;
         }
@@ -1500,7 +1569,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           return;
         }
 
-        // Standard Animate mode object selection (Shift / Ctrl / Cmd for multi-select)
+        // Standard Animate mode object selection (Shift / Ctrl / Cmd for multi-select; Alt+Click or double-click drills into grouped children)
         const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;
         const targets = Array.from(eng.objectMap.values());
         const hits = raycaster.intersectObjects(targets, true);
@@ -1509,8 +1578,35 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           while (curr && !curr.userData.nodeId) {
             curr = curr.parent;
           }
-          if (curr?.userData.nodeId) {
-            propsRef.current.onSelectNode(curr.userData.nodeId, additive);
+          const hitNodeId = curr?.userData.nodeId as string | undefined;
+          if (hitNodeId) {
+            let targetSelectId = hitNodeId;
+            if (!ev.altKey) {
+              const nodeMap = new Map(propsRef.current.nodes.map((n) => [n.id, n]));
+              let outermostGroupId: string | null = null;
+              const visited = new Set<string>();
+              let curId: string | undefined = hitNodeId;
+              while (curId && !visited.has(curId)) {
+                visited.add(curId);
+                const meta = nodeMap.get(curId);
+                if (!meta) break;
+                if (meta.kind === 'group') {
+                  outermostGroupId = meta.id;
+                }
+                curId = meta.parentId;
+              }
+              if (outermostGroupId && outermostGroupId !== hitNodeId) {
+                const activeSel = propsRef.current.selectedIds;
+                const alreadyInsideGroup =
+                  activeSel.includes(outermostGroupId) ||
+                  activeSel.some((sid) => visited.has(sid));
+                const shouldDrillDown = ev.detail >= 2 && alreadyInsideGroup;
+                if (!shouldDrillDown) {
+                  targetSelectId = outermostGroupId;
+                }
+              }
+            }
+            propsRef.current.onSelectNode(targetSelectId, additive);
             return;
           }
         }
@@ -1562,6 +1658,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         dragStartPivotLocal: new THREE.Vector3(),
         dragStartProxyMatInv: new THREE.Matrix4(),
         isDraggingSubObj: false,
+        pendingGeoCommit: null,
         isDraggingMultiObj: false,
         multiDragStartProxyMatInv: new THREE.Matrix4(),
         multiDragStartObjects: [],
@@ -1888,6 +1985,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       const isDirectorActive = cameraViewMode === 'director' && studioMode === 'animate';
 
       // Sync parent-child hierarchy from node.parentId (for project load, storyboard switch, undo/redo)
+      let hierarchyChanged = false;
       nodes.forEach((node) => {
         const obj = eng.objectMap.get(node.id);
         if (!obj) return;
@@ -1896,8 +1994,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           : eng.userRoot;
         if (desiredParent !== obj && obj.parent !== desiredParent) {
           desiredParent.add(obj);
+          hierarchyChanged = true;
         }
       });
+      if (hierarchyChanged) {
+        eng.userRoot.updateMatrixWorld(true);
+      }
 
       nodes.forEach((node) => {
         const obj = eng.objectMap.get(node.id);
@@ -2341,8 +2443,6 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           eng.objectMap.delete(id);
         }
         eng.mixerMap.delete(id);
-        eng.undoMap.delete(id);
-        eng.redoMap.delete(id);
         eng.requestRender();
       },
       setObjectParent: (childId, parentId, keepWorldTransform = true) => {
@@ -2511,6 +2611,23 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       },
       pushGeoSnapshot: (id) => {
         pushGeoSnapshotInternal(id);
+      },
+      captureMeshGeometry: (id) => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const mesh = findEditableMesh(eng.objectMap.get(id) ?? null);
+        return mesh ? mesh.geometry.clone() : null;
+      },
+      restoreMeshGeometry: (id, geo) => {
+        const eng = engineRef.current;
+        if (!eng) return false;
+        const mesh = findEditableMesh(eng.objectMap.get(id) ?? null);
+        if (!mesh) return false;
+        mesh.geometry.dispose();
+        mesh.geometry = geo.clone();
+        rebuildEditHandles();
+        eng.requestRender();
+        return true;
       },
       undoGeo: (id) => {
         const eng = engineRef.current;
@@ -2781,6 +2898,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               nodeId: string | null;
             } = { eval: null, nodeId: null };
 
+            let exportHierarchyChanged = false;
             activeNodes.forEach((node) => {
               const obj = eng.objectMap.get(node.id);
               if (!obj) return;
@@ -2789,8 +2907,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                 : eng.userRoot;
               if (desiredParent !== obj && obj.parent !== desiredParent) {
                 desiredParent.add(obj);
+                exportHierarchyChanged = true;
               }
             });
+            if (exportHierarchyChanged) {
+              eng.userRoot.updateMatrixWorld(true);
+            }
 
             activeNodes.forEach((node) => {
               const obj = eng.objectMap.get(node.id);
@@ -2919,7 +3041,14 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                 (node.assetKey === 'pie_chart_3d' && (node.customPieChart?.billboard ?? true));
               if (isBillboard) {
                 const obj = eng.objectMap.get(node.id);
-                if (obj) obj.quaternion.copy(eng.camera.quaternion);
+                if (obj) {
+                  if (obj.parent && obj.parent !== eng.userRoot) {
+                    obj.parent.getWorldQuaternion(_quatA);
+                    obj.quaternion.copy(_quatA).invert().multiply(eng.camera.quaternion);
+                  } else {
+                    obj.quaternion.copy(eng.camera.quaternion);
+                  }
+                }
               }
             });
 

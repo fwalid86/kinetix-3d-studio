@@ -56,6 +56,7 @@ import {
   Trash2,
   Triangle,
   Undo2,
+  Ungroup,
   Wand2,
   Waves,
   Zap,
@@ -132,6 +133,8 @@ export interface WorkspaceToolbarProps {
   onDuplicateSelected: () => void;
   onFocusSelected: () => void;
   onGroupSelected: () => void;
+  onUngroupSelected?: () => void;
+  canUngroup?: boolean;
   onDeleteSelected: () => void;
   onChangeEditSubMode: (sub: EditSubMode) => void;
   onChangeStudioMode: (mode: StudioMode) => void;
@@ -336,6 +339,19 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             disabled: !hasMultipleSelection,
             onClick: props.onGroupSelected,
           },
+          ...(props.onUngroupSelected
+            ? [
+                {
+                  id: 'ungroup',
+                  label: 'Pisah Grup',
+                  shortcut: '⌃⇧G',
+                  tooltip: 'Pisahkan Grup menjadi objek terpisah (Ctrl+Shift+G)',
+                  icon: Ungroup,
+                  disabled: !(props.canUngroup ?? selectedNode?.kind === 'group'),
+                  onClick: props.onUngroupSelected,
+                } as ToolBtnDef,
+              ]
+            : []),
           {
             id: 'del',
             label: 'Hapus',

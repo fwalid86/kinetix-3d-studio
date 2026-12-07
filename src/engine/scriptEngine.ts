@@ -1777,9 +1777,25 @@ export function executeStudioScript(
     const grpObj = new THREE.Group();
     grpObj.name = name || 'Grup Script';
 
-    const childIds = items
-      .map((it) => resolveId(it))
-      .filter((cid): cid is string => Boolean(cid) && workingNodes.some((n) => n.id === cid));
+    const rawChildIds = Array.from(
+      new Set(
+        items
+          .map((it) => resolveId(it))
+          .filter((cid): cid is string => Boolean(cid) && workingNodes.some((n) => n.id === cid))
+      )
+    );
+    const rawChildSet = new Set(rawChildIds);
+    const byId = new Map(workingNodes.map((n) => [n.id, n]));
+    const childIds = rawChildIds.filter((cid) => {
+      let cur = byId.get(cid)?.parentId;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur)) {
+        if (rawChildSet.has(cur)) return false;
+        seen.add(cur);
+        cur = byId.get(cur)?.parentId;
+      }
+      return true;
+    });
 
     // Place group pivot at centroid of children (matching Ctrl+G behavior)
     const center = new THREE.Vector3();
@@ -2047,14 +2063,52 @@ export function executeStudioScript(
       if (!groupNode || groupNode.kind !== 'group') return [];
       const children = workingNodes.filter((n) => n.parentId === groupNode.id);
       const nextParentId = groupNode.parentId ?? null;
+      const grpObj = host.getObject(groupNode.id);
+      grpObj?.updateMatrixWorld(true);
+      const oldGroupWorld = grpObj ? grpObj.matrixWorld.clone() : new THREE.Matrix4();
+      const nextParentObj = nextParentId ? host.getObject(nextParentId) : null;
+      nextParentObj?.updateMatrixWorld(true);
+      const nextParentWorld = nextParentObj ? nextParentObj.matrixWorld.clone() : new THREE.Matrix4();
+      const hasValidInv = Math.abs(nextParentWorld.determinant()) > 1e-10;
+      const nextParentInv = hasValidInv ? nextParentWorld.clone().invert() : new THREE.Matrix4();
       const releasedHandles: ScriptNodeHandle[] = [];
       for (const ch of children) {
+        const prevPos = [...ch.position] as Vec3Tuple;
+        const prevRot = [...ch.rotation] as Vec3Tuple;
+        const prevScl = [...ch.scale] as Vec3Tuple;
         const tf = host.setObjectParent(ch.id, nextParentId, true);
         ch.parentId = nextParentId ?? undefined;
         if (tf) {
           ch.position = tf.position;
           ch.rotation = tf.rotation;
           ch.scale = tf.scale;
+        }
+        if (hasValidInv && ch.keyframes.length > 0) {
+          ch.keyframes = ch.keyframes.map((kf) => {
+            if (!kf.position && !kf.rotation && !kf.scale) return kf;
+            const p = kf.position ?? prevPos;
+            const r = kf.rotation ?? prevRot;
+            const s = kf.scale ?? prevScl;
+            const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0], r[1], r[2], 'XYZ'));
+            const localMat = new THREE.Matrix4().compose(
+              new THREE.Vector3(p[0], p[1], p[2]),
+              q,
+              new THREE.Vector3(s[0], s[1], s[2])
+            );
+            const worldMat = new THREE.Matrix4().multiplyMatrices(oldGroupWorld, localMat);
+            const nextLocal = new THREE.Matrix4().multiplyMatrices(nextParentInv, worldMat);
+            const oP = new THREE.Vector3();
+            const oQ = new THREE.Quaternion();
+            const oS = new THREE.Vector3();
+            nextLocal.decompose(oP, oQ, oS);
+            const oE = new THREE.Euler().setFromQuaternion(oQ, 'XYZ');
+            return {
+              ...kf,
+              ...(kf.position ? { position: [Number(oP.x.toFixed(3)), Number(oP.y.toFixed(3)), Number(oP.z.toFixed(3))] as Vec3Tuple } : {}),
+              ...(kf.rotation ? { rotation: [Number(oE.x.toFixed(3)), Number(oE.y.toFixed(3)), Number(oE.z.toFixed(3))] as Vec3Tuple } : {}),
+              ...(kf.scale ? { scale: [Number(oS.x.toFixed(3)), Number(oS.y.toFixed(3)), Number(oS.z.toFixed(3))] as Vec3Tuple } : {}),
+            };
+          });
         }
         releasedHandles.push(makeHandle(ch.id));
       }
