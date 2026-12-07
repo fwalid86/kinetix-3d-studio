@@ -1,29 +1,119 @@
 import {
+  BlenderWorkspaceId,
   CameraViewMode,
   CharacterActionId,
+  CompositingConfig,
   EasingType,
+  EditSubMode,
   EnvironmentPreset,
+  GeometryNodesGraphConfig,
   MeshOperationId,
   ProceduralTextureId,
+  SceneEffectsConfig,
   SceneLightingConfig,
   ScreenPreviewId,
+  SculptBrushMode,
+  StudioMode,
+  SubtitleConfig,
+  TransformMode,
+  TtsProviderId,
   Vec3Tuple,
 } from './studio';
 import { MotionPresetId } from '../engine/animationEngine';
+import { UvProjectionMode } from '../engine/uvEditorEngine';
 
 export type AiActionScope = 'auto' | 'new_project' | 'current_project';
 
 export type AiGenerationStyle = 'auto' | 'script_rig' | 'fast_json';
+
+export type MaterialPresetId = 'chrome' | 'gold' | 'glass' | 'carbon' | 'wood' | 'neon';
+
+export type CompositingPresetId = 'neutral' | 'cinema_warm' | 'neon_bloom' | 'noir' | 'reset';
+
+export type GeometryNodesPresetId =
+  | 'twisted_pillar'
+  | 'radial_crystal_crown'
+  | 'organic_asteroid'
+  | 'wave_ribbon_shell';
+
+export type CameraPresetId = 'perspective' | 'front' | 'top' | 'side' | 'cinematic';
+
+export type AiFaceSelector =
+  | 'all'
+  | 'top'
+  | 'bottom'
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right'
+  | number[];
+
+export type AiMeshOpSpec =
+  | MeshOperationId
+  | {
+      op: MeshOperationId;
+      faceSelector?: AiFaceSelector;
+      distance?: number;
+      ratio?: number;
+      offset?: number;
+      amount?: number;
+      angle?: number;
+      strength?: number;
+      frequency?: number;
+      vertexIds?: number[];
+    };
+
+export interface AiSculptStrokeSpec {
+  brush: SculptBrushMode;
+  point: Vec3Tuple;
+  radius?: number;
+  strength?: number;
+  mirrorX?: boolean;
+  normal?: Vec3Tuple;
+  worldSpace?: boolean;
+}
+
+export interface AiUvOpSpec {
+  projection?: UvProjectionMode;
+  pack?: boolean;
+  packPadding?: number;
+  fit?: boolean;
+  fitPadding?: number;
+  preserveAspect?: boolean;
+}
+
+export interface AiTexturePaintStrokeSpec {
+  u0: number;
+  v0: number;
+  u1?: number;
+  v1?: number;
+  color?: string;
+  radius?: number;
+  opacity?: number;
+  hardness?: number;
+  mode?: 'draw' | 'erase' | 'fill';
+}
+
+export interface AiGeometryNodesSpec extends Partial<GeometryNodesGraphConfig> {
+  preset?: GeometryNodesPresetId;
+  applyToTargetName?: string;
+  spawnNew?: boolean;
+  name?: string;
+}
 
 export interface AiKeyframeSpec {
   time: number;
   position?: Vec3Tuple;
   rotation?: Vec3Tuple; // radians
   scale?: Vec3Tuple;
+  opacity?: number;
+  emissiveIntensity?: number;
+  color?: string;
   visible?: boolean;
   cameraTarget?: Vec3Tuple;
   cameraFov?: number;
   easing: EasingType;
+  cubicBezier?: [number, number, number, number];
 }
 
 export interface AiMaterialPatch {
@@ -112,6 +202,7 @@ export interface AiSpawnObjectSpec {
   rotation?: Vec3Tuple; // radians
   scale?: Vec3Tuple;
   material?: AiMaterialPatch;
+  materialPreset?: MaterialPresetId;
   characterAction?: CharacterActionId;
   characterSpeed?: number;
   lightColor?: string;
@@ -124,7 +215,12 @@ export interface AiSpawnObjectSpec {
   cameraFov?: number;
   keyframes?: AiKeyframeSpec[];
   motionPreset?: MotionPresetId;
-  meshOps?: MeshOperationId[];
+  meshOps?: AiMeshOpSpec[];
+  sculptStrokes?: AiSculptStrokeSpec[];
+  uvOp?: AiUvOpSpec;
+  paintFill?: string;
+  paintStrokes?: AiTexturePaintStrokeSpec[];
+  geometryNodes?: AiGeometryNodesSpec;
   locked?: boolean;
   useCursorPosition?: boolean;
 }
@@ -151,6 +247,7 @@ export interface AiUpdateObjectSpec {
   rotation?: Vec3Tuple;
   scale?: Vec3Tuple;
   material?: AiMaterialPatch;
+  materialPreset?: MaterialPresetId;
   characterAction?: CharacterActionId;
   characterSpeed?: number;
   lightColor?: string;
@@ -163,7 +260,12 @@ export interface AiUpdateObjectSpec {
   cameraFov?: number;
   keyframes?: AiKeyframeSpec[];
   motionPreset?: MotionPresetId;
-  meshOps?: MeshOperationId[];
+  meshOps?: AiMeshOpSpec[];
+  sculptStrokes?: AiSculptStrokeSpec[];
+  uvOp?: AiUvOpSpec;
+  paintFill?: string;
+  paintStrokes?: AiTexturePaintStrokeSpec[];
+  geometryNodes?: AiGeometryNodesSpec;
 }
 
 export interface AiDeleteObjectSpec {
@@ -176,6 +278,58 @@ export interface AiDeleteObjectSpec {
   deleteAll?: boolean;
 }
 
+export interface AiDuplicateObjectSpec {
+  targetId?: string;
+  targetName?: string;
+  targetSelected?: boolean;
+  offset?: Vec3Tuple;
+  newName?: string;
+}
+
+export interface AiJoinObjectsSpec {
+  targetId?: string;
+  targetName?: string;
+  otherIds?: string[];
+  otherNames?: string[];
+  targetSelected?: boolean;
+}
+
+export interface AiUngroupObjectSpec {
+  targetId?: string;
+  targetName?: string;
+  targetSelected?: boolean;
+}
+
+export interface AiSfxSpec {
+  id: string;
+  startTime?: number;
+  volume?: number;
+}
+
+export interface AiBgmSpec {
+  style?: 'uplifting_ambient' | 'tech_pulse';
+  startTime?: number;
+  duration?: number;
+  volume?: number;
+  autoDuck?: boolean;
+  duckLevel?: number;
+}
+
+export interface AiTtsVoiceoverSpec {
+  text: string;
+  startTime?: number;
+  voice?: string;
+  provider?: TtsProviderId;
+  volume?: number;
+}
+
+export type AiStudioActionId =
+  | 'undo_scene'
+  | 'redo_scene'
+  | 'undo_geo'
+  | 'capture_png'
+  | 'open_video_export';
+
 export interface AiScenePlan {
   designBlueprint?: string;
   reply: string;
@@ -184,14 +338,39 @@ export interface AiScenePlan {
   duration?: number;
   environment?: EnvironmentPreset;
   lighting?: Partial<SceneLightingConfig>;
+  effects?: Partial<SceneEffectsConfig>;
+  compositing?: Partial<CompositingConfig> & { preset?: CompositingPresetId };
+  geometryNodes?: AiGeometryNodesSpec;
   showGrid?: boolean;
+  showMotionPath?: boolean;
+  showSafeZone?: boolean;
   screenPreview?: ScreenPreviewId;
   cameraViewMode?: CameraViewMode;
+  cameraPreset?: CameraPresetId;
+  workspace?: BlenderWorkspaceId;
+  studioMode?: StudioMode;
+  editSubMode?: EditSubMode;
+  transformMode?: TransformMode;
+  cursor3D?: Vec3Tuple;
+  mirrorX?: boolean;
+  snapGrid?: boolean;
+  loopPlayback?: boolean;
+  autoKey?: boolean;
+  zenMode?: boolean;
   autoPlay?: boolean;
   scriptCode?: string;
   spawnObjects?: AiSpawnObjectSpec[];
   updateObjects?: AiUpdateObjectSpec[];
   deleteObjects?: AiDeleteObjectSpec[];
+  duplicateObjects?: AiDuplicateObjectSpec[];
+  joinObjects?: AiJoinObjectsSpec[];
+  ungroupObjects?: AiUngroupObjectSpec[];
+  subtitleConfig?: Partial<SubtitleConfig>;
+  subtitles?: Array<{ startTime: number; endTime: number; text: string }>;
+  sfx?: AiSfxSpec[];
+  bgm?: AiBgmSpec[];
+  ttsVoiceovers?: AiTtsVoiceoverSpec[];
+  actions?: AiStudioActionId[];
   selectTargetName?: string;
   focusSelected?: boolean;
 }
@@ -226,6 +405,11 @@ export interface AiSceneContext {
   environmentPreset: EnvironmentPreset;
   screenPreview: ScreenPreviewId;
   cameraViewMode: CameraViewMode;
+  activeWorkspace?: BlenderWorkspaceId;
+  studioMode?: StudioMode;
+  editSubMode?: EditSubMode;
+  transformMode?: TransformMode;
+  compositingEnabled?: boolean;
   cursor3D: Vec3Tuple;
   selectedId: string | null;
   selectedIds?: string[];

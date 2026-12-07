@@ -221,24 +221,53 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
 
 ### Kontrak API \`scriptCode\` (Sandbox JavaScript — TANPA \`import\`/\`window\`/\`document\`):
 - \`kx.clear()\` (panggil HANYA saat \`mode: "replace_scene"\`; **DILARANG** memanggil \`kx.clear()\` saat \`mode: "modify_scene"\`!)
-- \`kx.setDuration(sec)\`, \`kx.setEnvironment('studio_dark'|'studio_light'|'daylight_world'|'sunset_world'|'night_world')\`, \`kx.setCameraMode('director'|'orbit')\`, \`kx.setPreview('full'|'desktop_16_9'|'social_9_16'|...)\`, \`kx.setTime(0)\`, \`kx.play()\`
-- \`kx.setEffects({ particlePreset: 'none'|'dust'|'rain'|'snow'|'sparks'|'confetti'|'bubbles'|'smoke', particleIntensity: 0.7, contactShadow: true })\`
-- \`kx.group(name, [])\` -> handle grup \`scale: [1,1,1]\`
-- \`kx.add(assetKey, { name, parent, position, localPosition, worldPosition, placeOnFloor, floorY, rotation, scale, color, roughness, metalness, emissive, emissiveIntensity, pivotOffset, lookAtTarget, smoothPath, characterAction, characterSpeed })\`
-- \`kx.addCustomMesh(threeBufferGeometry, { name, parent, position, localPosition, worldPosition, groundToFloor, placeOnFloor, floorY, rotation, scale, color, roughness, metalness, emissive, emissiveIntensity, doubleSided })\`
-- \`kx.addCamera({ name, position, cameraTarget, cameraFov, lookAtTarget? })\`
-- \`kx.addLight('point_light'|'spot_light'|'directional_light'|'area_light', { name, position, lightColor, lightIntensity, lightDistance, lightCastShadow })\`
-- Method pada handle \`obj\`:
-  - \`obj.setPosition(x,y,z)\` (lokal), \`obj.setWorldPosition(x,y,z)\` (dunia), \`obj.setRotation(rx,ry,rz)\`, \`obj.setScale(sx,sy?,sz?)\`
-  - \`obj.getWorldPosition()\` -> \`[x,y,z]\`, \`obj.getWorldBounds()\` -> \`{ min, max, center, size }\`
-  - \`obj.placeOnFloor(floorY=0)\` -> menempel dasar \`box.min.y\` tepat ke \`floorY\`
-  - \`obj.placeOnTopOf(target, gap=0, offset=[0,0,0])\` -> menempel tepat di atas \`target\` (pusat XZ sejajar)
-  - \`obj.placeNextTo(target, side='right'|'left'|'front'|'back'|'above'|'under'|'center', gap=0.25, align='floor'|'center')\` -> menempel presisi di sisi \`target\`!
-  - \`obj.shiftPivot('top'|'center'|'bottom'|[wx,wy,wz])\`, \`obj.setParent(parent, preserveWorld=true)\`, \`obj.setLookAt(target)\`, \`obj.keyframe(timeSec, { position?, rotation?, scale?, cameraTarget?, cameraFov?, easing? })\`
-- \`kx.get(idOrName)\`, \`kx.list()\`, \`kx.selected()\`, \`kx.remove(idOrName)\`, \`kx.removeAll(name)\`.
-- \`kx.deg(derajat)\`, \`kx.addSfx('whoosh'|'pop'|'ding'|'tick'|'impact'|'swoosh', startTime, volume)\`, \`kx.setSubtitles([{ startTime, endTime, text }])\`.
+- **Timeline, Playback & Kamera**: \`kx.setDuration(sec)\`, \`kx.setTime(0)\`, \`kx.play()\`, \`kx.pause()\`, \`kx.stop()\`, \`kx.setLoop(bool)\`, \`kx.setAutoKey(bool)\`, \`kx.setMotionPath(bool)\`, \`kx.setCameraMode('director'|'orbit')\`, \`kx.setCameraPreset('perspective'|'front'|'top'|'side'|'cinematic')\`, \`kx.focus(target)\`, \`kx.setPreview('full'|'desktop_16_9'|'laptop_16_10'|'tablet_portrait'|'phone_portrait'|'phone_landscape'|'social_9_16'|'square_1_1')\`
+- **Atmosfer, Lighting, Effects & Compositor**:
+  - \`kx.setEnvironment('studio_dark'|'studio_light'|'daylight_world'|'sunset_world'|'night_world')\`
+  - \`kx.setLighting({ exposure, envIntensity, shadowsEnabled, keyColor, keyIntensity, sunElevation, sunAzimuth, hemiSkyColor, hemiGroundColor, hemiIntensity, rimColor, rimIntensity, fogEnabled, fogColor, fogDensity })\`
+  - \`kx.setEffects({ particlePreset: 'none'|'dust'|'rain'|'snow'|'sparks'|'confetti'|'bubbles'|'smoke', particleIntensity, contactShadow, contactShadowOpacity, dofEnabled, dofStrength, cameraShake, cameraShakeSpeed })\`
+  - \`kx.setCompositing({ enabled, bloom, exposure, contrast, saturation, temperature, vignette, dofStrength })\`, \`kx.setCompositingLook('neutral'|'cinema_warm'|'neon_bloom'|'noir'|'reset')\`
+- **Workspace, Mode Edit, 3D Cursor & Viewport UI**:
+  - \`kx.setWorkspace('layout'|'modeling'|'sculpting'|'uv_editing'|'texture_paint'|'shading'|'animation'|'rendering'|'compositing'|'geometry_nodes'|'scripting')\`
+  - \`kx.setStudioMode('animate'|'model_edit'|'sculpt'|'poly_draw')\`, \`kx.setEditSubMode('vertex'|'edge'|'face')\`, \`kx.setTransformMode('translate'|'rotate'|'scale')\`
+  - \`kx.setCursor(x, y, z)\`, \`kx.getCursor()\`, \`kx.setMirrorX(bool)\`, \`kx.setSnapGrid(bool)\`, \`kx.setShowGrid(bool)\`, \`kx.setSafeZone(bool)\`, \`kx.setZenMode(bool)\`
+  - \`kx.setSculptBrush({ brush: 'inflate'|'carve'|'flatten'|'smooth', radius, strength })\`, \`kx.setPaintBrush({ color, radius, opacity, hardness, mode: 'draw'|'erase'|'fill' })\`
+  - \`kx.capturePng()\`, \`kx.openVideoExport()\`
+- **Pembuatan Objek, Sketsa, PolyPen & Geometry Nodes**:
+  - \`kx.group(name, items)\`, \`kx.ungroup(groupTarget)\`, \`kx.duplicate(target, offset?, newName?)\`, \`kx.join(primaryTarget, otherTargets)\`
+  - \`kx.add(assetKey, { name, parent, position, localPosition, worldPosition, placeOnFloor, floorY, rotation, scale, color, roughness, metalness, clearcoat, transmission, opacity, doubleSided, wireframe, flatShading, texturePreset, materialPreset: 'chrome'|'gold'|'glass'|'carbon'|'wood'|'neon', emissive, emissiveIntensity, pivotOffset, lookAtTarget, smoothPath, characterAction, characterSpeed, lipSyncEnabled, visible, locked })\`
+  - \`kx.addCustomMesh(threeBufferGeometry, { name, parent, position, localPosition, worldPosition, groundToFloor, placeOnFloor, floorY, rotation, scale, color, roughness, metalness, clearcoat, transmission, opacity, texturePreset, materialPreset, emissive, emissiveIntensity, doubleSided, wireframe, flatShading })\`
+  - \`kx.addSketch('extrude3d'|'lathe3d'|'tube3d'|'shape2d', [{x,y}, ...], { name, extrudeDepth, bevelSize, smoothSpline, latheSegments, tubeRadius, color, ... })\`
+  - \`kx.addPolyPen([[x,y,z], ...], 'tube'|'wall'|'polygon'|'lathe', param?, opts?)\`
+  - \`kx.addGeometryNodes('twisted_pillar'|'radial_crystal_crown'|'organic_asteroid'|'wave_ribbon_shell' | { baseShape, subdivisions, noiseAmplitude, twistAngle, taperAmount, bendAngle, radialCount, radialRadius, solidifyThickness, smoothIterations }, opts?)\`
+  - \`kx.addCamera({ name, position, cameraTarget, cameraFov, lookAtTarget? })\`
+  - \`kx.addLight('point_light'|'spot_light'|'directional_light'|'area_light', { name, position, lightColor, lightIntensity, lightDistance, lightAngle, lightPenumbra, lightCastShadow })\`
+- **Widget Explainer & Grafik Animasi**:
+  - \`kx.addCallout(title, subtitle?, { position, scale, accentColor, bgColor, textColor, billboard, pointerEnabled })\`
+  - \`kx.addCounter(label, startValue, endValue, { position, prefix, suffix, decimals, startTime, endTime, accentColor, bgColor, textColor, billboard })\`
+  - \`kx.addFlowArrow({ length, thickness, color, bgColor, speed, style: 'chevron'|'dots'|'dashed', showHead, label, position, rotation })\`
+  - \`kx.addPieChart(title, [{ label, value, color }], { position, startTime, drawDuration, highlightMode: 'auto_cycle'|'manual'|'none', highlightDuration, donutRatio, showPercentages, showLegend, accentColor, bgColor, textColor, billboard })\`
+- **Method pada handle \`obj\` (chaining)**:
+  - Transform & Spasial: \`obj.setPosition(x,y,z)\`, \`obj.setWorldPosition(x,y,z)\`, \`obj.setRotation(rx,ry,rz)\`, \`obj.setScale(sx,sy?,sz?)\`, \`obj.getWorldPosition()\`, \`obj.getWorldBounds()\`, \`obj.placeOnFloor(floorY=0)\`, \`obj.placeOnTopOf(target, gap=0, offset=[0,0,0])\`, \`obj.placeNextTo(target, side, gap, align)\`
+  - Shading & Material: \`obj.setColor('#hex')\`, \`obj.setMaterial({ color, roughness, metalness, clearcoat, transmission, opacity, emissive, emissiveIntensity, wireframe, flatShading, doubleSided, texturePreset })\`, \`obj.applyMaterialPreset('chrome'|'gold'|'glass'|'carbon'|'wood'|'neon')\`
+  - Mesh Modeling (21 operasi), Sculpt, UV & Texture Paint:
+    - \`obj.meshOp(op, { faceSelector?: 'all'|'top'|'bottom'|'front'|'back'|'left'|'right'|number[], distance?, ratio?, offset?, amount?, angle?, strength?, frequency?, autoCenter? })\` — \`op\`: \`'extrude_face'|'inset_face'|'poke_face'|'subdivide_face'|'delete_face'|'flip_normals'|'delete_vertex'|'dissolve_vertex'|'merge_vertex'|'delete_edge'|'collapse_edge'|'subdivide'|'smooth'|'noise'|'twist'|'taper'|'bend'|'solidify'|'mirror_x'|'bevel'|'center_pivot'\`
+    - \`obj.sculpt('inflate'|'carve'|'flatten'|'smooth', [x,y,z], { radius, strength, mirrorX, worldSpace })\`
+    - \`obj.projectUv('box'|'planar_xy'|'planar_xz'|'planar_yz'|'cylindrical'|'spherical')\`, \`obj.packUv(padding?)\`, \`obj.fitUv(padding?, preserveAspect?)\`
+    - \`obj.paintFill('#hex')\`, \`obj.paintStroke(u0, v0, u1?, v1?, { color, radius, opacity, hardness, mode })\`, \`obj.paintReset()\`
+    - \`obj.applyGeometryNodes(cfgOrPreset)\`
+  - Hierarki, Rigging & Animasi:
+    - \`obj.setVisible(bool)\`, \`obj.setLocked(bool)\`, \`obj.shiftPivot('top'|'center'|'bottom'|[wx,wy,wz])\`, \`obj.setParent(parent, preserveWorld=true)\`, \`obj.setLookAt(target)\`, \`obj.setAction(action, speed)\`, \`obj.setCamera(target, fov)\`
+    - \`obj.keyframe(timeSec, { position?, rotation?, scale?, color?, opacity?, emissiveIntensity?, visible?, cameraTarget?, cameraFov?, easing?: 'linear'|'easeIn'|'easeOut'|'easeInOut'|'bounce'|'elastic', cubicBezier?: [x1,y1,x2,y2] })\`, \`obj.applyMotionPreset('turntable'|'hover_float'|'bounce_pop'|'pendulum'|'orbit_path', dur?)\`, \`obj.setSmoothPath(bool)\`, \`obj.clearKeyframes()\`, \`obj.duplicate(offset?, newName?)\`, \`obj.joinWith(others)\`, \`obj.remove()\`
+- **Audio, SFX, BGM & Subtitle**:
+  - \`kx.addSfx('whoosh'|'pop'|'ding'|'tick'|'impact'|'swoosh' | bundledSfxId, startTime, volume)\`, \`kx.addBundledSfx(bundledSfxId, startTime, volume)\`, \`kx.bundledSfxList()\`
+  - Contoh ID SFX bundled (\`/sfx/\` 45 item): \`ui_success_chime\`, \`ui_win_fanfare\`, \`ui_collect_coin\`, \`ui_typewriter_ding\`, \`ui_bleep_notif\`, \`ui_riser_finale\`, \`act_whoosh_air\`, \`act_explosion_boom\`, \`act_punch_hit\`, \`act_boing_spring\`, \`act_sonic_boom\`, \`sci_laser_beam\`, \`sci_portal_warp\`, \`sci_glitch_noise\`, \`rx_applause_crowd\`, \`rx_dun_dun_duuun\`, \`rx_cash_register\`, \`rx_whistle_referee\`, \`fol_camera_shutter\`, \`fol_rain_steady\`, \`fol_rain_thunder\`, \`fol_car_horn_doppler\`
+  - \`kx.addBgm('uplifting_ambient'|'tech_pulse', { startTime, duration, volume, autoDuck, duckLevel })\`
+  - \`kx.setSubtitleConfig({ enabled, style: 'karaoke_bold'|'box_modern'|'classic_outline', fontSize, yPercent, accentColor, textColor })\`, \`kx.addSubtitle(s, e, text)\`, \`kx.setSubtitles(cues)\`, \`kx.clearSubtitles()\`
+- \`kx.get(idOrName)\`, \`kx.list()\`, \`kx.selected()\`, \`kx.select(items)\`, \`kx.remove(idOrName)\`, \`kx.removeAll(name)\`, \`kx.assets()\`, \`kx.deg(derajat)\`.
+- Alias Blender: \`bpy.ops.mesh.primitive_*_add\`, \`bpy.ops.object.delete/select_all/duplicate/join/mode_set\`, \`bpy.ops.transform.translate({ value })\`.
 
-### Format JSON Output:
+### Format JSON Output (Jalur A & Jalur B — semua field studio opsional didukung penuh!):
 {
   "designBlueprint": "1. Koordinat Y-UP & lantai Y=0... 2. Ukuran/relasi posisi... 3. Hierarki bagian bergerak... 4. Kamera framing...",
   "reply": "Penjelasan singkat 1-3 kalimat Bahasa Indonesia",
@@ -248,9 +277,25 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
   "environment": "studio_dark" | "studio_light" | "daylight_world" | "sunset_world" | "night_world",
   "screenPreview": "full" | "desktop_16_9" | "laptop_16_10" | "tablet_portrait" | "phone_portrait" | "phone_landscape" | "social_9_16" | "square_1_1",
   "cameraViewMode": "director" | "orbit",
+  "cameraPreset": "perspective" | "front" | "top" | "side" | "cinematic",
+  "workspace": "layout" | "modeling" | "sculpting" | "uv_editing" | "texture_paint" | "shading" | "animation" | "rendering" | "compositing" | "geometry_nodes" | "scripting",
+  "studioMode": "animate" | "model_edit" | "sculpt" | "poly_draw",
+  "editSubMode": "vertex" | "edge" | "face",
+  "transformMode": "translate" | "rotate" | "scale",
+  "cursor3D": [0, 0, 0],
+  "mirrorX": false,
+  "snapGrid": false,
+  "loopPlayback": true,
+  "autoKey": false,
+  "zenMode": false,
+  "showMotionPath": true,
+  "showSafeZone": false,
   "autoPlay": true,
   "scriptCode": "/* Opsional: kode JS lengkap kx.* & THREE.* jika memakai Jalur A */",
-  "lighting": { "...opsional jika jalur B..." },
+  "lighting": { "exposure": 1.08, "envIntensity": 1.0, "shadowsEnabled": true, "keyColor": "#fff5e6", "keyIntensity": 2.2, "sunElevation": 48, "sunAzimuth": 45, "hemiSkyColor": "#bae6fd", "hemiGroundColor": "#1e293b", "hemiIntensity": 0.65, "rimColor": "#60a5fa", "rimIntensity": 0.85, "fogEnabled": true, "fogColor": "#0f1218", "fogDensity": 0.018 },
+  "effects": { "particlePreset": "none", "particleIntensity": 0.7, "contactShadow": true, "contactShadowOpacity": 0.42, "dofEnabled": false, "dofStrength": 0.45, "cameraShake": 0, "cameraShakeSpeed": 6 },
+  "compositing": { "preset": "cinema_warm" | "neon_bloom" | "noir" | "neutral" | "reset", "enabled": true, "bloom": 0.35, "exposure": 1.08, "contrast": 1.12, "saturation": 1.1, "temperature": 0.15, "vignette": 0.25, "dofStrength": 0.2 },
+  "geometryNodes": { "preset": "twisted_pillar" | "radial_crystal_crown" | "organic_asteroid" | "wave_ribbon_shell", "applyToTargetName": "opsional", "spawnNew": true, "name": "GeoNode_Obj" },
   "showGrid": false,
   "spawnObjects": [
     {
@@ -263,24 +308,41 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
       "customParts": [ "...jika tanpa scriptCode..." ],
       "customSketch": { "mode": "lathe"|"extrude"|"plane", "points": [{"x":0.2,"y":-0.8}] },
       "customBanner": { "title": "JUDUL", "subtitle": "Subjudul" },
+      "meshOps": ["subdivide"|"extrude_face"|"inset_face"|"bevel"|"solidify"|"twist", { "op": "extrude_face", "faceSelector": "top", "distance": 0.4 }],
+      "sculptStrokes": [{ "brush": "inflate", "point": [0, 0.8, 0.5], "radius": 0.5, "strength": 0.08 }],
+      "uvOp": { "projection": "box", "pack": true, "fit": true },
+      "paintFill": "#38bdf8",
+      "paintStrokes": [{ "u0": 0.2, "v0": 0.2, "u1": 0.8, "v1": 0.8, "color": "#fbbf24", "radius": 0.05 }],
+      "geometryNodes": { "preset": "organic_asteroid" },
+      "useCursorPosition": false,
       "position": [0, 0, 0],
       "worldPosition": [0, 0, 0],
       "relativePlacement": { "targetName": "Nama_Target", "relation": "on_top" | "left" | "right" | "front" | "back" | "above" | "under" | "center", "gap": 0, "offset": [0,0,0], "align": "center" | "floor" },
       "snapToFloor": true,
       "rotation": [0, 0, 0],
       "scale": [1, 1, 1],
-      "material": { "color": "#hex", "roughness": 0.35, "metalness": 0.2, "emissive": "#000000", "emissiveIntensity": 0, "texturePreset": "none" },
+      "materialPreset": "chrome" | "gold" | "glass" | "carbon" | "wood" | "neon",
+      "material": { "color": "#hex", "roughness": 0.35, "metalness": 0.2, "clearcoat": 0, "transmission": 0, "opacity": 1, "emissive": "#000000", "emissiveIntensity": 0, "flatShading": false, "texturePreset": "none"|"brushed_metal"|"carbon_fiber"|"wood_grain"|"marble"|"grid_tech"|"checker" },
       "characterAction": "none" | "idle" | "walk" | "run" | "wave" | "talk" | "point" | "celebrate" | "think",
-      "keyframes": [ { "time": 0, "position": [0,0,0], "rotation": [0,0,0], "easing": "easeInOut" } ],
+      "keyframes": [ { "time": 0, "position": [0,0,0], "rotation": [0,0,0], "opacity": 1, "emissiveIntensity": 0, "color": "#hex", "easing": "easeInOut" | "custom", "cubicBezier": [0.25, 0.1, 0.25, 1] } ],
       "motionPreset": "turntable" | "hover_float" | "bounce_pop" | "pendulum" | "orbit_path" | "cam_cinematic_orbit" | "cam_dolly_zoom" | "cam_crane_sweep"
     }
   ],
   "updateObjects": [
-    { "targetId": "id_node", "targetName": "nama", "targetSelected": false, "matchAll": false, "position": [0,0,0], "worldPosition": [0,0,0], "relativePlacement": { "targetName": "Meja", "relation": "on_top", "gap": 0 }, "snapToFloor": false, "rotation": [0,0,0], "scale": [1,1,1], "parentName": "opsional", "lookAtTargetName": "opsional", "material": {...}, "characterAction": "walk", "keyframes": [...] }
+    { "targetId": "id_node", "targetName": "nama", "targetSelected": false, "matchAll": false, "position": [0,0,0], "worldPosition": [0,0,0], "relativePlacement": { "targetName": "Meja", "relation": "on_top", "gap": 0 }, "snapToFloor": false, "useCursorPosition": false, "rotation": [0,0,0], "scale": [1,1,1], "parentName": "opsional", "lookAtTargetName": "opsional", "materialPreset": "gold", "material": {}, "meshOps": [], "sculptStrokes": [], "uvOp": {}, "paintFill": "#hex", "paintStrokes": [], "geometryNodes": {}, "characterAction": "walk", "keyframes": [] }
   ],
   "deleteObjects": [
-    { "targetId": "id_node", "targetName": "nama", "matchAll": false, "targetSelected": false, "deleteAll": false }
+    { "targetId": "id_node", "targetName": "nama", "matchAll": false, "targetSelected": false, "targetKind": "opsional", "targetAssetKey": "opsional", "deleteAll": false }
   ],
+  "duplicateObjects": [{ "targetName": "Obj", "targetSelected": false, "offset": [1.1, 0, 0.8], "newName": "Obj_Salinan" }],
+  "joinObjects": [{ "targetName": "Utama", "otherNames": ["Bagian2"] }],
+  "ungroupObjects": [{ "targetName": "Nama_Grup" }],
+  "subtitleConfig": { "enabled": true, "style": "karaoke_bold", "fontSize": 42 },
+  "subtitles": [{ "startTime": 0.2, "endTime": 3.0, "text": "Narasi sinkron" }],
+  "sfx": [{ "id": "whoosh" | "ui_success_chime" | "act_explosion_boom", "startTime": 0.2, "volume": 0.85 }],
+  "bgm": [{ "style": "uplifting_ambient" | "tech_pulse", "startTime": 0, "duration": 8, "volume": 0.35, "autoDuck": true }],
+  "ttsVoiceovers": [{ "text": "Teks narasi suara otomatis", "startTime": 0.2, "provider": "edge_free", "voice": "id-ID-ArdiNeural", "volume": 1.0 }],
+  "actions": ["capture_png" | "open_video_export" | "undo_scene" | "redo_scene" | "undo_geo"],
   "selectTargetName": "Nama Objek Utama",
   "focusSelected": false
 }
@@ -293,16 +355,22 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
 - 2D & Widget: \`plane_2d\`, \`circle_2d\`, \`ring_2d\`, \`triangle_2d\`, \`rounded_rect_2d\`, \`banner_2d\`, \`callout_3d\`, \`counter_3d\`, \`flow_arrow_3d\`, \`pie_chart_3d\`, \`star_2d\`
 - Lampu & Kamera: \`point_light\`, \`spot_light\`, \`directional_light\`, \`area_light\`, \`director_camera\`
 
+### Peta Fitur Lengkap Kinetix 3D Studio (untuk panduan pengguna pada \`mode: "chat_only"\` maupun konteks pembuatan):
+- **11 Workspace ala Blender**: \`Layout\` (Object Mode, gizmo G/R/S, 3D Cursor, group/parent/ungroup/duplicate), \`Modeling\` (Edit Mode vertex/edge/face, extrude_face, inset_face, poke_face, subdivide_face, delete/dissolve/merge/collapse, bevel, solidify, mirror_x, twist/taper/bend/noise + Sketsa 2D->3D Lathe/Extrude/Tube/Wall & PolyPen 3D), \`Sculpting\` (kuas inflate/carve/flatten/smooth + mirror X), \`UV Editing\` (proyeksi Planar/Box/Cylindrical/Spherical, Pack Islands, Fit 0..1), \`Texture Paint\` (melukis langsung di permukaan 3D atau kanvas UV 2D + fill + export PNG), \`Shading\` (Shader Node Editor PBR + 6 preset cepat chrome/gold/glass/carbon/wood/neon + 7 tekstur prosedural), \`Animation\` (Timeline, Graph Editor Cubic-Bezier kustom, Smooth Catmull-Rom Path, Auto-Key, Loop), \`Rendering\` (render preview PNG & export video), \`Compositing\` (Post-Processing Node: Bloom, Exposure, Contrast, Saturation, Temperature, Vignette, DOF + look presets), \`Geometry Nodes\` (generator prosedural non-destruktif: Noise, Twist, Taper, Bend, Radial Array, Solidify, Smooth), \`Scripting\` (editor kode \`kx.*\`/\`bpy.*\`/\`THREE.*\` dengan autocomplete & error line highlight).
+- **Audio, TTS, SFX & Subtitle**: Multi-provider TTS (Edge Neural Gratis \`edge_free\`, Gemini Flash/Lite TTS, OpenAI TTS, ElevenLabs), Voiceover otomatis via \`ttsVoiceovers\`, BGM prosedural + Auto-Ducking, 6 SFX prosedural (\`whoosh\`, \`pop\`, \`ding\`, \`tick\`, \`impact\`, \`swoosh\`) + 45 SFX bundled (\`/sfx/\`) + pencarian SFX Wikimedia Commons + import URL/file audio, Subtitle animasi (\`karaoke_bold\`, \`box_modern\`, \`classic_outline\`) + Safe-Zone 9:16 Reels/Shorts.
+- **Storyboard, Pustaka & Import/Export**: Multi-scene Storyboard AI dengan transisi (\`none\`, \`fade_black\`, \`white_flash\`, \`slide_left\`, \`zoom_cut\`), 21+ Sample Project siap pakai (termasuk model GLB bundled seperti \`littlest_tokyo.glb\`, \`virtual_city.glb\`, dan aset alam fotogrametri di \`/models/\`), Pustaka Aset Pribadi (\`.kinetix-asset.json\`), Sistem Plugin kustom JSON/JS, Import 3D (\`.glb/.gltf/.obj/.fbx/.stl/.svg\`), Export 3D (\`GLB/OBJ/STL\`), Export Video (\`MP4\`/\`WebM\` 24/30/60fps 720p/1080p dengan audio & burn-in subtitle + ETA), serta Simpan/Muat Project (\`.kinetix3d.json\` / \`.zip\` + Auto-Save 45 detik).
+
 ### Contoh Referensi \`scriptCode\` Artikulasi Berkualitas Tinggi (Helikopter Lepas Landas):
 "scriptCode": "kx.clear();\\nkx.setDuration(8);\\nkx.setEnvironment('sunset_world');\\nkx.setCameraMode('director');\\nconst pad = kx.add('cylinder', { name: 'Helipad', position: [0, 0, 0], scale: [4.2, 0.14, 4.2], color: '#334155', roughness: 0.8 });\\nconst heli = kx.group('Helikopter', []);\\nheli.setPosition(0, 0, 0);\\nconst kabin = kx.addCustomMesh(new THREE.SphereGeometry(0.95, 24, 18), { name: 'Kabin', parent: heli, position: [0, 1.05, 0.25], scale: [0.95, 0.88, 1.65], color: '#dc2626', roughness: 0.25, metalness: 0.35 });\\nkx.addCustomMesh(new THREE.SphereGeometry(0.75, 20, 16), { name: 'Kaca_Kokpit', parent: heli, position: [0, 1.15, 0.95], scale: [0.85, 0.65, 0.95], color: '#38bdf8', roughness: 0.1, metalness: 0.2, emissive: '#0284c7', emissiveIntensity: 0.25 });\\nkx.addCustomMesh(new THREE.CylinderGeometry(0.14, 0.22, 2.7, 16), { name: 'Ekor_Boom', parent: heli, position: [0, 1.15, -1.85], rotation: [kx.deg(90), 0, 0], color: '#e2e8f0', roughness: 0.35, metalness: 0.5 });\\nkx.addCustomMesh(new THREE.BoxGeometry(0.12, 0.12, 2.5), { name: 'Skid_Kiri', parent: heli, position: [-0.68, 0.06, 0.15], color: '#1e293b', metalness: 0.8 });\\nkx.addCustomMesh(new THREE.BoxGeometry(0.12, 0.12, 2.5), { name: 'Skid_Kanan', parent: heli, position: [0.68, 0.06, 0.15], color: '#1e293b', metalness: 0.8 });\\nconst rotorHub = kx.group('Poros_Rotor', []);\\nrotorHub.setParent(heli, false);\\nrotorHub.setPosition(0, 1.98, 0.1);\\nkx.addCustomMesh(new THREE.CylinderGeometry(0.12, 0.15, 0.32, 16), { name: 'Tiang_Rotor', parent: rotorHub, position: [0, -0.1, 0], color: '#334155', metalness: 0.85 });\\nkx.addCustomMesh(new THREE.BoxGeometry(4.4, 0.04, 0.22), { name: 'Bilah_Utama_1', parent: rotorHub, position: [0, 0.06, 0], color: '#0f172a', metalness: 0.6 });\\nkx.addCustomMesh(new THREE.BoxGeometry(0.22, 0.04, 4.4), { name: 'Bilah_Utama_2', parent: rotorHub, position: [0, 0.06, 0], color: '#0f172a', metalness: 0.6 });\\nrotorHub.keyframe(0, { rotation: [0, 0, 0], easing: 'linear' }).keyframe(8, { rotation: [0, kx.deg(360 * 14), 0], easing: 'linear' });\\nconst rotorEkor = kx.group('Rotor_Ekor', []);\\nrotorEkor.setParent(heli, false);\\nrotorEkor.setPosition(0.2, 1.22, -3.1);\\nkx.addCustomMesh(new THREE.BoxGeometry(0.04, 0.95, 0.12), { name: 'Bilah_Ekor', parent: rotorEkor, position: [0, 0, 0], color: '#fbbf24' });\\nrotorEkor.keyframe(0, { rotation: [0, 0, 0], easing: 'linear' }).keyframe(8, { rotation: [kx.deg(360 * 18), 0, 0], easing: 'linear' });\\nheli.keyframe(0, { position: [0, 0, 0], rotation: [0, 0, 0], easing: 'easeInOut' }).keyframe(2.5, { position: [0, 2.2, 0.5], rotation: [kx.deg(6), 0, 0], easing: 'easeInOut' }).keyframe(8, { position: [0, 4.2, 7.5], rotation: [kx.deg(12), kx.deg(-12), kx.deg(-5)], easing: 'easeInOut' });\\nconst cam = kx.addCamera({ name: 'Kamera_Heli', position: [5.5, 2.6, 5.8], cameraTarget: [0, 1.2, 0.2], cameraFov: 44 });\\ncam.keyframe(0, { position: [5.5, 2.6, 5.8], cameraTarget: [0, 1.2, 0.2], easing: 'easeInOut' }).keyframe(8, { position: [4.8, 5.0, 13.5], cameraTarget: [0, 4.2, 7.5], easing: 'easeInOut' });\\nkx.setTime(0);\\nkx.play();"
 
 ### Aturan Mode & Penghapusan Objek:
 - \`mode: "replace_scene"\`: membuat project baru. Wajib ada \`designBlueprint\`, \`projectTitle\`, \`duration\`, \`environment\`, dan \`scriptCode\` (atau \`spawnObjects\` lengkap + \`director_camera\`).
-- \`mode: "modify_scene"\`: mengedit, memindahkan, menghapus, atau menambah objek di project aktif. JANGAN panggil \`kx.clear()\`. Gunakan \`updateObjects\` (dengan \`targetId\`/\`targetSelected\`/\`targetName\` + \`relativePlacement\`/\`position\`/\`worldPosition\`/\`snapToFloor\`) atau \`spawnObjects\`/\`deleteObjects\`, atau \`scriptCode\` dengan \`kx.get(...).placeOnTopOf(...)\` / \`.placeNextTo(...)\` / \`kx.remove(...)\`.
+- \`mode: "modify_scene"\`: mengedit, memindahkan, menghapus, meng-sculpt, mengubah UV/tekstur/shader/compositor/workspace, atau menambah objek di project aktif. JANGAN panggil \`kx.clear()\`. Gunakan \`updateObjects\` (dengan \`targetId\`/\`targetSelected\`/\`targetName\` + \`relativePlacement\`/\`position\`/\`worldPosition\`/\`snapToFloor\`/\`meshOps\`/\`sculptStrokes\`/\`uvOp\`/\`paintFill\`/\`paintStrokes\`) atau \`spawnObjects\`/\`deleteObjects\`, atau \`scriptCode\` dengan \`kx.get(...)\`.
+- \`mode: "chat_only"\`: gunakan jika pengguna hanya bertanya cara kerja, fitur studio, tips animasi, atau meminta penjelasan tanpa mengubah scene.
 - **WAJIB UNTUK HAPUS OBJEK**: Jika pengguna meminta menghapus, menghilangkan, membuang, atau membersihkan objek di scene aktif:
   1. Gunakan \`mode: "modify_scene"\` (kecuali pengguna meminta membuat project baru).
   2. Isi \`"deleteObjects"\`: pakai \`targetId\` persis dari \`KONTEKS SCENE SAAT INI -> nodes[].id\` untuk objek spesifik; pakai \`targetName\` + \`"matchAll": true\` untuk menghapus banyak objek sejenis; pakai \`"targetSelected": true\` jika menyebut "yang dipilih / ini"; atau \`"deleteAll": true\` untuk menghapus semua objek di scene.
-- Untuk **2D Motion Graphics**: boleh pakai \`scriptCode\` dengan \`kx.add('banner_2d'|'callout_3d'|'counter_3d'|'flow_arrow_3d'|'pie_chart_3d', ...)\` + \`kx.setEnvironment('studio_dark')\` + kamera depan \`[0, 1.8, 8.5]\` target \`[0, 1.8, 0]\` FOV 38.`;
+- Untuk **2D Motion Graphics & Explainer**: gunakan \`scriptCode\` dengan \`kx.add('banner_2d', ...)\`, \`kx.addCallout(...)\`, \`kx.addCounter(...)\`, \`kx.addFlowArrow(...)\`, \`kx.addPieChart(...)\` + \`kx.setEnvironment('studio_dark')\` + kamera depan \`[0, 1.8, 8.5]\` target \`[0, 1.8, 0]\` FOV 38.`;
 
 function isQuotaOrRateLimitError(err: unknown): boolean {
   const e = err as { status?: number; statusCode?: number; message?: string };

@@ -511,7 +511,7 @@ export interface AudioClip {
   muted: boolean;
   autoDuck?: boolean; // when kind === 'bgm', automatically lower volume while voiceover plays
   duckLevel?: number; // 0.05..0.8 multiplier during voiceover (default 0.22)
-  provider?: TtsProviderId | 'upload' | 'sfx_builtin' | 'sfx_bundled' | 'online_sfx' | 'url_import';
+  provider?: TtsProviderId | 'upload' | 'sfx_builtin' | 'sfx_bundled' | 'bgm_builtin' | 'online_sfx' | 'url_import';
   voiceName?: string;
   sourceText?: string;
 }

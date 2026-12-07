@@ -5,6 +5,7 @@ import {
   AiChatMessage,
   AiGenerationStyle,
   AiKeyframeSpec,
+  AiMeshOpSpec,
   AiSceneContext,
   AiScenePlan,
   AiSpawnObjectSpec,
@@ -14,7 +15,6 @@ import {
   EasingType,
   EnvironmentPreset,
   Keyframe,
-  MeshOperationId,
   NodeKind,
   ProceduralTextureId,
   SCREEN_PREVIEW_PRESETS,
@@ -30,19 +30,19 @@ import {
   buildPluginAssetObject,
 } from './realisticModels';
 import {
-  bendGeometry,
-  bevelGeometry,
   buildGeometryFrom2DSketch,
   centerAndGroundGeometry,
-  displaceNoiseGeometry,
-  findEditableMesh,
-  mirrorXGeometry,
-  smoothGeometry,
-  solidifyGeometry,
-  subdivideGeometry,
-  taperGeometry,
-  twistGeometry,
 } from './modelerGeometry';
+import { evaluateGeometryNodesGraph } from './geometryNodesEngine';
+import { ensureUvAttribute } from './uvEditorEngine';
+import {
+  MATERIAL_PRESET_MAP,
+  applySculptStrokeToObject,
+  applyStudioMeshOp,
+  applyTexturePaintToObject,
+  applyUvOpToObject,
+  resolveGeometryNodesConfig,
+} from './studioAutomationHelpers';
 
 const VALID_EASINGS = new Set<EasingType>([
   'linear',
@@ -51,6 +51,7 @@ const VALID_EASINGS = new Set<EasingType>([
   'easeInOut',
   'bounce',
   'elastic',
+  'custom',
 ]);
 
 const VALID_ENVS = new Set<EnvironmentPreset>([
@@ -167,22 +168,46 @@ export function sanitizeKeyframes(
   if (!Array.isArray(specs) || specs.length === 0) return [];
   return specs
     .filter((k) => k && typeof k.time === 'number' && Number.isFinite(k.time))
-    .map((k, idx) => ({
-      id: makeId(`aikf${idx}`),
-      time: Number(Math.max(0, Math.min(duration, k.time)).toFixed(2)),
-      position: Array.isArray(k.position) ? sanitizeVec3(k.position, [0, 0, 0]) : undefined,
-      rotation: Array.isArray(k.rotation) ? sanitizeVec3(k.rotation, [0, 0, 0]) : undefined,
-      scale: Array.isArray(k.scale) ? sanitizeVec3(k.scale, [1, 1, 1]) : undefined,
-      visible: typeof k.visible === 'boolean' ? k.visible : undefined,
-      cameraTarget: Array.isArray(k.cameraTarget)
-        ? sanitizeVec3(k.cameraTarget, [0, 0.9, 0])
-        : undefined,
-      cameraFov:
-        typeof k.cameraFov === 'number' && Number.isFinite(k.cameraFov)
-          ? Math.max(18, Math.min(90, k.cameraFov))
+    .map((k, idx) => {
+      const hasBezier = Array.isArray(k.cubicBezier) && k.cubicBezier.length >= 4;
+      const cubicBezier: [number, number, number, number] | undefined = hasBezier
+        ? [
+            Math.max(0, Math.min(1, Number(k.cubicBezier![0]) || 0.25)),
+            Math.max(-1, Math.min(2, Number(k.cubicBezier![1]) || 0.1)),
+            Math.max(0, Math.min(1, Number(k.cubicBezier![2]) || 0.25)),
+            Math.max(-1, Math.min(2, Number(k.cubicBezier![3]) || 1)),
+          ]
+        : undefined;
+      return {
+        id: makeId(`aikf${idx}`),
+        time: Number(Math.max(0, Math.min(duration, k.time)).toFixed(2)),
+        position: Array.isArray(k.position) ? sanitizeVec3(k.position, [0, 0, 0]) : undefined,
+        rotation: Array.isArray(k.rotation) ? sanitizeVec3(k.rotation, [0, 0, 0]) : undefined,
+        scale: Array.isArray(k.scale) ? sanitizeVec3(k.scale, [1, 1, 1]) : undefined,
+        opacity:
+          typeof k.opacity === 'number' && Number.isFinite(k.opacity)
+            ? Math.max(0, Math.min(1, k.opacity))
+            : undefined,
+        emissiveIntensity:
+          typeof k.emissiveIntensity === 'number' && Number.isFinite(k.emissiveIntensity)
+            ? Math.max(0, Math.min(8, k.emissiveIntensity))
+            : undefined,
+        color:
+          typeof k.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(k.color.trim())
+            ? k.color.trim()
+            : undefined,
+        visible: typeof k.visible === 'boolean' ? k.visible : undefined,
+        cameraTarget: Array.isArray(k.cameraTarget)
+          ? sanitizeVec3(k.cameraTarget, [0, 0.9, 0])
           : undefined,
-      easing: sanitizeEasing(k.easing),
-    }))
+        cameraFov:
+          typeof k.cameraFov === 'number' && Number.isFinite(k.cameraFov)
+            ? Math.max(18, Math.min(90, k.cameraFov))
+            : undefined,
+        easing: sanitizeEasing(k.easing),
+        ...(cubicBezier ? { cubicBezier } : {}),
+      };
+    })
     .sort((a, b) => a.time - b.time);
 }
 
@@ -271,51 +296,45 @@ export function createCustomBannerMesh(
   };
 }
 
-export function applyAiMeshOpsToObject(obj: THREE.Object3D, ops: MeshOperationId[] | undefined): boolean {
+export function applyAiMeshOpsToObject(
+  obj: THREE.Object3D,
+  ops: AiMeshOpSpec[] | undefined
+): boolean {
   if (!Array.isArray(ops) || ops.length === 0) return false;
-  const mesh = findEditableMesh(obj);
-  if (!mesh) return false;
   let modified = false;
-  for (const op of ops.slice(0, 6)) {
-    if (op === 'subdivide') {
-      const next = subdivideGeometry(mesh.geometry);
-      mesh.geometry.dispose();
-      mesh.geometry = next;
-      modified = true;
-    } else if (op === 'solidify') {
-      const next = solidifyGeometry(mesh.geometry, 0.08);
-      mesh.geometry.dispose();
-      mesh.geometry = next;
-      modified = true;
-    } else if (op === 'mirror_x') {
-      const next = mirrorXGeometry(mesh.geometry);
-      mesh.geometry.dispose();
-      mesh.geometry = next;
-      modified = true;
-    } else if (op === 'bevel') {
-      const next = bevelGeometry(mesh.geometry, 0.06);
-      mesh.geometry.dispose();
-      mesh.geometry = next;
-      modified = true;
-    } else if (op === 'smooth') {
-      smoothGeometry(mesh.geometry, 0.45);
-      modified = true;
-    } else if (op === 'noise') {
-      displaceNoiseGeometry(mesh.geometry, 0.14, 2.2);
-      modified = true;
-    } else if (op === 'twist') {
-      twistGeometry(mesh.geometry, Math.PI * 0.75);
-      modified = true;
-    } else if (op === 'taper') {
-      taperGeometry(mesh.geometry, 0.45);
-      modified = true;
-    } else if (op === 'bend') {
-      bendGeometry(mesh.geometry, Math.PI * 0.35);
-      modified = true;
+  for (const op of ops.slice(0, 8)) {
+    const res = applyStudioMeshOp(obj, op, false);
+    if (res.modified) modified = true;
+  }
+  return modified;
+}
+
+function applyPostGeometryAndPaintSpecs(
+  obj: THREE.Object3D,
+  spec: AiSpawnObjectSpec,
+  baseMat: StudioMaterialConfig,
+  maxAnisotropy: number
+): boolean {
+  let modified = false;
+  if (applyAiMeshOpsToObject(obj, spec.meshOps)) {
+    modified = true;
+  }
+  if (Array.isArray(spec.sculptStrokes)) {
+    for (const stroke of spec.sculptStrokes.slice(0, 16)) {
+      if (applySculptStrokeToObject(obj, stroke)) {
+        modified = true;
+      }
     }
   }
-  if (modified) {
-    centerAndGroundGeometry(mesh.geometry);
+  if (spec.uvOp && applyUvOpToObject(obj, spec.uvOp)) {
+    modified = true;
+  }
+  if (spec.paintFill || (Array.isArray(spec.paintStrokes) && spec.paintStrokes.length > 0)) {
+    applyTexturePaintToObject(obj, baseMat.color, maxAnisotropy, {
+      fillColor: spec.paintFill,
+      strokes: spec.paintStrokes,
+      material: baseMat,
+    });
   }
   return modified;
 }
@@ -471,6 +490,42 @@ export function buildObjectFromAiSpec(
     };
   }
 
+  // 3.5 Geometry Nodes procedural mesh
+  if (spec.geometryNodes) {
+    const resolvedCfg = resolveGeometryNodesConfig(spec.geometryNodes);
+    const evaluated = evaluateGeometryNodesGraph(resolvedCfg);
+    ensureUvAttribute(evaluated.geometry);
+    const presetPatch = spec.materialPreset ? MATERIAL_PRESET_MAP[spec.materialPreset] : undefined;
+    const matPatch = sanitizeMaterialPatch(spec.material);
+    const nextMat: StudioMaterialConfig = {
+      ...DEFAULT_MATERIAL_CONFIG,
+      color: '#14b8a6',
+      roughness: 0.28,
+      metalness: 0.25,
+      ...(presetPatch ?? {}),
+      ...matPatch,
+    };
+    const mesh = new THREE.Mesh(
+      evaluated.geometry,
+      new THREE.MeshPhysicalMaterial({
+        color: nextMat.color,
+        roughness: nextMat.roughness,
+        metalness: nextMat.metalness,
+      })
+    );
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    applyMaterialConfigToObject(mesh, nextMat, isSoftwareGl, maxAnisotropy, true);
+    applyPostGeometryAndPaintSpecs(mesh, spec, nextMat, maxAnisotropy);
+    return {
+      object: mesh,
+      defaultMat: nextMat,
+      kind: 'custom_mesh',
+      assetKey: 'geometry_nodes',
+      hasCustomGeometry: true,
+    };
+  }
+
   // 4. Group container node
   if (spec.assetKey === 'group') {
     const grp = new THREE.Group();
@@ -488,12 +543,22 @@ export function buildObjectFromAiSpec(
   const catalogMatch = BUILTIN_ASSET_CATALOG.find((c) => c.key === spec.assetKey);
   const resolvedKey = catalogMatch ? catalogMatch.key : 'box';
   const built = buildBuiltinObject(resolvedKey, isSoftwareGl, maxAnisotropy);
+  const presetPatch = spec.materialPreset ? MATERIAL_PRESET_MAP[spec.materialPreset] : undefined;
   const matPatch = sanitizeMaterialPatch(spec.material);
-  const nextMat: StudioMaterialConfig = { ...built.defaultMat, ...matPatch };
-  if (Object.keys(matPatch).length > 0 && resolvedKey !== 'banner_2d') {
+  const nextMat: StudioMaterialConfig = {
+    ...built.defaultMat,
+    ...(presetPatch ?? {}),
+    ...matPatch,
+  };
+  if ((presetPatch || Object.keys(matPatch).length > 0) && resolvedKey !== 'banner_2d') {
     applyMaterialConfigToObject(built.object, nextMat, isSoftwareGl, maxAnisotropy, true);
   }
-  const hasCustomGeometry = applyAiMeshOpsToObject(built.object, spec.meshOps);
+  const hasCustomGeometry = applyPostGeometryAndPaintSpecs(
+    built.object,
+    spec,
+    nextMat,
+    maxAnisotropy
+  );
 
   return {
     object: built.object,

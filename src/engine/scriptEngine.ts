@@ -1,21 +1,32 @@
 import * as THREE from 'three';
 import {
   AudioClip,
+  BlenderWorkspaceId,
   Callout3DConfig,
   CameraViewMode,
   CharacterActionId,
+  CompositingConfig,
   Counter3DConfig,
   EasingType,
+  EditSubMode,
   EnvironmentPreset,
   FlowArrow3DConfig,
   Keyframe,
   PieChart3DConfig,
   PieChart3DSlice,
+  PolyDrawOutputMode,
+  ProceduralTextureId,
   SceneEffectsConfig,
+  SceneLightingConfig,
   SceneNodeMeta,
   ScreenPreviewId,
+  SculptBrushMode,
   StudioMaterialConfig,
+  StudioMode,
+  SubtitleConfig,
   SubtitleCue,
+  TexturePaintBrushConfig,
+  TransformMode,
   Vec3Tuple,
   normalizeEnvironmentPreset,
 } from '../types/studio';
@@ -38,14 +49,51 @@ import {
   updateFlowArrowAtTime,
   updatePieChart3DAtTime,
 } from './explainerWidgets';
-import { BuiltinSfxId, generateProceduralSfx } from './proceduralSfx';
-import { AiRelativeRelation } from '../types/aiDirector';
+import {
+  BuiltinSfxId,
+  ProceduralBgmStyle,
+  generateProceduralBgm,
+  generateProceduralSfx,
+} from './proceduralSfx';
+import { DEFAULT_BUNDLED_SFX_CATALOG } from './defaultSfxPack';
+import {
+  AiFaceSelector,
+  AiGeometryNodesSpec,
+  AiRelativeRelation,
+  CameraPresetId,
+  CompositingPresetId,
+  GeometryNodesPresetId,
+  MaterialPresetId,
+} from '../types/aiDirector';
 import {
   computeObjectWorldBounds,
   placeObjectOnFloor,
   placeObjectRelativeTo,
   setObjectWorldPosition,
 } from './spatialPlacement';
+import {
+  Point2D,
+  SketchBuildMode,
+  SketchBuildOptions,
+  buildGeometryFrom2DSketch,
+  buildGeometryFrom3DPoints,
+  findEditableMesh,
+  mergeObjectsToGeometry,
+} from './modelerGeometry';
+import { UvProjectionMode, ensureUvAttribute } from './uvEditorEngine';
+import { evaluateGeometryNodesGraph } from './geometryNodesEngine';
+import { MotionPresetId, generateMotionPresetKeyframes } from './animationEngine';
+import {
+  COMPOSITING_LOOK_MAP,
+  MATERIAL_PRESET_MAP,
+  applySculptStrokeToObject,
+  applyStudioMeshOp,
+  applyTexturePaintToObject,
+  applyUvOpToObject,
+  cloneOwnObject3D,
+  resolveGeometryNodesConfig,
+} from './studioAutomationHelpers';
+import { MeshOperationId } from '../types/studio';
 
 export interface ScriptLogEntry {
   id: string;
@@ -84,9 +132,13 @@ export interface ScriptAddOptions {
   emissive?: string;
   emissiveIntensity?: number;
   clearcoat?: number;
+  transmission?: number;
   opacity?: number;
   doubleSided?: boolean;
   wireframe?: boolean;
+  flatShading?: boolean;
+  texturePreset?: ProceduralTextureId;
+  materialPreset?: MaterialPresetId;
   visible?: boolean;
   locked?: boolean;
   parent?: string | ScriptNodeHandle | null;
@@ -117,9 +169,39 @@ export interface ScriptKeyframeOptions {
   emissiveIntensity?: number;
   color?: string;
   easing?: EasingType;
+  cubicBezier?: [number, number, number, number];
   visible?: boolean;
   cameraTarget?: Vec3Tuple;
   cameraFov?: number;
+}
+
+export interface ScriptMeshOpOptions {
+  faceSelector?: AiFaceSelector;
+  distance?: number;
+  ratio?: number;
+  offset?: number;
+  amount?: number;
+  angle?: number;
+  strength?: number;
+  frequency?: number;
+  vertexIds?: number[];
+  autoCenter?: boolean;
+}
+
+export interface ScriptSculptOptions {
+  radius?: number;
+  strength?: number;
+  mirrorX?: boolean;
+  normal?: Vec3Tuple;
+  worldSpace?: boolean;
+}
+
+export interface ScriptPaintStrokeOptions {
+  color?: string;
+  radius?: number;
+  opacity?: number;
+  hardness?: number;
+  mode?: 'draw' | 'erase' | 'fill';
 }
 
 export interface ScriptNodeHandle {
@@ -144,6 +226,7 @@ export interface ScriptNodeHandle {
   setScale: (x: number, y?: number, z?: number) => ScriptNodeHandle;
   setColor: (hex: string) => ScriptNodeHandle;
   setMaterial: (patch: Partial<StudioMaterialConfig>) => ScriptNodeHandle;
+  applyMaterialPreset: (preset: MaterialPresetId) => ScriptNodeHandle;
   setVisible: (visible: boolean) => ScriptNodeHandle;
   setLocked: (locked: boolean) => ScriptNodeHandle;
   setParent: (parent: string | ScriptNodeHandle | null, preserveWorld?: boolean) => ScriptNodeHandle;
@@ -152,13 +235,34 @@ export interface ScriptNodeHandle {
   setAction: (action: CharacterActionId, speed?: number) => ScriptNodeHandle;
   setCamera: (target: Vec3Tuple, fov?: number) => ScriptNodeHandle;
   keyframe: (time: number, opts?: ScriptKeyframeOptions) => ScriptNodeHandle;
+  applyMotionPreset: (preset: MotionPresetId, durationSec?: number) => ScriptNodeHandle;
+  setSmoothPath: (enabled: boolean) => ScriptNodeHandle;
   clearKeyframes: () => ScriptNodeHandle;
+  meshOp: (op: MeshOperationId, opts?: ScriptMeshOpOptions) => ScriptNodeHandle;
+  sculpt: (brush: SculptBrushMode, point: Vec3Tuple, opts?: ScriptSculptOptions) => ScriptNodeHandle;
+  projectUv: (mode: UvProjectionMode) => ScriptNodeHandle;
+  packUv: (padding?: number) => ScriptNodeHandle;
+  fitUv: (padding?: number, preserveAspect?: boolean) => ScriptNodeHandle;
+  paintFill: (color: string) => ScriptNodeHandle;
+  paintStroke: (
+    u0: number,
+    v0: number,
+    u1?: number,
+    v1?: number,
+    opts?: ScriptPaintStrokeOptions
+  ) => ScriptNodeHandle;
+  paintReset: () => ScriptNodeHandle;
+  applyGeometryNodes: (cfgOrPreset: GeometryNodesPresetId | AiGeometryNodesSpec) => ScriptNodeHandle;
+  duplicate: (offset?: Vec3Tuple, newName?: string) => ScriptNodeHandle | null;
+  joinWith: (others: string | ScriptNodeHandle | Array<string | ScriptNodeHandle>) => ScriptNodeHandle;
   remove: () => void;
 }
 
 export interface ScriptHostContext {
   initialNodes: SceneNodeMeta[];
   selectedIds: string[];
+  duration?: number;
+  cursor3D?: Vec3Tuple;
   isSoftwareGl: boolean;
   maxAniso: number;
   clearViewport: () => void;
@@ -183,12 +287,36 @@ export interface ScriptHostContext {
   setCurrentTime: (sec: number) => void;
   setIsPlaying: (playing: boolean) => void;
   setEnvironment: (preset: EnvironmentPreset) => void;
+  setLightingConfig?: (patch: Partial<SceneLightingConfig>) => void;
+  setCompositingConfig?: (patch: Partial<CompositingConfig>) => void;
+  setGeometryNodesConfig?: (cfg: AiGeometryNodesSpec) => void;
+  setWorkspace?: (ws: BlenderWorkspaceId) => void;
+  setStudioMode?: (mode: StudioMode) => void;
+  setEditSubMode?: (sub: EditSubMode) => void;
+  setTransformMode?: (mode: TransformMode) => void;
   setCameraViewMode: (mode: CameraViewMode) => void;
+  setCameraPreset?: (preset: CameraPresetId) => void;
+  focusObject?: (id: string) => void;
+  setCursor3D?: (pos: Vec3Tuple) => void;
+  setMirrorX?: (enabled: boolean) => void;
+  setSnapGrid?: (enabled: boolean) => void;
+  setShowGrid?: (enabled: boolean) => void;
+  setShowMotionPath?: (enabled: boolean) => void;
+  setShowSafeZone?: (enabled: boolean) => void;
+  setLoopPlayback?: (enabled: boolean) => void;
+  setAutoKey?: (enabled: boolean) => void;
+  setZenMode?: (enabled: boolean) => void;
+  setSculptBrushState?: (patch: { brush?: SculptBrushMode; radius?: number; strength?: number }) => void;
+  setPaintBrushState?: (patch: Partial<TexturePaintBrushConfig>) => void;
   setScreenPreview: (preview: ScreenPreviewId) => void;
   setEffectsConfig: (patch: Partial<SceneEffectsConfig>) => void;
   addAudioClip: (clip: AudioClip) => void;
+  addBundledSfx?: (sfxId: string, startTime?: number, volume?: number) => boolean;
+  setSubtitleConfig?: (patch: Partial<SubtitleConfig>) => void;
   addSubtitle: (cue: SubtitleCue) => void;
   clearSubtitles: () => void;
+  capturePng?: () => void;
+  openVideoExport?: () => void;
   requestRender: () => void;
 }
 
@@ -691,27 +819,40 @@ print('Daftar aset tersedia:', kx.assets().slice(0, 8).join(', '), '...');
 
 export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'kx.clear()', desc: 'Hapus semua objek di scene aktif' },
-  { sig: "kx.add('box', { name, position, rotation, scale, color, ... })", desc: 'Tambah aset bawaan & kembalikan handle objek' },
+  { sig: "kx.add('box', { name, position, rotation, scale, color, texturePreset, materialPreset, ... })", desc: 'Tambah aset bawaan & kembalikan handle objek' },
   { sig: 'kx.addCustomMesh(THREE.BufferGeometry, opts?)', desc: 'Buat objek dari geometri Three.js prosedural' },
+  { sig: "kx.addSketch('extrude3d'|'lathe3d'|'tube3d'|'shape2d', [{x,y}], opts?)", desc: 'Buat mesh dari profil sketsa 2D ke 3D' },
+  { sig: "kx.addPolyPen([[x,y,z], ...], 'tube'|'wall'|'polygon'|'lathe', param?, opts?)", desc: 'Bangun mesh langsung dari titik garis 3D' },
+  { sig: "kx.addGeometryNodes('twisted_pillar'|'radial_crystal_crown'|'organic_asteroid'|'wave_ribbon_shell'|cfg, opts?)", desc: 'Buat objek prosedural via Geometry Nodes' },
   { sig: 'kx.addCamera({ position, cameraTarget, cameraFov })', desc: 'Tambah Kamera Dinamis (director_camera)' },
   { sig: "kx.addLight('point_light', { position, lightColor, lightIntensity })", desc: 'Tambah lampu studio (point/spot/directional/area)' },
   { sig: 'kx.addCallout(title, subtitle?, opts?)', desc: 'Tambah Label Callout 3D billboard' },
   { sig: 'kx.addCounter(label, start, end, opts?)', desc: 'Tambah Counter Angka Animasi' },
   { sig: 'kx.addFlowArrow({ length, color, style, speed, label })', desc: 'Tambah Panah Alur Animasi (chevron/dots/dashed)' },
   { sig: 'kx.addPieChart(title, slices?, opts?)', desc: 'Tambah Diagram Lingkar Animasi (Pie/Donut + sorot tiap bagian)' },
-  { sig: 'kx.setSubtitles([{ startTime, endTime, text }])', desc: 'Ganti seluruh daftar subtitle sekaligus' },
-  { sig: 'kx.group(name, [obj1, obj2, ...])', desc: 'Kelompokkan objek dalam 1 grup hierarki' },
+  { sig: 'kx.group(name, [obj1, obj2, ...]) / kx.ungroup(group) / kx.join(primary, others)', desc: 'Kelompokkan, pisahkan grup, atau gabungkan mesh' },
+  { sig: 'kx.duplicate(target, offset?, newName?) / obj.duplicate(offset?, newName?)', desc: 'Duplikat objek beserta child & keyframe-nya' },
   { sig: 'obj.setPosition(x,y,z) / setWorldPosition(x,y,z) / setRotation / setScale', desc: 'Ubah transform lokal atau dunia secara fluent (chaining)' },
   { sig: 'obj.placeOnFloor(y?) / obj.placeOnTopOf(target, gap?) / obj.placeNextTo(target, side?, gap?)', desc: 'Tempelkan posisi objek presisi berdasar bounding box 3D' },
   { sig: 'obj.getWorldBounds() / obj.getWorldPosition()', desc: 'Baca koordinat dunia & ukuran Box3 aktual objek' },
+  { sig: "obj.setMaterial({ ... }) / obj.applyMaterialPreset('chrome'|'gold'|'glass'|'carbon'|'wood'|'neon')", desc: 'Atur shader PBR, tekstur prosedural, atau preset cepat' },
+  { sig: "obj.meshOp('extrude_face'|'inset_face'|'poke_face'|'bevel'|'solidify'|'twist'|..., opts?)", desc: 'Operasi pemodelan Edit Mesh & Modifier langsung via script' },
+  { sig: "obj.sculpt('inflate'|'carve'|'flatten'|'smooth', [x,y,z], { radius, strength, mirrorX })", desc: 'Pahat permukaan mesh secara terprogram' },
+  { sig: "obj.projectUv('box'|'planar_xy'|'planar_xz'|'cylindrical'|'spherical') / obj.packUv() / obj.fitUv()", desc: 'Unwrap, rapikan pulau UV & fit ke area 0..1' },
+  { sig: "obj.paintFill('#hex') / obj.paintStroke(u0,v0,u1,v1, { color, radius, mode }) / obj.paintReset()", desc: 'Lukis langsung ke tekstur UV objek' },
+  { sig: 'obj.applyGeometryNodes(cfgOrPreset)', desc: 'Terapkan graph Geometry Nodes ke mesh objek ini' },
   { sig: 'obj.setLookAt(targetOrNull) / obj.shiftPivot("top" | "center" | "bottom")', desc: 'Arahkan (+Z) menatap target & pindah engsel/pivot' },
-  { sig: 'obj.keyframe(time, { position, rotation, scale, color, opacity, emissiveIntensity, easing })', desc: 'Sisipkan keyframe transform & material' },
-  { sig: 'kx.get(idOrName) / kx.list() / kx.selected()', desc: 'Cari dan baca objek yang sudah ada di scene' },
-  { sig: 'kx.remove(idOrName) / kx.removeAll(name)', desc: 'Hapus satu atau banyak objek (beserta isi grupnya)' },
-  { sig: "kx.setEnvironment('studio_dark' | 'daylight_world' | 'night_world')", desc: 'Ubah lingkungan & pencahayaan' },
-  { sig: "kx.setPreview('social_9_16' | 'desktop_16_9' | 'full')", desc: 'Ubah rasio layar preview' },
-  { sig: "kx.addSfx('whoosh'|'pop'|'ding'|'tick'|'impact'|'swoosh', t, vol)", desc: 'Sisipkan SFX prosedural di timeline' },
-  { sig: 'kx.setDuration(s) / kx.setTime(s) / kx.play() / kx.pause()', desc: 'Kontrol timeline & pemutaran' },
+  { sig: "obj.keyframe(t, { position, rotation, scale, color, opacity, emissiveIntensity, easing, cubicBezier })", desc: 'Sisipkan keyframe transform, material & kurva Cubic-Bezier' },
+  { sig: "obj.applyMotionPreset('turntable'|'hover_float'|'bounce_pop'|'pendulum'|'orbit_path', dur?)", desc: 'Generate keyframe preset gerak otomatis' },
+  { sig: 'kx.get(idOrName) / kx.list() / kx.selected() / kx.remove(target) / kx.removeAll(name)', desc: 'Cari, pilih, dan hapus objek di scene' },
+  { sig: "kx.setEnvironment(preset) / kx.setLighting({ keyIntensity, fogEnabled, shadowsEnabled, ... })", desc: 'Atur atmosfer langit & pencahayaan studio detail' },
+  { sig: "kx.setCompositing({ enabled, bloom, contrast, saturation, vignette, ... }) / kx.setCompositingLook('cinema_warm'|'neon_bloom'|'noir')", desc: 'Atur Post-Processing Node Compositor' },
+  { sig: "kx.setWorkspace('layout'|'modeling'|'sculpting'|'compositing'|...) / kx.setCameraPreset('perspective'|'front'|'top'|'side'|'cinematic')", desc: 'Pindah workspace & sudut kamera viewport' },
+  { sig: 'kx.setCursor(x,y,z) / kx.setMirrorX(bool) / kx.setSnapGrid(bool) / kx.setShowGrid(bool) / kx.setSafeZone(bool)', desc: 'Kontrol 3D Cursor, simetri, grid & safe-zone' },
+  { sig: "kx.addSfx(id, t, vol) / kx.addBundledSfx(id, t, vol) / kx.addBgm('uplifting_ambient'|'tech_pulse', opts?)", desc: 'Sisipkan SFX prosedural, 45+ SFX bawaan, & BGM auto-ducking' },
+  { sig: 'kx.setSubtitles(cues) / kx.addSubtitle(s, e, text) / kx.setSubtitleConfig({ style, fontSize, yPercent })', desc: 'Atur cue & tampilan subtitle video' },
+  { sig: 'kx.setDuration(s) / kx.setTime(s) / kx.play() / kx.pause() / kx.stop() / kx.setLoop(bool) / kx.setAutoKey(bool)', desc: 'Kontrol penuh timeline & pemutaran' },
+  { sig: 'kx.capturePng() / kx.openVideoExport()', desc: 'Ambil snapshot PNG atau buka modal export video' },
   { sig: 'bpy.ops.mesh.primitive_cube_add({ location, rotation, scale })', desc: 'Alias familiar bergaya Blender' },
 ];
 
@@ -744,6 +885,7 @@ export function executeStudioScript(
     keyframes: n.keyframes.map((k) => ({ ...k })),
   }));
   let workingSelected: string[] = [...host.selectedIds];
+  let currentDuration = Math.max(1, Number(host.duration) || 8);
 
   const findNode = (idOrName: string): SceneNodeMeta | undefined => {
     const exactId = workingNodes.find((n) => n.id === idOrName);
@@ -773,6 +915,10 @@ export function executeStudioScript(
         typeof opts.emissiveIntensity === 'number' ? Math.max(0, opts.emissiveIntensity) : undefined,
       color: typeof opts.color === 'string' ? opts.color : undefined,
       easing: opts.easing ?? 'easeInOut',
+      cubicBezier:
+        opts.cubicBezier && opts.cubicBezier.length === 4
+          ? (opts.cubicBezier.map((v) => Number(v)) as [number, number, number, number])
+          : undefined,
       visible: opts.visible,
       cameraTarget: opts.cameraTarget
         ? toVec3(opts.cameraTarget, node.cameraTarget ?? [0, 0.9, 0])
@@ -984,6 +1130,11 @@ export function executeStudioScript(
         }
         return handle;
       },
+      applyMaterialPreset(preset) {
+        const patch = MATERIAL_PRESET_MAP[preset];
+        if (patch) return handle.setMaterial(patch);
+        return handle;
+      },
       setVisible(visible) {
         const node = workingNodes.find((n) => n.id === id);
         const obj = host.getObject(id);
@@ -1085,9 +1236,143 @@ export function executeStudioScript(
         upsertKeyframe(id, time, opts);
         return handle;
       },
+      applyMotionPreset(preset, durationSec) {
+        const node = workingNodes.find((n) => n.id === id);
+        if (!node) return handle;
+        const dur = Math.max(1, Number(durationSec) || currentDuration);
+        const kfs = generateMotionPresetKeyframes(node, preset, dur);
+        if (kfs.length > 0) node.keyframes = kfs;
+        return handle;
+      },
+      setSmoothPath(enabled) {
+        const node = workingNodes.find((n) => n.id === id);
+        if (node) node.smoothPath = Boolean(enabled);
+        return handle;
+      },
       clearKeyframes() {
         const node = workingNodes.find((n) => n.id === id);
         if (node) node.keyframes = [];
+        return handle;
+      },
+      meshOp(op, opts = {}) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        const res = applyStudioMeshOp(obj, { op, ...opts }, Boolean(opts.autoCenter));
+        if (res.modified) node.hasCustomGeometry = true;
+        if (res.resetPivot) node.pivotOffset = undefined;
+        return handle;
+      },
+      sculpt(brush, point, opts = {}) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        if (applySculptStrokeToObject(obj, { brush, point, ...opts })) {
+          node.hasCustomGeometry = true;
+        }
+        return handle;
+      },
+      projectUv(mode) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        if (applyUvOpToObject(obj, { projection: mode })) {
+          node.hasCustomGeometry = true;
+        }
+        return handle;
+      },
+      packUv(padding = 0.025) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        if (applyUvOpToObject(obj, { pack: true, packPadding: padding })) {
+          node.hasCustomGeometry = true;
+        }
+        return handle;
+      },
+      fitUv(padding = 0.02, preserveAspect = false) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        if (applyUvOpToObject(obj, { fit: true, fitPadding: padding, preserveAspect })) {
+          node.hasCustomGeometry = true;
+        }
+        return handle;
+      },
+      paintFill(color) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        applyTexturePaintToObject(obj, node.material.color, host.maxAniso, {
+          fillColor: color,
+          material: node.material,
+        });
+        return handle;
+      },
+      paintStroke(u0, v0, u1, v1, opts = {}) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        applyTexturePaintToObject(obj, node.material.color, host.maxAniso, {
+          strokes: [{ u0, v0, u1, v1, ...opts }],
+          material: node.material,
+        });
+        return handle;
+      },
+      paintReset() {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        applyTexturePaintToObject(obj, node.material.color, host.maxAniso, {
+          reset: true,
+          material: node.material,
+        });
+        return handle;
+      },
+      applyGeometryNodes(cfgOrPreset) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        const mesh = findEditableMesh(obj ?? null);
+        if (!node || !mesh) return handle;
+        const resolved = resolveGeometryNodesConfig(cfgOrPreset);
+        const evaluated = evaluateGeometryNodesGraph(resolved);
+        ensureUvAttribute(evaluated.geometry);
+        mesh.geometry.dispose();
+        mesh.geometry = evaluated.geometry;
+        node.hasCustomGeometry = true;
+        host.setGeometryNodesConfig?.(resolved);
+        return handle;
+      },
+      duplicate(offset = [1.1, 0, 0.8], newName) {
+        return duplicateById(id, offset, newName);
+      },
+      joinWith(others) {
+        const primaryNode = workingNodes.find((n) => n.id === id);
+        const primaryObj = host.getObject(id);
+        const primaryMesh = findEditableMesh(primaryObj ?? null);
+        if (!primaryNode || !primaryObj || !primaryMesh) return handle;
+        const arr = Array.isArray(others) ? others : [others];
+        const otherIds: string[] = [];
+        const otherObjs: THREE.Object3D[] = [];
+        for (const it of arr) {
+          const raw = resolveId(it);
+          const found = raw ? findNode(raw) : undefined;
+          if (!found || found.id === id || otherIds.includes(found.id)) continue;
+          const oObj = host.getObject(found.id);
+          if (oObj && findEditableMesh(oObj)) {
+            otherIds.push(found.id);
+            otherObjs.push(oObj);
+          }
+        }
+        if (otherObjs.length === 0) return handle;
+        const merged = mergeObjectsToGeometry(primaryObj, otherObjs);
+        ensureUvAttribute(merged);
+        primaryMesh.geometry.dispose();
+        primaryMesh.geometry = merged;
+        primaryNode.hasCustomGeometry = true;
+        for (const oid of otherIds) {
+          removeById(oid);
+        }
         return handle;
       },
       remove() {
@@ -1114,29 +1399,38 @@ export function executeStudioScript(
     built.object.scale.set(scale[0], scale[1], scale[2]);
     built.object.visible = opts.visible ?? true;
 
+    const presetPatch = opts.materialPreset ? MATERIAL_PRESET_MAP[opts.materialPreset] : undefined;
     const mat: StudioMaterialConfig = {
       ...built.defaultMat,
+      ...(presetPatch ?? {}),
       ...(opts.color !== undefined ? { color: opts.color } : {}),
       ...(opts.roughness !== undefined ? { roughness: opts.roughness } : {}),
       ...(opts.metalness !== undefined ? { metalness: opts.metalness } : {}),
       ...(opts.emissive !== undefined ? { emissive: opts.emissive } : {}),
       ...(opts.emissiveIntensity !== undefined ? { emissiveIntensity: opts.emissiveIntensity } : {}),
       ...(opts.clearcoat !== undefined ? { clearcoat: opts.clearcoat } : {}),
+      ...(opts.transmission !== undefined ? { transmission: opts.transmission } : {}),
       ...(opts.opacity !== undefined ? { opacity: opts.opacity } : {}),
       ...(opts.doubleSided !== undefined ? { doubleSided: opts.doubleSided } : {}),
       ...(opts.wireframe !== undefined ? { wireframe: opts.wireframe } : {}),
+      ...(opts.flatShading !== undefined ? { flatShading: opts.flatShading } : {}),
+      ...(opts.texturePreset !== undefined ? { texturePreset: opts.texturePreset } : {}),
     };
 
     const hasMatOverride =
+      Boolean(presetPatch) ||
       opts.color !== undefined ||
       opts.roughness !== undefined ||
       opts.metalness !== undefined ||
       opts.emissive !== undefined ||
       opts.emissiveIntensity !== undefined ||
       opts.clearcoat !== undefined ||
+      opts.transmission !== undefined ||
       opts.opacity !== undefined ||
       opts.doubleSided !== undefined ||
-      opts.wireframe !== undefined;
+      opts.wireframe !== undefined ||
+      opts.flatShading !== undefined ||
+      opts.texturePreset !== undefined;
 
     if (
       hasMatOverride &&
@@ -1248,6 +1542,113 @@ export function executeStudioScript(
     return makeHandle(id);
   };
 
+  const duplicateById = (
+    rootId: string,
+    offset: Vec3Tuple = [1.1, 0, 0.8],
+    newName?: string
+  ): ScriptNodeHandle | null => {
+    const rootMeta = workingNodes.find((n) => n.id === rootId);
+    if (!rootMeta) return null;
+    if (workingNodes.length >= MAX_SCRIPT_OBJECTS) {
+      throw new Error(`Batas maksimum ${MAX_SCRIPT_OBJECTS} objek per scene tercapai.`);
+    }
+
+    const byId = new Map(workingNodes.map((n) => [n.id, n]));
+    const orderedToClone: SceneNodeMeta[] = [];
+    const queued = new Set<string>([rootId]);
+    const queue = [rootId];
+    while (queue.length > 0) {
+      const cid = queue.shift()!;
+      const meta = byId.get(cid);
+      if (!meta) continue;
+      orderedToClone.push(meta);
+      for (const n of workingNodes) {
+        if (n.parentId === cid && !queued.has(n.id)) {
+          queued.add(n.id);
+          queue.push(n.id);
+        }
+      }
+    }
+
+    const idMap = new Map<string, string>();
+    for (const orig of orderedToClone) {
+      idMap.set(orig.id, makeId(orig.kind === 'group' ? 'grp' : 'dup'));
+    }
+
+    const safeOff = toVec3(offset, [1.1, 0, 0.8]);
+    let newRootId: string | null = null;
+
+    for (const orig of orderedToClone) {
+      const newId = idMap.get(orig.id)!;
+      const isRoot = orig.id === rootId;
+      const mappedParentId =
+        orig.parentId && idMap.has(orig.parentId) ? idMap.get(orig.parentId) : orig.parentId;
+      const nextPos: Vec3Tuple = isRoot
+        ? [
+            Number((orig.position[0] + safeOff[0]).toFixed(3)),
+            Number((orig.position[1] + safeOff[1]).toFixed(3)),
+            Number((orig.position[2] + safeOff[2]).toFixed(3)),
+          ]
+        : [...orig.position];
+
+      const clonedKfs = orig.keyframes.map((kf) => ({
+        ...kf,
+        id: makeId('kf'),
+        position: kf.position ? ([...kf.position] as Vec3Tuple) : undefined,
+        rotation: kf.rotation ? ([...kf.rotation] as Vec3Tuple) : undefined,
+        scale: kf.scale ? ([...kf.scale] as Vec3Tuple) : undefined,
+        cameraTarget: kf.cameraTarget ? ([...kf.cameraTarget] as Vec3Tuple) : undefined,
+      }));
+
+      const clonedMeta: SceneNodeMeta = {
+        ...orig,
+        id: newId,
+        parentId: mappedParentId,
+        lookAtTargetId:
+          orig.lookAtTargetId && idMap.has(orig.lookAtTargetId)
+            ? idMap.get(orig.lookAtTargetId)
+            : orig.lookAtTargetId,
+        name: isRoot ? newName?.trim() || `${orig.name} (Salinan)` : orig.name,
+        position: nextPos,
+        rotation: [...orig.rotation],
+        scale: [...orig.scale],
+        material: { ...orig.material },
+        keyframes: clonedKfs,
+      };
+
+      const origObj = host.getObject(orig.id);
+      let newObj: THREE.Object3D;
+      if (orig.kind === 'group') {
+        const g = new THREE.Group();
+        g.name = clonedMeta.name;
+        newObj = g;
+      } else if (origObj) {
+        newObj = cloneOwnObject3D(origObj);
+      } else {
+        newObj = buildBuiltinObject(orig.assetKey, host.isSoftwareGl, host.maxAniso).object;
+      }
+
+      newObj.position.set(nextPos[0], nextPos[1], nextPos[2]);
+      newObj.rotation.set(clonedMeta.rotation[0], clonedMeta.rotation[1], clonedMeta.rotation[2]);
+      newObj.scale.set(clonedMeta.scale[0], clonedMeta.scale[1], clonedMeta.scale[2]);
+      newObj.visible = clonedMeta.visible;
+      if (clonedMeta.kind === 'light') host.syncLightProps(newObj, clonedMeta);
+      host.registerObject(newId, newObj);
+      if (mappedParentId) {
+        host.setObjectParent(newId, mappedParentId, false);
+      }
+      workingNodes.push(clonedMeta);
+      createdCount += 1;
+      if (isRoot) newRootId = newId;
+    }
+
+    if (newRootId) {
+      workingSelected = [newRootId];
+      return makeHandle(newRootId);
+    }
+    return null;
+  };
+
   const addCustomMesh = (
     geometry: THREE.BufferGeometry,
     opts: ScriptAddOptions = {}
@@ -1261,6 +1662,7 @@ export function executeStudioScript(
     if (!geometry.attributes.normal) {
       geometry.computeVertexNormals();
     }
+    ensureUvAttribute(geometry);
     geometry.computeBoundingBox();
     if (opts.groundToFloor && geometry.boundingBox) {
       geometry.translate(0, -geometry.boundingBox.min.y, 0);
@@ -1268,17 +1670,22 @@ export function executeStudioScript(
     }
     geometry.computeBoundingSphere();
 
+    const presetPatch = opts.materialPreset ? MATERIAL_PRESET_MAP[opts.materialPreset] : undefined;
     const matCfg: StudioMaterialConfig = {
       ...DEFAULT_MATERIAL_CONFIG,
-      color: opts.color ?? '#38bdf8',
-      roughness: opts.roughness ?? 0.35,
-      metalness: opts.metalness ?? 0.2,
-      emissive: opts.emissive ?? '#000000',
-      emissiveIntensity: opts.emissiveIntensity ?? 0,
-      clearcoat: opts.clearcoat ?? 0,
-      opacity: opts.opacity ?? 1,
+      ...(presetPatch ?? {}),
+      color: opts.color ?? presetPatch?.color ?? '#38bdf8',
+      roughness: opts.roughness ?? presetPatch?.roughness ?? 0.35,
+      metalness: opts.metalness ?? presetPatch?.metalness ?? 0.2,
+      emissive: opts.emissive ?? presetPatch?.emissive ?? '#000000',
+      emissiveIntensity: opts.emissiveIntensity ?? presetPatch?.emissiveIntensity ?? 0,
+      clearcoat: opts.clearcoat ?? presetPatch?.clearcoat ?? 0,
+      transmission: opts.transmission ?? presetPatch?.transmission ?? 0,
+      opacity: opts.opacity ?? presetPatch?.opacity ?? 1,
       doubleSided: opts.doubleSided ?? false,
       wireframe: opts.wireframe ?? false,
+      flatShading: opts.flatShading ?? false,
+      texturePreset: opts.texturePreset ?? presetPatch?.texturePreset ?? 'none',
     };
 
     const threeMat = new THREE.MeshPhysicalMaterial({
@@ -1286,14 +1693,17 @@ export function executeStudioScript(
       roughness: matCfg.roughness,
       metalness: matCfg.metalness,
       clearcoat: matCfg.clearcoat,
+      transmission: matCfg.transmission,
       wireframe: matCfg.wireframe,
-      transparent: matCfg.opacity < 0.99,
+      flatShading: matCfg.flatShading,
+      transparent: matCfg.opacity < 0.99 || matCfg.transmission > 0.02,
       opacity: matCfg.opacity,
       side: matCfg.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
     });
     const mesh = new THREE.Mesh(geometry, threeMat);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    applyMaterialConfigToObject(mesh, matCfg, host.isSoftwareGl, host.maxAniso, true);
 
     const pos = toVec3(opts.localPosition ?? opts.position ?? opts.worldPosition, [0, 0, 0]);
     const rot = toVec3(opts.rotation, [0, 0, 0]);
@@ -1317,6 +1727,7 @@ export function executeStudioScript(
       scale,
       material: matCfg,
       keyframes: [],
+      smoothPath: opts.smoothPath ? true : undefined,
     };
     if (opts.pivotOffset) {
       const pv = toVec3(opts.pivotOffset, [0, 0, 0]);
@@ -1423,6 +1834,8 @@ export function executeStudioScript(
     return makeHandle(groupId);
   };
 
+  let localCursor3D: Vec3Tuple = host.cursor3D ? [...host.cursor3D] : [0, 0, 0];
+
   const kx = {
     clear() {
       removedCount += workingNodes.length;
@@ -1432,6 +1845,67 @@ export function executeStudioScript(
     },
     add: addAsset,
     addCustomMesh,
+    addSketch(
+      mode: SketchBuildMode = 'extrude3d',
+      points: Point2D[] = [],
+      opts: ScriptAddOptions & Partial<SketchBuildOptions> = {}
+    ) {
+      const {
+        smoothSpline,
+        extrudeDepth,
+        bevelSize,
+        bevelThickness,
+        latheSegments,
+        tubeRadius,
+        ...baseOpts
+      } = opts;
+      const geo = buildGeometryFrom2DSketch(points, {
+        mode,
+        smoothSpline: smoothSpline ?? mode === 'lathe3d',
+        extrudeDepth: extrudeDepth ?? 0.35,
+        bevelSize: bevelSize ?? 0.03,
+        bevelThickness: bevelThickness ?? 0.03,
+        latheSegments: latheSegments ?? 32,
+        tubeRadius: tubeRadius ?? 0.12,
+      });
+      return addCustomMesh(geo, {
+        name: opts.name || `Sketch_${mode}`,
+        doubleSided: mode === 'shape2d',
+        ...baseOpts,
+      });
+    },
+    addPolyPen(
+      points3d: Vec3Tuple[] = [],
+      outputMode: PolyDrawOutputMode = 'tube',
+      param = 0.2,
+      opts: ScriptAddOptions = {}
+    ) {
+      const vecs = (Array.isArray(points3d) ? points3d : []).map((p) => {
+        const v = toVec3(p, [0, 0, 0]);
+        return new THREE.Vector3(v[0], v[1], v[2]);
+      });
+      const geo = buildGeometryFrom3DPoints(vecs, outputMode, param);
+      return addCustomMesh(geo, {
+        name: opts.name || `PolyPen_${outputMode}`,
+        doubleSided: outputMode === 'wall',
+        ...opts,
+      });
+    },
+    addGeometryNodes(
+      cfgOrPreset: GeometryNodesPresetId | AiGeometryNodesSpec,
+      opts: ScriptAddOptions = {}
+    ) {
+      const resolved = resolveGeometryNodesConfig(cfgOrPreset);
+      const evaluated = evaluateGeometryNodesGraph(resolved);
+      host.setGeometryNodesConfig?.(resolved);
+      return addCustomMesh(evaluated.geometry, {
+        name: opts.name || `GeoNodes_${resolved.baseShape}`,
+        color: opts.color ?? '#14b8a6',
+        roughness: opts.roughness ?? 0.28,
+        metalness: opts.metalness ?? 0.25,
+        ...opts,
+      });
+    },
     addCamera(opts: ScriptAddOptions = {}) {
       return addAsset('director_camera', {
         name: 'Kamera Script',
@@ -1567,6 +2041,45 @@ export function executeStudioScript(
       });
     },
     group: createGroup,
+    ungroup(groupTarget: string | ScriptNodeHandle) {
+      const raw = resolveId(groupTarget);
+      const groupNode = raw ? findNode(raw) : undefined;
+      if (!groupNode || groupNode.kind !== 'group') return [];
+      const children = workingNodes.filter((n) => n.parentId === groupNode.id);
+      const nextParentId = groupNode.parentId ?? null;
+      const releasedHandles: ScriptNodeHandle[] = [];
+      for (const ch of children) {
+        const tf = host.setObjectParent(ch.id, nextParentId, true);
+        ch.parentId = nextParentId ?? undefined;
+        if (tf) {
+          ch.position = tf.position;
+          ch.rotation = tf.rotation;
+          ch.scale = tf.scale;
+        }
+        releasedHandles.push(makeHandle(ch.id));
+      }
+      host.removeObject(groupNode.id);
+      removedCount += 1;
+      workingNodes = workingNodes
+        .filter((n) => n.id !== groupNode.id)
+        .map((n) => (n.lookAtTargetId === groupNode.id ? { ...n, lookAtTargetId: undefined } : n));
+      workingSelected = children.map((c) => c.id);
+      return releasedHandles;
+    },
+    duplicate(target: string | ScriptNodeHandle, offset: Vec3Tuple = [1.1, 0, 0.8], newName?: string) {
+      const raw = resolveId(target);
+      const found = raw ? findNode(raw) : undefined;
+      return found ? duplicateById(found.id, offset, newName) : null;
+    },
+    join(
+      primaryTarget: string | ScriptNodeHandle,
+      otherTargets: string | ScriptNodeHandle | Array<string | ScriptNodeHandle>
+    ) {
+      const raw = resolveId(primaryTarget);
+      const found = raw ? findNode(raw) : undefined;
+      if (!found) return null;
+      return makeHandle(found.id).joinWith(otherTargets);
+    },
     get(idOrName: string): ScriptNodeHandle | null {
       const found = findNode(idOrName);
       return found ? makeHandle(found.id) : null;
@@ -1622,7 +2135,8 @@ export function executeStudioScript(
       if (found) upsertKeyframe(found.id, time, opts);
     },
     setDuration(sec: number) {
-      host.setDuration(Math.max(1, Math.min(180, Number(sec) || 6)));
+      currentDuration = Math.max(1, Math.min(180, Number(sec) || 6));
+      host.setDuration(currentDuration);
     },
     setTime(sec: number) {
       host.setCurrentTime(Math.max(0, Number(sec) || 0));
@@ -1633,11 +2147,87 @@ export function executeStudioScript(
     pause() {
       host.setIsPlaying(false);
     },
+    stop() {
+      host.setIsPlaying(false);
+      host.setCurrentTime(0);
+    },
+    setLoop(enabled: boolean) {
+      host.setLoopPlayback?.(Boolean(enabled));
+    },
+    setAutoKey(enabled: boolean) {
+      host.setAutoKey?.(Boolean(enabled));
+    },
+    setMotionPath(enabled: boolean) {
+      host.setShowMotionPath?.(Boolean(enabled));
+    },
     setEnvironment(preset: EnvironmentPreset) {
       host.setEnvironment(normalizeEnvironmentPreset(preset));
     },
+    setLighting(patch: Partial<SceneLightingConfig>) {
+      if (patch && typeof patch === 'object') {
+        host.setLightingConfig?.(patch);
+      }
+    },
+    setCompositing(patch: Partial<CompositingConfig>) {
+      if (patch && typeof patch === 'object') {
+        host.setCompositingConfig?.(patch);
+      }
+    },
+    setCompositingLook(preset: CompositingPresetId) {
+      const cfg = COMPOSITING_LOOK_MAP[preset];
+      if (cfg) host.setCompositingConfig?.(cfg);
+    },
+    setWorkspace(ws: BlenderWorkspaceId) {
+      host.setWorkspace?.(ws);
+    },
+    setStudioMode(mode: StudioMode) {
+      host.setStudioMode?.(mode);
+    },
+    setEditSubMode(sub: EditSubMode) {
+      host.setEditSubMode?.(sub);
+    },
+    setTransformMode(mode: TransformMode) {
+      host.setTransformMode?.(mode);
+    },
     setCameraMode(mode: CameraViewMode) {
       host.setCameraViewMode(mode);
+    },
+    setCameraPreset(preset: CameraPresetId) {
+      host.setCameraViewMode('orbit');
+      host.setCameraPreset?.(preset);
+    },
+    focus(target: string | ScriptNodeHandle) {
+      const raw = resolveId(target);
+      const found = raw ? findNode(raw) : undefined;
+      if (found) host.focusObject?.(found.id);
+    },
+    setCursor(x: number, y: number, z: number) {
+      localCursor3D = toVec3([x, y, z], [0, 0, 0]);
+      host.setCursor3D?.(localCursor3D);
+    },
+    getCursor(): Vec3Tuple {
+      return [...localCursor3D];
+    },
+    setMirrorX(enabled: boolean) {
+      host.setMirrorX?.(Boolean(enabled));
+    },
+    setSnapGrid(enabled: boolean) {
+      host.setSnapGrid?.(Boolean(enabled));
+    },
+    setShowGrid(enabled: boolean) {
+      host.setShowGrid?.(Boolean(enabled));
+    },
+    setSafeZone(enabled: boolean) {
+      host.setShowSafeZone?.(Boolean(enabled));
+    },
+    setZenMode(enabled: boolean) {
+      host.setZenMode?.(Boolean(enabled));
+    },
+    setSculptBrush(patch: { brush?: SculptBrushMode; radius?: number; strength?: number }) {
+      host.setSculptBrushState?.(patch);
+    },
+    setPaintBrush(patch: Partial<TexturePaintBrushConfig>) {
+      host.setPaintBrushState?.(patch);
     },
     setPreview(preview: ScreenPreviewId) {
       host.setScreenPreview(preview);
@@ -1645,19 +2235,78 @@ export function executeStudioScript(
     setEffects(patch: Partial<SceneEffectsConfig>) {
       host.setEffectsConfig(patch);
     },
-    addSfx(sfxId: BuiltinSfxId, startTime = 0, volume = 0.85) {
-      const sfx = generateProceduralSfx(sfxId);
+    capturePng() {
+      host.capturePng?.();
+    },
+    openVideoExport() {
+      host.openVideoExport?.();
+    },
+    addSfx(sfxId: BuiltinSfxId | string, startTime = 0, volume = 0.85) {
+      const builtinSet = new Set<string>(['whoosh', 'pop', 'ding', 'tick', 'impact', 'swoosh']);
+      if (builtinSet.has(String(sfxId))) {
+        const sfx = generateProceduralSfx(sfxId as BuiltinSfxId);
+        host.addAudioClip({
+          id: makeId('sfx'),
+          name: sfx.name,
+          kind: 'sfx',
+          dataUrl: sfx.dataUrl,
+          startTime: Math.max(0, Number(startTime) || 0),
+          duration: sfx.duration,
+          volume: Math.max(0, Math.min(1.5, Number(volume) || 0.85)),
+          muted: false,
+          provider: 'sfx_builtin',
+        });
+        return;
+      }
+      if (host.addBundledSfx?.(String(sfxId), startTime, volume)) {
+        return;
+      }
+      pushLog('warn', [`SFX "${sfxId}" tidak ditemukan di katalog prosedural/bundled.`]);
+    },
+    addBundledSfx(sfxId: string, startTime = 0, volume = 0.85) {
+      const ok = host.addBundledSfx?.(String(sfxId), startTime, volume);
+      if (!ok) {
+        pushLog('warn', [`Bundled SFX "${sfxId}" tidak ditemukan. Cek kx.bundledSfxList().`]);
+      }
+      return Boolean(ok);
+    },
+    bundledSfxList() {
+      return DEFAULT_BUNDLED_SFX_CATALOG.map((s) => ({
+        id: s.id,
+        label: s.label,
+        category: s.category,
+        duration: s.duration,
+      }));
+    },
+    addBgm(
+      style: ProceduralBgmStyle = 'uplifting_ambient',
+      opts: {
+        startTime?: number;
+        duration?: number;
+        volume?: number;
+        autoDuck?: boolean;
+        duckLevel?: number;
+      } = {}
+    ) {
+      const bgm = generateProceduralBgm(style, opts.duration ?? Math.min(30, currentDuration));
       host.addAudioClip({
-        id: makeId('sfx'),
-        name: sfx.name,
-        kind: 'sfx',
-        dataUrl: sfx.dataUrl,
-        startTime: Math.max(0, Number(startTime) || 0),
-        duration: sfx.duration,
-        volume: Math.max(0, Math.min(1.5, Number(volume) || 0.85)),
+        id: makeId('bgm'),
+        name: bgm.name,
+        kind: 'bgm',
+        dataUrl: bgm.dataUrl,
+        startTime: Math.max(0, Number(opts.startTime) || 0),
+        duration: bgm.duration,
+        volume: Math.max(0, Math.min(1.5, Number(opts.volume) || 0.55)),
         muted: false,
-        provider: 'sfx_builtin',
+        provider: 'bgm_builtin',
+        autoDuck: opts.autoDuck ?? true,
+        duckLevel: opts.duckLevel ?? 0.22,
       });
+    },
+    setSubtitleConfig(patch: Partial<SubtitleConfig>) {
+      if (patch && typeof patch === 'object') {
+        host.setSubtitleConfig?.(patch);
+      }
     },
     addSubtitle(startTime: number, endTime: number, text: string) {
       const st = Math.max(0, Number(startTime) || 0);
@@ -1725,6 +2374,41 @@ export function executeStudioScript(
         },
         select_all: () => {
           workingSelected = workingNodes.map((n) => n.id);
+        },
+        duplicate: (offset?: Vec3Tuple) => {
+          const out: ScriptNodeHandle[] = [];
+          for (const sid of workingSelected.slice()) {
+            const h = duplicateById(sid, offset);
+            if (h) out.push(h);
+          }
+          return out;
+        },
+        join: () => {
+          if (workingSelected.length >= 2) {
+            return kx.join(workingSelected[0], workingSelected.slice(1));
+          }
+          return null;
+        },
+        mode_set: (opts: { mode?: 'OBJECT' | 'EDIT' | 'SCULPT' | 'TEXTURE_PAINT' } = {}) => {
+          const m = opts.mode?.toUpperCase();
+          if (m === 'EDIT') host.setStudioMode?.('model_edit');
+          else if (m === 'SCULPT') host.setStudioMode?.('sculpt');
+          else if (m === 'TEXTURE_PAINT') host.setWorkspace?.('texture_paint');
+          else host.setStudioMode?.('animate');
+        },
+      },
+      transform: {
+        translate: (opts: { value?: Vec3Tuple } = {}) => {
+          const delta = toVec3(opts.value, [0, 0, 0]);
+          for (const sid of workingSelected) {
+            const node = workingNodes.find((n) => n.id === sid);
+            if (!node) continue;
+            makeHandle(sid).setPosition(
+              node.position[0] + delta[0],
+              node.position[1] + delta[1],
+              node.position[2] + delta[2]
+            );
+          }
         },
       },
     },

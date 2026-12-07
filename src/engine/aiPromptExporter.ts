@@ -558,7 +558,9 @@ Tugas Anda adalah merancang dan menghasilkan **1 file JSON project lengkap (\`.k
 - \`environmentPreset\`: \`"studio_dark" | "studio_light" | "daylight_world" | "sunset_world" | "night_world"\`
 - \`screenPreview\`: \`"full" | "desktop_16_9" | "laptop_16_10" | "tablet_portrait" | "phone_portrait" | "phone_landscape" | "social_9_16" | "square_1_1"\`
 - \`showGrid\`: boolean (opsional)
+- \`lightingConfig\`: \`{ exposure, envIntensity, shadowsEnabled, keyColor, keyIntensity, sunElevation, sunAzimuth, hemiSkyColor, hemiGroundColor, hemiIntensity, rimColor, rimIntensity, fogEnabled, fogColor, fogDensity }\` (opsional)
 - \`effectsConfig\`: \`{ particlePreset: "none"|"dust"|"rain"|"snow"|"sparks"|"confetti"|"bubbles"|"smoke", particleIntensity: 0.2..2.0, cameraShake: 0..1.0, cameraShakeSpeed: 1..15, contactShadow: boolean, contactShadowOpacity: 0.1..0.85, dofEnabled: boolean, dofStrength: 0..1.0 }\`
+- \`compositingConfig\`: \`{ enabled: boolean, bloom: 0..1, exposure: 0.5..1.8, contrast: 0.6..1.6, saturation: 0..2.0, temperature: -1..1, vignette: 0..1, dofStrength: 0..1 }\` (opsional)
 - \`subtitles\`: \`Array<{ id, startTime, endTime, text }>\`
 - \`subtitleConfig\`: \`{ enabled: boolean, style: "karaoke_bold"|"box_modern"|"classic_outline", fontSize: 24..72, yPercent: 10..90, accentColor: "#hex", textColor: "#hex" }\`
 - \`nodes\`: \`Array<{ meta: SceneNodeMeta }>\`
@@ -685,46 +687,64 @@ Tugas Anda adalah menerjemahkan ide animasi pengguna menjadi **script JavaScript
 
   sections.push(`## 3. Kontrak API \`kx.*\` Lengkap
 
-### Kontrol Scene, Timeline & Efek
+### Kontrol Scene, Workspace, Timeline & Post-Processing
 - \`kx.clear()\` — Hapus semua objek di scene.
 - \`kx.setDuration(detik)\` — Atur panjang timeline (1–180 detik).
 - \`kx.setTime(detik)\` — Pindahkan playhead ke detik tertentu.
-- \`kx.play()\` / \`kx.pause()\` — Mulai / jeda animasi.
+- \`kx.play()\` / \`kx.pause()\` / \`kx.stop()\` — Mulai / jeda / hentikan animasi.
+- \`kx.setLoop(bool)\` / \`kx.setAutoKey(bool)\` / \`kx.setMotionPath(bool)\` — Kontrol loop playback, auto-keyframe, dan jalur gerak.
 - \`kx.setEnvironment(preset)\` — Preset: \`'studio_dark' | 'studio_light' | 'daylight_world' | 'sunset_world' | 'night_world'\`.
-- \`kx.setCameraMode('orbit' | 'director')\` — Gunakan \`'director'\` agar viewport mengikuti kamera animasi.
-- \`kx.setPreview('full' | 'desktop_16_9' | 'laptop_16_10' | 'tablet_portrait' | 'phone_portrait' | 'phone_landscape' | 'social_9_16' | 'square_1_1')\` — Rasio frame video.
+- \`kx.setLighting({ exposure, envIntensity, shadowsEnabled, keyColor, keyIntensity, sunElevation, sunAzimuth, hemiSkyColor, hemiGroundColor, hemiIntensity, rimColor, rimIntensity, fogEnabled, fogColor, fogDensity })\` — Atur pencahayaan detail & kabut studio.
 - \`kx.setEffects({ particlePreset, particleIntensity, contactShadow, contactShadowOpacity, dofEnabled, dofStrength, cameraShake, cameraShakeSpeed })\` — \`particlePreset\`: \`'none' | 'dust' | 'rain' | 'snow' | 'sparks' | 'confetti' | 'bubbles' | 'smoke'\`.
+- \`kx.setCompositing({ enabled, bloom, exposure, contrast, saturation, temperature, vignette, dofStrength })\` / \`kx.setCompositingLook('neutral' | 'cinema_warm' | 'neon_bloom' | 'noir' | 'reset')\` — Post-processing Node Compositor.
+- \`kx.setWorkspace('layout' | 'modeling' | 'sculpting' | 'uv_editing' | 'texture_paint' | 'shading' | 'animation' | 'rendering' | 'compositing' | 'geometry_nodes' | 'scripting')\` — Pindah antar 11 workspace studio.
+- \`kx.setStudioMode('animate' | 'model_edit' | 'sculpt' | 'poly_draw')\` / \`kx.setEditSubMode('vertex' | 'edge' | 'face')\` / \`kx.setTransformMode('translate' | 'rotate' | 'scale')\`
+- \`kx.setCameraMode('orbit' | 'director')\` / \`kx.setCameraPreset('perspective' | 'front' | 'top' | 'side' | 'cinematic')\` / \`kx.focus(target)\`
+- \`kx.setCursor(x, y, z)\` / \`kx.getCursor()\` / \`kx.setMirrorX(bool)\` / \`kx.setSnapGrid(bool)\` / \`kx.setShowGrid(bool)\` / \`kx.setSafeZone(bool)\` / \`kx.setZenMode(bool)\`
+- \`kx.setSculptBrush({ brush, radius, strength })\` / \`kx.setPaintBrush({ color, radius, opacity, hardness, mode })\`
+- \`kx.setPreview('full' | 'desktop_16_9' | 'laptop_16_10' | 'tablet_portrait' | 'phone_portrait' | 'phone_landscape' | 'social_9_16' | 'square_1_1')\` — Rasio frame video.
+- \`kx.capturePng()\` / \`kx.openVideoExport()\` — Unduh snapshot PNG atau buka modal export video.
 
 ### Menambah & Mengelola Objek
 - \`kx.add(assetKey, opts?)\` — Tambah aset bawaan dan kembalikan \`handle\`.
-  - \`opts\`: \`{ name, position: [x,y,z], rotation: [rx,ry,rz], scale: [sx,sy,sz], color: '#hex', roughness, metalness, emissive, emissiveIntensity, clearcoat, opacity, doubleSided, wireframe, visible, locked, parent, lookAtTarget, pivotOffset, smoothPath, characterAction, characterSpeed, lipSyncEnabled, cameraTarget, cameraFov, lightColor, lightIntensity, lightDistance, lightAngle, lightCastShadow, callout, counter, flowArrow }\`
-- \`kx.addCustomMesh(threeBufferGeometry, opts?)\` — Buat objek custom dari \`THREE.BufferGeometry\` (misal \`new THREE.LatheGeometry(...)\`, \`new THREE.ExtrudeGeometry(...)\`, \`new THREE.TubeGeometry(...)\`).
-- \`kx.group(name, [handle1, handle2, ...])\` — Buat grup hierarki (boleh \`[]\` sebagai root kosong).
+  - \`opts\`: \`{ name, position: [x,y,z], localPosition, worldPosition, placeOnFloor, floorY, rotation: [rx,ry,rz], scale: [sx,sy,sz], color: '#hex', roughness, metalness, emissive, emissiveIntensity, clearcoat, transmission, opacity, doubleSided, wireframe, flatShading, texturePreset, materialPreset: 'chrome'|'gold'|'glass'|'carbon'|'wood'|'neon', visible, locked, parent, lookAtTarget, pivotOffset, smoothPath, characterAction, characterSpeed, lipSyncEnabled, cameraTarget, cameraFov, lightColor, lightIntensity, lightDistance, lightAngle, lightPenumbra, lightCastShadow, callout, counter, flowArrow, pieChart }\`
+- \`kx.addCustomMesh(threeBufferGeometry, opts?)\` — Buat objek custom dari \`THREE.BufferGeometry\` (mendukung \`groundToFloor: true\` / \`placeOnFloor: true\`).
+- \`kx.addSketch('extrude3d' | 'lathe3d' | 'tube3d' | 'shape2d', [{x, y}, ...], opts?)\` — Bangun objek 3D dari profil sketsa 2D.
+- \`kx.addPolyPen([[x, y, z], ...], 'tube' | 'wall' | 'polygon' | 'lathe', param?, opts?)\` — Bangun geometri langsung dari titik 3D.
+- \`kx.addGeometryNodes('twisted_pillar' | 'radial_crystal_crown' | 'organic_asteroid' | 'wave_ribbon_shell' | graphConfig, opts?)\` — Generator prosedural Geometry Nodes.
+- \`kx.group(name, [handle1, handle2, ...])\` / \`kx.ungroup(groupTarget)\` / \`kx.duplicate(target, offset?, newName?)\` / \`kx.join(primaryTarget, otherTargets)\`
 - \`kx.addCamera({ name?, position, cameraTarget, cameraFov, lookAtTarget? })\` — Tambah kamera dinamis (\`director_camera\`).
 - \`kx.addLight('point_light' | 'spot_light' | 'directional_light' | 'area_light', opts)\` — Tambah lampu studio.
 - \`kx.addCallout(title, subtitle?, opts?)\` — Label anotasi 3D billboard (\`accentColor, bgColor, textColor, billboard, pointerEnabled\`).
 - \`kx.addCounter(label, startValue, endValue, opts?)\` — Widget angka animasi (\`prefix, suffix, decimals, startTime, endTime, billboard\`).
 - \`kx.addFlowArrow({ length, thickness, color, bgColor, speed, style, showHead, label, position, rotation })\` — Panah aliran animasi (\`style: 'chevron' | 'dots' | 'dashed'\`).
 - \`kx.addPieChart(title, slices?, opts?)\` — Diagram lingkar (pie/donut) animasi yang menonjolkan setiap bagian statistik.
-- \`kx.get(idOrName)\` / \`kx.list()\` / \`kx.selected()\` / \`kx.select(itemOrArray)\` / \`kx.remove(target)\`
+- \`kx.get(idOrName)\` / \`kx.list()\` / \`kx.selected()\` / \`kx.select(itemOrArray)\` / \`kx.remove(target)\` / \`kx.removeAll(name)\`
 - \`kx.deg(degrees)\` — Konversi derajat ke radian.
 - \`kx.assets()\` — Daftar seluruh \`assetKey\` valid.
 
 ### Method pada Handle Objek (\`obj.*\` — mendukung chaining)
-- \`obj.setPosition(x, y, z)\`, \`obj.setRotation(x, y, z)\`, \`obj.setScale(x, y?, z?)\`
-- \`obj.setColor('#hex')\`, \`obj.setMaterial({ roughness, metalness, emissive, emissiveIntensity, opacity, clearcoat, wireframe, doubleSided })\`
+- \`obj.setPosition(x, y, z)\` (lokal), \`obj.setWorldPosition(x, y, z)\` (dunia), \`obj.setRotation(x, y, z)\`, \`obj.setScale(x, y?, z?)\`
+- \`obj.getWorldPosition()\` -> \`[x, y, z]\`, \`obj.getWorldBounds()\` -> \`{ min, max, center, size }\`
+- \`obj.placeOnFloor(floorY?)\`, \`obj.placeOnTopOf(target, gap?, offset?)\`, \`obj.placeNextTo(target, side?, gap?, align?)\` — Penempatan presisi berdasar bounding box 3D aktual.
+- \`obj.setColor('#hex')\`, \`obj.setMaterial({ roughness, metalness, emissive, emissiveIntensity, opacity, clearcoat, transmission, wireframe, flatShading, doubleSided, texturePreset })\`, \`obj.applyMaterialPreset('chrome' | 'gold' | 'glass' | 'carbon' | 'wood' | 'neon')\`
+- \`obj.meshOp(op, opts?)\` — 21 operasi Edit Mesh & Modifier (\`extrude_face\`, \`inset_face\`, \`poke_face\`, \`subdivide_face\`, \`delete_face\`, \`flip_normals\`, \`delete_vertex\`, \`dissolve_vertex\`, \`merge_vertex\`, \`delete_edge\`, \`collapse_edge\`, \`subdivide\`, \`smooth\`, \`noise\`, \`twist\`, \`taper\`, \`bend\`, \`solidify\`, \`mirror_x\`, \`bevel\`, \`center_pivot\`).
+- \`obj.sculpt('inflate' | 'carve' | 'flatten' | 'smooth', [x, y, z], { radius, strength, mirrorX, worldSpace })\` — Sculpting terprogram.
+- \`obj.projectUv('box' | 'planar_xy' | 'planar_xz' | 'planar_yz' | 'cylindrical' | 'spherical')\` / \`obj.packUv(padding?)\` / \`obj.fitUv(padding?, preserveAspect?)\`
+- \`obj.paintFill('#hex')\` / \`obj.paintStroke(u0, v0, u1?, v1?, { color, radius, opacity, hardness, mode })\` / \`obj.paintReset()\`
+- \`obj.applyGeometryNodes(cfgOrPreset)\`
 - \`obj.setVisible(bool)\`, \`obj.setLocked(bool)\`
-- \`obj.setParent(parentHandleOrName | null)\` — Tempel objek ke induk (mempertahankan posisi dunia saat ini).
-- \`obj.setLookAt(targetHandleOrName | null)\` — Sisi depan (\`+Z\`) terus menatap target selama animasi/export.
-- \`obj.shiftPivot('top' | 'center' | 'bottom' | [worldX, worldY, worldZ])\` — Pindah titik tumpu rotasi tanpa menggeser bentuk visual objek.
+- \`obj.setParent(parentHandleOrName | null, preserveWorld?)\`, \`obj.setLookAt(targetHandleOrName | null)\`, \`obj.shiftPivot('top' | 'center' | 'bottom' | [wx, wy, wz])\`
 - \`obj.setAction('none' | 'idle' | 'walk' | 'run' | 'wave' | 'talk' | 'point' | 'celebrate' | 'think', speed?)\` — Khusus aset karakter \`realistic_human\`.
 - \`obj.setCamera(targetVec3, fov?)\` — Atur titik fokus & FOV kamera.
-- \`obj.keyframe(timeSec, { position?, rotation?, scale?, opacity?, emissiveIntensity?, color?, visible?, cameraTarget?, cameraFov?, easing? })\` — \`easing\`: \`'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'bounce' | 'elastic'\`.
-- \`obj.clearKeyframes()\`, \`obj.remove()\`
+- \`obj.keyframe(timeSec, { position?, rotation?, scale?, opacity?, emissiveIntensity?, color?, visible?, cameraTarget?, cameraFov?, easing?, cubicBezier?: [x1, y1, x2, y2] })\` — \`easing\`: \`'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'bounce' | 'elastic' | 'custom'\`.
+- \`obj.applyMotionPreset('turntable' | 'hover_float' | 'bounce_pop' | 'pendulum' | 'orbit_path', dur?)\`, \`obj.setSmoothPath(bool)\`, \`obj.duplicate(offset?, newName?)\`, \`obj.joinWith(others)\`, \`obj.clearKeyframes()\`, \`obj.remove()\`
 
-### Subtitle & SFX Prosedural
-- \`kx.setSubtitles([{ startTime, endTime, text }, ...])\` / \`kx.addSubtitle(startTime, endTime, text)\` / \`kx.clearSubtitles()\`
-- \`kx.addSfx('whoosh' | 'pop' | 'ding' | 'tick' | 'impact' | 'swoosh', startTime, volume?)\``);
+### Audio, SFX, BGM & Subtitle
+- \`kx.setSubtitles([{ startTime, endTime, text }, ...])\` / \`kx.addSubtitle(startTime, endTime, text)\` / \`kx.clearSubtitles()\` / \`kx.setSubtitleConfig({ enabled, style, fontSize, yPercent, accentColor, textColor })\`
+- \`kx.addSfx('whoosh' | 'pop' | 'ding' | 'tick' | 'impact' | 'swoosh' | bundledSfxId, startTime, volume?)\`
+- \`kx.addBundledSfx(bundledSfxId, startTime?, volume?)\` / \`kx.bundledSfxList()\`
+- \`kx.addBgm('uplifting_ambient' | 'tech_pulse', { startTime?, duration?, volume?, autoDuck?, duckLevel? })\``);
 
   sections.push(`## 4. Katalog Aset Bawaan Valid (\`assetKey\`)\n\n${buildAssetCatalogSection()}`);
 

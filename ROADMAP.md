@@ -105,5 +105,21 @@ Dokumen ini merangkum fitur yang sudah selesai dibangun serta rencana pengembang
 - [x] **Popup Autocomplete Script Editor**: Saran otomatis saat mengetik `kx.` / `kinetix.` / `bpy.` lengkap dengan navigasi keyboard (`↑`/`↓`, `Enter`/`Tab`, `Esc`).
 - [x] **Contact Shadow & Cinematic Soft Focus (DOF)**: Bayangan kontak radial lembut di bawah panggung/objek + opsi *Depth of Field / Vignette* sinematik ringan (aman di software WebGL & tersinkron saat export).
 
+---
+
+## Rencana Pengembangan Fase 4 (Workspace Pro Ala Blender & Ekosistem Aset — ✅ Selesai)
+
+### 12. 11 Workspace ala Blender & Node Editor (`Tahap 13` — ✅ Selesai)
+- [x] **Workspace Bar & Context Toolbar**: 11 tab ruang kerja khusus (`Layout`, `Modeling`, `Sculpting`, `UV Editing`, `Texture Paint`, `Shading`, `Animation`, `Rendering`, `Compositing`, `Geometry Nodes`, `Scripting`) dengan toolbar kontekstual otomatis.
+- [x] **UV Editor & Texture Paint**: Proyeksi UV (`Planar`, `Box`, `Cylindrical`, `Spherical`), `Pack Islands`, `Fit 0..1`, serta kuas lukis tekstur langsung di mesh 3D maupun kanvas UV 2D (+ export PNG).
+- [x] **Shading Node Editor & Compositor Nodes**: Panel node material PBR lengkap + post-processing (`Bloom`, `Exposure`, `Contrast`, `Saturation`, `Temperature`, `Vignette`, `DOF`) lengkap dengan preset look.
+- [x] **Geometry Nodes Prosedural**: Generator non-destruktif berbasis node (`Subdivide`, `Noise`, `Twist`, `Taper`, `Bend`, `Radial Array`, `Solidify`, `Smooth`).
+- [x] **Rendering Workspace**: Pratinjau render studio terintegrasi, kontrol pencahayaan matahari/key/rim/fog, serta download PNG & export video.
+
+### 13. Explainer Data Lanjutan, Akurasi Spasial `Box3` & Paket Aset Bundled (`Tahap 14` — ✅ Selesai)
+- [x] **Diagram Lingkar 3D (`pie_chart_3d` / `kx.addPieChart`)**: Widget pie/donut animasi yang menggambar dan menyorot setiap segmen statistik secara bergantian.
+- [x] **Mesin Penempatan Spasial Presisi (`spatialPlacement.ts`)**: Kalkulasi `Box3` dunia (`placeOnFloor`, `placeOnTopOf`, `placeNextTo`, `relativePlacement`, `worldBounds`) untuk AI Director dan Scripting API.
+- [x] **Paket Aset GLB & 45+ SFX Bundled**: 9 model GLB siap pakai (`littlest_tokyo.glb`, `virtual_city.glb`, aset alam fotogrametri + Draco decoder) dan 45+ SFX bawaan (`ui`, `action`, `scifi`, `reaction`, `foley`), plus dukungan bundel proyek `.zip`.
+
 
 

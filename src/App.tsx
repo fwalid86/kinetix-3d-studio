@@ -54,6 +54,7 @@ import {
   SubtitleCue,
   TexturePaintBrushConfig,
   TransformMode,
+  TtsProviderId,
   Vec3Tuple,
   VideoExportConfig,
   normalizeEnvironmentPreset,
@@ -142,6 +143,18 @@ import {
   generateProceduralSfx,
 } from './engine/proceduralSfx';
 import {
+  DEFAULT_BUNDLED_SFX_CATALOG,
+  loadBundledSfxAsDataUrl,
+} from './engine/defaultSfxPack';
+import {
+  COMPOSITING_LOOK_MAP,
+  MATERIAL_PRESET_MAP,
+  applySculptStrokeToObject,
+  applyTexturePaintToObject,
+  applyUvOpToObject,
+  resolveGeometryNodesConfig,
+} from './engine/studioAutomationHelpers';
+import {
   DEFAULT_CALLOUT_CONFIG,
   DEFAULT_COUNTER_CONFIG,
   DEFAULT_FLOW_ARROW_CONFIG,
@@ -209,7 +222,11 @@ import {
   WorkspaceToolbarProps,
 } from './components/WorkspaceToolbar';
 import { ExternalAiPromptMode } from './engine/aiPromptExporter';
-import { ScriptExecutionResult, executeStudioScript } from './engine/scriptEngine';
+import {
+  ScriptExecutionResult,
+  ScriptHostContext,
+  executeStudioScript,
+} from './engine/scriptEngine';
 import {
   autoGenerateSubtitleCues,
   decodeAudioDataUrl,
@@ -224,6 +241,8 @@ import {
   AiSceneContext,
   AiSceneContextNode,
   AiScenePlan,
+  AiStudioActionId,
+  AiTtsVoiceoverSpec,
   AiUpdateObjectSpec,
 } from './types/aiDirector';
 import {
@@ -367,6 +386,9 @@ export default function App() {
   const studioModeRef = useRef<StudioMode>('animate');
   studioModeRef.current = studioMode;
   const handleMeshOpRef = useRef<(op: MeshOperationId) => void>(() => {});
+  const switchWorkspaceRef = useRef<(ws: BlenderWorkspaceId) => void>(() => {});
+  const sceneUndoRef = useRef<() => void>(() => {});
+  const sceneRedoRef = useRef<() => void>(() => {});
 
   const cloneNodesSnapshot = (list: SceneNodeMeta[]): SceneNodeMeta[] =>
     JSON.parse(JSON.stringify(list)) as SceneNodeMeta[];
@@ -398,6 +420,8 @@ export default function App() {
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>('orbit');
   const [environmentPreset, setEnvironmentPreset] = useState<EnvironmentPreset>('studio_dark');
+  const environmentPresetRef = useRef<EnvironmentPreset>('studio_dark');
+  environmentPresetRef.current = environmentPreset;
   const [lightingConfig, setLightingConfig] = useState<SceneLightingConfig>(() => ({
     ...LIGHTING_PRESETS.studio_dark,
   }));
@@ -423,6 +447,8 @@ export default function App() {
   const [showGrid, setShowGrid] = useState(true);
   const [showMotionPath, setShowMotionPath] = useState(true);
   const [cursor3D, setCursor3D] = useState<Vec3Tuple>([0, 0, 0]);
+  const cursor3DRef = useRef<Vec3Tuple>([0, 0, 0]);
+  cursor3DRef.current = cursor3D;
   const [placeCursorMode, setPlaceCursorMode] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
@@ -431,6 +457,8 @@ export default function App() {
   // Playback & Timeline
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(8);
+  const durationRef = useRef<number>(8);
+  durationRef.current = duration;
   const [isPlaying, setIsPlaying] = useState(false);
   const [loopPlayback, setLoopPlayback] = useState(true);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
@@ -478,6 +506,8 @@ export default function App() {
   const [compositingConfig, setCompositingConfig] = useState<CompositingConfig>(() => ({
     ...DEFAULT_COMPOSITING_CONFIG,
   }));
+  const compositingConfigRef = useRef<CompositingConfig>(DEFAULT_COMPOSITING_CONFIG);
+  compositingConfigRef.current = compositingConfig;
   const [texturePaintBrush, setTexturePaintBrush] = useState<TexturePaintBrushConfig>(() => ({
     ...DEFAULT_TEXTURE_PAINT_BRUSH,
   }));
@@ -1392,6 +1422,310 @@ export default function App() {
     [webglCaps.isSoftwareGl]
   );
 
+  const enqueueBundledSfxClip = useCallback(
+    (
+      rawQuery: string,
+      startTime = 0,
+      volume = 0.85,
+      onClipCreated?: (clip: AudioClip) => void
+    ): boolean => {
+      const q = String(rawQuery || '').trim().toLowerCase();
+      if (!q) return false;
+      const spec =
+        DEFAULT_BUNDLED_SFX_CATALOG.find(
+          (s) => s.id.toLowerCase() === q || s.fileName.toLowerCase() === q
+        ) ??
+        DEFAULT_BUNDLED_SFX_CATALOG.find(
+          (s) =>
+            s.id.toLowerCase().includes(q) ||
+            s.label.toLowerCase().includes(q) ||
+            s.description.toLowerCase().includes(q)
+        );
+      if (!spec) return false;
+      const st = Math.max(0, Number(startTime) || 0);
+      const vol = Math.max(0, Math.min(1.5, Number(volume) || 0.85));
+      loadBundledSfxAsDataUrl(spec)
+        .then(({ dataUrl, duration: clipDur }) => {
+          const clip: AudioClip = {
+            id: makeId('sfx'),
+            name: spec.label,
+            kind: 'sfx',
+            dataUrl,
+            startTime: st,
+            duration: clipDur,
+            volume: vol,
+            muted: false,
+            provider: 'sfx_bundled',
+          };
+          setAudioClips((prev) => [...prev, clip]);
+          onClipCreated?.(clip);
+        })
+        .catch(() => {
+          // ignore offline/broken single SFX fetch
+        });
+      return true;
+    },
+    []
+  );
+
+  const enqueueSfxSpec = useCallback(
+    (
+      rawId: string,
+      startTime = 0,
+      volume = 0.85,
+      onSyncClip?: (clip: AudioClip) => void
+    ): boolean => {
+      const idStr = String(rawId || '').trim();
+      if (!idStr) return false;
+      const proceduralSet = new Set(['whoosh', 'pop', 'ding', 'tick', 'impact', 'swoosh']);
+      if (proceduralSet.has(idStr)) {
+        const sfx = generateProceduralSfx(
+          idStr as 'whoosh' | 'pop' | 'ding' | 'tick' | 'impact' | 'swoosh'
+        );
+        const clip: AudioClip = {
+          id: makeId('sfx'),
+          name: sfx.name,
+          kind: 'sfx',
+          dataUrl: sfx.dataUrl,
+          startTime: Math.max(0, Number(startTime) || 0),
+          duration: sfx.duration,
+          volume: Math.max(0, Math.min(1.5, Number(volume) || 0.85)),
+          muted: false,
+          provider: 'sfx_builtin',
+        };
+        setAudioClips((prev) => [...prev, clip]);
+        onSyncClip?.(clip);
+        return true;
+      }
+      return enqueueBundledSfxClip(idStr, startTime, volume, onSyncClip);
+    },
+    [enqueueBundledSfxClip]
+  );
+
+  const enqueueAiTtsVoiceovers = useCallback(
+    async (specs: AiTtsVoiceoverSpec[] | undefined) => {
+      if (!Array.isArray(specs) || specs.length === 0) return;
+      const normalizeProvider = (raw?: string): TtsProviderId => {
+        const key = String(raw || '').trim().toLowerCase();
+        if (key === 'gemini_lite') return 'gemini_lite';
+        if (key === 'gemini_pro' || key === 'gemini_flash') return 'gemini_pro';
+        if (key === 'openai_paid' || key === 'openai') return 'openai_paid';
+        if (key === 'elevenlabs_paid' || key === 'elevenlabs') return 'elevenlabs_paid';
+        return 'edge_free';
+      };
+      const defaultVoiceFor = (prov: TtsProviderId): string => {
+        if (prov === 'gemini_lite' || prov === 'gemini_pro') return 'Kore';
+        if (prov === 'openai_paid') return 'nova';
+        if (prov === 'elevenlabs_paid') return '21m00Tcm4TlvDq8ikWAM';
+        return 'id-ID-ArdiNeural';
+      };
+      for (const spec of specs.slice(0, 6)) {
+        const clean = typeof spec?.text === 'string' ? spec.text.trim() : '';
+        if (!clean) continue;
+        const provider = normalizeProvider(spec.provider);
+        const voice = spec.voice?.trim() || defaultVoiceFor(provider);
+        try {
+          const res = await generateTtsAudio({
+            provider,
+            text: clean,
+            voice,
+          });
+          const clip: AudioClip = {
+            id: makeId('vo'),
+            name: `VO: ${clean.slice(0, 22)}${clean.length > 22 ? '...' : ''}`,
+            kind: 'voiceover',
+            dataUrl: res.dataUrl,
+            startTime: Math.max(0, Number(spec.startTime) || 0),
+            duration: res.duration,
+            volume: Math.max(0, Math.min(1.5, Number(spec.volume) || 1.0)),
+            muted: false,
+            provider,
+            voiceName: res.voice,
+            sourceText: clean,
+          };
+          setAudioClips((prev) => [...prev, clip]);
+        } catch (err) {
+          console.warn('[AI TTS Voiceover]', err);
+        }
+      }
+    },
+    []
+  );
+
+  const buildStudioScriptHost = useCallback(
+    (opts: {
+      vp: ViewportHandle;
+      initialNodes: SceneNodeMeta[];
+      selectedIds: string[];
+      initialDuration?: number;
+      cacheDeleted: (id: string) => void;
+      onStateTrack?: {
+        nodesUpdated?: (nextNodes: SceneNodeMeta[], nextSelected: string[]) => void;
+        durationChanged?: (sec: number) => void;
+        envChanged?: (env: EnvironmentPreset, lighting: SceneLightingConfig) => void;
+        lightingChanged?: (lighting: SceneLightingConfig) => void;
+        camModeChanged?: (mode: CameraViewMode) => void;
+        previewChanged?: (preview: ScreenPreviewId) => void;
+        effectsChanged?: (patch: Partial<SceneEffectsConfig>) => void;
+        compositingChanged?: (patch: Partial<CompositingConfig>) => void;
+        audioClipAdded?: (clip: AudioClip) => void;
+        subtitleAdded?: (cue: SubtitleCue) => void;
+        subtitlesCleared?: () => void;
+        subtitleConfigChanged?: (patch: Partial<SubtitleConfig>) => void;
+        gridChanged?: (enabled: boolean) => void;
+        workspaceOrModeOverridden?: () => void;
+      };
+    }): ScriptHostContext => {
+      const { vp, initialNodes, selectedIds: selIds, cacheDeleted, onStateTrack } = opts;
+      let localModeOverridden = false;
+      return {
+        initialNodes,
+        selectedIds: selIds,
+        duration: opts.initialDuration ?? durationRef.current,
+        cursor3D: [...cursor3DRef.current] as Vec3Tuple,
+        isSoftwareGl: webglCaps.isSoftwareGl,
+        maxAniso: webglCaps.maxAniso,
+        clearViewport: () => vp.clearScene(),
+        registerObject: (id, obj) => vp.registerObject(id, obj),
+        removeObject: (id) => {
+          cacheDeleted(id);
+          vp.removeObject(id);
+        },
+        getObject: (id) => vp.getObject(id),
+        setObjectParent: (cid, pid, preserve = true) =>
+          vp.setObjectParent(cid, pid, preserve),
+        shiftObjectPivotToWorld: (id, wp) => vp.shiftObjectPivotToWorld(id, wp),
+        getObjectLocalBounds: (id) => vp.getObjectLocalBounds(id),
+        syncLightProps: (obj, node) => syncLightObjectProps(obj, node),
+        commitNodes: (nextNodes, nextSelected) => {
+          onStateTrack?.nodesUpdated?.(nextNodes, nextSelected);
+          const nextPrimary = nextSelected[0] ?? nextNodes[0]?.id ?? null;
+          multiSelectSyncSkipRef.current = true;
+          setNodes(nextNodes);
+          setSelectedIds(nextSelected);
+          setSelectedId(nextPrimary);
+          lastSelectedIdRef.current = nextPrimary;
+          if (!localModeOverridden) {
+            setStudioMode('animate');
+          }
+          setSelectedFaceIndices([]);
+          setSelectedVertexIds([]);
+          setUvToolbarEpoch((e) => e + 1);
+          setTexturePaintEpoch((e) => e + 1);
+        },
+        setDuration: (sec) => {
+          onStateTrack?.durationChanged?.(sec);
+          setDuration(sec);
+        },
+        setCurrentTime: (sec) => setCurrentTime(sec),
+        setIsPlaying: (playing) => setIsPlaying(playing),
+        setEnvironment: (preset) => {
+          const safeEnv = normalizeEnvironmentPreset(preset);
+          const nextLight = sanitizeLightingConfig(LIGHTING_PRESETS[safeEnv], safeEnv);
+          onStateTrack?.envChanged?.(safeEnv, nextLight);
+          setEnvironmentPreset(safeEnv);
+          setLightingConfig(nextLight);
+        },
+        setLightingConfig: (patch) => {
+          setLightingConfig((prev) => {
+            const next = sanitizeLightingConfig({ ...prev, ...patch }, environmentPresetRef.current);
+            onStateTrack?.lightingChanged?.(next);
+            return next;
+          });
+        },
+        setCompositingConfig: (patch) => {
+          onStateTrack?.compositingChanged?.(patch);
+          setCompositingConfig((prev) => ({ ...prev, ...patch }));
+        },
+        setGeometryNodesConfig: (cfg) => {
+          setGeometryNodesConfig((prev) => ({
+            ...prev,
+            ...cfg,
+          }));
+        },
+        setWorkspace: (ws) => {
+          localModeOverridden = true;
+          onStateTrack?.workspaceOrModeOverridden?.();
+          switchWorkspaceRef.current(ws);
+        },
+        setStudioMode: (mode) => {
+          localModeOverridden = true;
+          onStateTrack?.workspaceOrModeOverridden?.();
+          setStudioMode(mode);
+        },
+        setEditSubMode: (sub) => {
+          setEditSubMode(sub);
+          setSelectedFaceIndices([]);
+          setSelectedVertexIds([]);
+        },
+        setTransformMode: (mode) => setTransformMode(mode),
+        setCameraViewMode: (mode) => {
+          onStateTrack?.camModeChanged?.(mode);
+          setCameraViewMode(mode);
+        },
+        setCameraPreset: (preset) => {
+          setCameraViewMode('orbit');
+          vp.setCameraPreset(preset);
+        },
+        focusObject: (id) => vp.focusObject(id),
+        setCursor3D: (pos) => setCursor3D(pos),
+        setMirrorX: (enabled) => setMirrorX(enabled),
+        setSnapGrid: (enabled) => setSnapGrid(enabled),
+        setShowGrid: (enabled) => {
+          onStateTrack?.gridChanged?.(enabled);
+          setShowGrid(enabled);
+        },
+        setShowMotionPath: (enabled) => setShowMotionPath(enabled),
+        setShowSafeZone: (enabled) => setShowSafeZone(enabled),
+        setLoopPlayback: (enabled) => setLoopPlayback(enabled),
+        setAutoKey: (enabled) => setAutoKey(enabled),
+        setZenMode: (enabled) => {
+          setLeftCollapsed(enabled);
+          setRightCollapsed(enabled);
+          setTimelineCollapsed(enabled);
+        },
+        setSculptBrushState: ({ brush, radius, strength }) => {
+          if (brush) setSculptBrush(brush);
+          if (typeof radius === 'number' && Number.isFinite(radius)) setSculptRadius(radius);
+          if (typeof strength === 'number' && Number.isFinite(strength)) setSculptStrength(strength);
+        },
+        setPaintBrushState: (patch) =>
+          setTexturePaintBrush((prev) => ({ ...prev, ...patch })),
+        setScreenPreview: (preview) => {
+          onStateTrack?.previewChanged?.(preview);
+          setScreenPreview(preview);
+        },
+        setEffectsConfig: (patch) => {
+          onStateTrack?.effectsChanged?.(patch);
+          setEffectsConfig((prev) => ({ ...prev, ...patch }));
+        },
+        addAudioClip: (clip) => {
+          onStateTrack?.audioClipAdded?.(clip);
+          setAudioClips((prev) => [...prev, clip]);
+        },
+        addBundledSfx: (sfxId, startTime = 0, volume = 0.85) =>
+          enqueueBundledSfxClip(sfxId, startTime, volume, onStateTrack?.audioClipAdded),
+        setSubtitleConfig: (patch) => {
+          onStateTrack?.subtitleConfigChanged?.(patch);
+          setSubtitleConfig((prev) => ({ ...prev, ...patch }));
+        },
+        addSubtitle: (cue) => {
+          onStateTrack?.subtitleAdded?.(cue);
+          setSubtitles((prev) => [...prev, cue].sort((a, b) => a.startTime - b.startTime));
+          setSubtitleConfig((prev) => ({ ...prev, enabled: true }));
+        },
+        clearSubtitles: () => {
+          onStateTrack?.subtitlesCleared?.();
+          setSubtitles([]);
+        },
+        capturePng: () => vp.takePngSnapshot(),
+        openVideoExport: () => setExportOpen(true),
+        requestRender: () => vp.requestRender(),
+      };
+    },
+    [enqueueBundledSfxClip, syncLightObjectProps, webglCaps.isSoftwareGl, webglCaps.maxAniso]
+  );
+
   const applyAiScenePlan = useCallback(
     (plan: AiScenePlan, scope: AiActionScope = 'auto'): string => {
       const vp = viewportRef.current;
@@ -1423,6 +1757,8 @@ export default function App() {
           cameraViewMode,
           environmentPreset,
           lightingConfig,
+          effectsConfig,
+          compositingConfig: compositingConfigRef.current,
           showGrid,
           screenPreview,
           audioClips,
@@ -1462,6 +1798,166 @@ export default function App() {
         }
       };
 
+      // Shared helper to apply workspace, UI toggles, compositing, audio/BGM/subtitles, and studio actions
+      const applySharedPlanControls = (opts: {
+        activeNodes: SceneNodeMeta[];
+        selectedNodeId: string | null;
+        effectsTarget: SceneEffectsConfig;
+        compositingTarget: CompositingConfig;
+        subtitlesTarget: SubtitleCue[];
+        subConfigTarget: SubtitleConfig;
+        audioClipsTarget: AudioClip[];
+      }): {
+        effects: SceneEffectsConfig;
+        compositing: CompositingConfig;
+        subtitles: SubtitleCue[];
+        subConfig: SubtitleConfig;
+        audioClips: AudioClip[];
+        showGridResolved: boolean;
+      } => {
+        let nextEffects = { ...opts.effectsTarget };
+        if (plan.effects && typeof plan.effects === 'object') {
+          nextEffects = { ...nextEffects, ...plan.effects };
+          setEffectsConfig(nextEffects);
+        }
+
+        let nextCompositing = { ...opts.compositingTarget };
+        if (plan.compositing && typeof plan.compositing === 'object') {
+          const { preset, ...restComp } = plan.compositing;
+          const presetPatch = preset ? COMPOSITING_LOOK_MAP[preset] ?? {} : {};
+          nextCompositing = { ...nextCompositing, ...presetPatch, ...restComp };
+          setCompositingConfig(nextCompositing);
+        }
+
+        let resolvedShowGrid = showGrid;
+        if (typeof plan.showGrid === 'boolean') {
+          resolvedShowGrid = plan.showGrid;
+          setShowGrid(plan.showGrid);
+        }
+        if (typeof plan.showMotionPath === 'boolean') setShowMotionPath(plan.showMotionPath);
+        if (typeof plan.showSafeZone === 'boolean') setShowSafeZone(plan.showSafeZone);
+        if (Array.isArray(plan.cursor3D)) {
+          setCursor3D(sanitizeVec3(plan.cursor3D, cursor3DRef.current));
+        }
+        if (typeof plan.mirrorX === 'boolean') setMirrorX(plan.mirrorX);
+        if (typeof plan.snapGrid === 'boolean') setSnapGrid(plan.snapGrid);
+        if (typeof plan.loopPlayback === 'boolean') setLoopPlayback(plan.loopPlayback);
+        if (typeof plan.autoKey === 'boolean') setAutoKey(plan.autoKey);
+        if (typeof plan.zenMode === 'boolean') {
+          setLeftCollapsed(plan.zenMode);
+          setRightCollapsed(plan.zenMode);
+          setTimelineCollapsed(plan.zenMode);
+        }
+
+        if (plan.workspace) {
+          switchWorkspaceRef.current(plan.workspace);
+        }
+        if (plan.studioMode) {
+          setStudioMode(plan.studioMode);
+        }
+        if (plan.editSubMode) {
+          setEditSubMode(plan.editSubMode);
+          setSelectedFaceIndices([]);
+          setSelectedVertexIds([]);
+        }
+        if (plan.transformMode) {
+          setTransformMode(plan.transformMode);
+        }
+        if (plan.cameraPreset) {
+          setCameraViewMode('orbit');
+          vp.setCameraPreset(plan.cameraPreset);
+        }
+
+        let nextSubConfig = { ...opts.subConfigTarget };
+        if (plan.subtitleConfig && typeof plan.subtitleConfig === 'object') {
+          nextSubConfig = { ...nextSubConfig, ...plan.subtitleConfig };
+          setSubtitleConfig(nextSubConfig);
+        }
+
+        let nextSubtitles = [...opts.subtitlesTarget];
+        if (Array.isArray(plan.subtitles) && plan.subtitles.length > 0) {
+          const addedCues: SubtitleCue[] = plan.subtitles
+            .filter((s) => s && typeof s.text === 'string' && s.text.trim())
+            .map((s) => {
+              const st = Math.max(0, Number(s.startTime) || 0);
+              const en = Math.max(st + 0.25, Number(s.endTime) || st + 1.8);
+              return {
+                id: makeId('sub'),
+                startTime: st,
+                endTime: en,
+                text: s.text.trim(),
+              };
+            });
+          if (addedCues.length > 0) {
+            nextSubtitles = (isReplace ? addedCues : [...nextSubtitles, ...addedCues]).sort(
+              (a, b) => a.startTime - b.startTime
+            );
+            nextSubConfig = { ...nextSubConfig, enabled: true };
+            setSubtitles(nextSubtitles);
+            setSubtitleConfig(nextSubConfig);
+          }
+        }
+
+        const nextAudioClips = [...opts.audioClipsTarget];
+        if (Array.isArray(plan.sfx) && plan.sfx.length > 0) {
+          for (const sfxSpec of plan.sfx.slice(0, 12)) {
+            if (!sfxSpec?.id) continue;
+            enqueueSfxSpec(sfxSpec.id, sfxSpec.startTime ?? 0, sfxSpec.volume ?? 0.85, (clip) => {
+              nextAudioClips.push(clip);
+            });
+          }
+        }
+
+        if (Array.isArray(plan.bgm) && plan.bgm.length > 0) {
+          for (const bgmSpec of plan.bgm.slice(0, 2)) {
+            const bgmStyle = bgmSpec.style === 'tech_pulse' ? 'tech_pulse' : 'uplifting_ambient';
+            const bgmDur = Math.max(2, Math.min(45, Number(bgmSpec.duration) || nextDuration));
+            const bgm = generateProceduralBgm(bgmStyle, bgmDur);
+            const clip: AudioClip = {
+              id: makeId('bgm'),
+              name: bgm.name,
+              kind: 'bgm',
+              dataUrl: bgm.dataUrl,
+              startTime: Math.max(0, Number(bgmSpec.startTime) || 0),
+              duration: bgm.duration,
+              volume: Math.max(0, Math.min(1.5, Number(bgmSpec.volume) || 0.45)),
+              muted: false,
+              provider: 'bgm_builtin',
+              autoDuck: bgmSpec.autoDuck ?? true,
+              duckLevel: bgmSpec.duckLevel ?? 0.22,
+            };
+            nextAudioClips.push(clip);
+            setAudioClips((prev) => [...prev, clip]);
+          }
+        }
+
+        if (Array.isArray(plan.actions) && plan.actions.length > 0) {
+          const targetId = opts.selectedNodeId ?? opts.activeNodes[0]?.id ?? null;
+          for (const act of plan.actions as AiStudioActionId[]) {
+            if (act === 'undo_scene') {
+              window.setTimeout(() => sceneUndoRef.current(), 40);
+            } else if (act === 'redo_scene') {
+              window.setTimeout(() => sceneRedoRef.current(), 40);
+            } else if (act === 'undo_geo' && targetId) {
+              vp.undoGeo(targetId);
+            } else if (act === 'capture_png') {
+              window.setTimeout(() => viewportRef.current?.takePngSnapshot(), 90);
+            } else if (act === 'open_video_export') {
+              setExportOpen(true);
+            }
+          }
+        }
+
+        return {
+          effects: nextEffects,
+          compositing: nextCompositing,
+          subtitles: nextSubtitles,
+          subConfig: nextSubConfig,
+          audioClips: nextAudioClips,
+          showGridResolved: resolvedShowGrid,
+        };
+      };
+
       // Pre-apply declarative deleteObjects on modify_scene so both Path A (scriptCode) and Path B (JSON) honor deletions
       let preDeletedIds: string[] = [];
       let baseNodesAfterDelete: SceneNodeMeta[] = isReplace ? [] : [...nodes];
@@ -1485,7 +1981,7 @@ export default function App() {
         }
       }
 
-      // Path A: Articulated 3D Script execution (kx.* + THREE.*)
+      // Path A: Articulated 3D Script execution (kx.* + bpy.* + THREE.*)
       const rawScript = typeof plan.scriptCode === 'string' ? plan.scriptCode.trim() : '';
       if (rawScript.length > 0) {
         let codeToRun = rawScript;
@@ -1499,96 +1995,148 @@ export default function App() {
         }
 
         let scriptNodes: SceneNodeMeta[] = isReplace ? [] : [...baseNodesAfterDelete];
+        let scriptSelected: string[] = isReplace ? [] : [...baseSelectedAfterDelete];
         let scriptDur = nextDuration;
         let scriptEnv: EnvironmentPreset = sanitizeEnvironment(plan.environment) ?? environmentPreset;
         let scriptLighting: SceneLightingConfig = sanitizeEnvironment(plan.environment)
-          ? { ...LIGHTING_PRESETS[scriptEnv] }
+          ? sanitizeLightingConfig(plan.lighting, scriptEnv)
+          : plan.lighting && typeof plan.lighting === 'object'
+          ? sanitizeLightingConfig({ ...lightingConfig, ...plan.lighting }, scriptEnv)
           : lightingConfig;
         let scriptCamMode: CameraViewMode = cameraViewMode;
         let scriptPreview: ScreenPreviewId = sanitizeScreenPreview(plan.screenPreview) ?? screenPreview;
         let scriptEffects: SceneEffectsConfig = effectsConfig;
-        const scriptAudioClips: AudioClip[] = isReplace ? [] : [...audioClips];
+        let scriptCompositing: CompositingConfig = compositingConfigRef.current;
+        let scriptAudioClips: AudioClip[] = isReplace ? [] : [...audioClips];
         let scriptSubtitles: SubtitleCue[] = isReplace ? [] : [...subtitles];
         let scriptSubConfig = subtitleConfig;
+        let scriptShowGrid = showGrid;
 
         if (nextDuration !== duration) setDuration(nextDuration);
-        if (sanitizeEnvironment(plan.environment)) {
+        if (sanitizeEnvironment(plan.environment) || (plan.lighting && typeof plan.lighting === 'object')) {
           setEnvironmentPreset(scriptEnv);
           setLightingConfig(scriptLighting);
         }
 
-        const scriptRes = executeStudioScript(codeToRun, {
+        const scriptHost = buildStudioScriptHost({
+          vp,
           initialNodes: isReplace ? [] : baseNodesAfterDelete,
           selectedIds: isReplace ? [] : baseSelectedAfterDelete,
-          isSoftwareGl: webglCaps.isSoftwareGl,
-          maxAniso: webglCaps.maxAniso,
-          clearViewport: () => vp.clearScene(),
-          registerObject: (id, obj) => vp.registerObject(id, obj),
-          removeObject: (id) => {
-            cacheDeletedObject(id);
-            vp.removeObject(id);
+          initialDuration: nextDuration,
+          cacheDeleted: cacheDeletedObject,
+          onStateTrack: {
+            nodesUpdated: (nextN, nextS) => {
+              scriptNodes = nextN;
+              scriptSelected = nextS;
+            },
+            durationChanged: (sec) => {
+              scriptDur = sec;
+            },
+            envChanged: (env, lgt) => {
+              scriptEnv = env;
+              scriptLighting = lgt;
+            },
+            lightingChanged: (lgt) => {
+              scriptLighting = lgt;
+            },
+            camModeChanged: (m) => {
+              scriptCamMode = m;
+            },
+            previewChanged: (p) => {
+              scriptPreview = p;
+            },
+            effectsChanged: (patch) => {
+              scriptEffects = { ...scriptEffects, ...patch };
+            },
+            compositingChanged: (patch) => {
+              scriptCompositing = { ...scriptCompositing, ...patch };
+            },
+            audioClipAdded: (clip) => {
+              scriptAudioClips.push(clip);
+            },
+            subtitleAdded: (cue) => {
+              scriptSubtitles = [...scriptSubtitles, cue].sort((a, b) => a.startTime - b.startTime);
+              scriptSubConfig = { ...scriptSubConfig, enabled: true };
+            },
+            subtitlesCleared: () => {
+              scriptSubtitles = [];
+            },
+            subtitleConfigChanged: (patch) => {
+              scriptSubConfig = { ...scriptSubConfig, ...patch };
+            },
+            gridChanged: (g) => {
+              scriptShowGrid = g;
+            },
           },
-          getObject: (id) => vp.getObject(id),
-          setObjectParent: (cid, pid, preserve = true) =>
-            vp.setObjectParent(cid, pid, preserve),
-          shiftObjectPivotToWorld: (id, wp) => vp.shiftObjectPivotToWorld(id, wp),
-          getObjectLocalBounds: (id) => vp.getObjectLocalBounds(id),
-          syncLightProps: (obj, node) => syncLightObjectProps(obj, node),
-          commitNodes: (nextNodes, nextSelected) => {
-            scriptNodes = nextNodes;
-            const nextPrimary = nextSelected[0] ?? nextNodes[0]?.id ?? null;
-            multiSelectSyncSkipRef.current = true;
-            setNodes(nextNodes);
-            setSelectedIds(nextSelected);
-            setSelectedId(nextPrimary);
-            lastSelectedIdRef.current = nextPrimary;
-            setStudioMode('animate');
-            setSelectedFaceIndices([]);
-            setSelectedVertexIds([]);
-          },
-          setDuration: (sec) => {
-            scriptDur = sec;
-            setDuration(sec);
-          },
-          setCurrentTime: (sec) => setCurrentTime(sec),
-          setIsPlaying: (playing) => setIsPlaying(playing),
-          setEnvironment: (preset) => {
-            const safeEnv = normalizeEnvironmentPreset(preset);
-            scriptEnv = safeEnv;
-            scriptLighting = sanitizeLightingConfig(LIGHTING_PRESETS[safeEnv], safeEnv);
-            setEnvironmentPreset(safeEnv);
-            setLightingConfig(scriptLighting);
-          },
-          setCameraViewMode: (mode) => {
-            scriptCamMode = mode;
-            setCameraViewMode(mode);
-          },
-          setScreenPreview: (preview) => {
-            scriptPreview = preview;
-            setScreenPreview(preview);
-          },
-          setEffectsConfig: (patch) => {
-            scriptEffects = { ...scriptEffects, ...patch };
-            setEffectsConfig((prev) => ({ ...prev, ...patch }));
-          },
-          addAudioClip: (clip) => {
-            scriptAudioClips.push(clip);
-            setAudioClips((prev) => [...prev, clip]);
-          },
-          addSubtitle: (cue) => {
-            scriptSubtitles = [...scriptSubtitles, cue].sort((a, b) => a.startTime - b.startTime);
-            scriptSubConfig = { ...scriptSubConfig, enabled: true };
-            setSubtitles(scriptSubtitles);
-            setSubtitleConfig((prev) => ({ ...prev, enabled: true }));
-          },
-          clearSubtitles: () => {
-            scriptSubtitles = [];
-            setSubtitles([]);
-          },
-          requestRender: () => vp.requestRender(),
         });
 
+        const scriptRes = executeStudioScript(codeToRun, scriptHost);
+
         if (scriptRes.ok) {
+          // Optional declarative geometryNodes passed alongside scriptCode
+          if (plan.geometryNodes && typeof plan.geometryNodes === 'object') {
+            const resolvedGn = resolveGeometryNodesConfig(plan.geometryNodes);
+            setGeometryNodesConfig((prev) => ({ ...prev, ...resolvedGn }));
+            const evalGn = evaluateGeometryNodesGraph(resolvedGn);
+            const targetName = plan.geometryNodes.applyToTargetName?.trim().toLowerCase();
+            const targetNode = targetName
+              ? scriptNodes.find((n) => n.name.toLowerCase().includes(targetName))
+              : plan.geometryNodes.spawnNew === false
+              ? scriptNodes.find((n) => n.id === (scriptSelected[0] ?? ''))
+              : undefined;
+            if (targetNode) {
+              const tObj = vp.getObject(targetNode.id);
+              const tMesh = findEditableMesh(tObj ?? null);
+              if (tMesh) {
+                ensureUvAttribute(evalGn.geometry);
+                tMesh.geometry.dispose();
+                tMesh.geometry = evalGn.geometry;
+                scriptNodes = scriptNodes.map((n) =>
+                  n.id === targetNode.id ? { ...n, hasCustomGeometry: true } : n
+                );
+                setNodes(scriptNodes);
+              }
+            } else {
+              ensureUvAttribute(evalGn.geometry);
+              const gnMatCfg: StudioMaterialConfig = {
+                ...DEFAULT_MATERIAL_CONFIG,
+                color: '#14b8a6',
+                roughness: 0.28,
+                metalness: 0.25,
+              };
+              const gnMesh = new THREE.Mesh(
+                evalGn.geometry,
+                new THREE.MeshPhysicalMaterial({
+                  color: gnMatCfg.color,
+                  roughness: gnMatCfg.roughness,
+                  metalness: gnMatCfg.metalness,
+                })
+              );
+              gnMesh.castShadow = true;
+              gnMesh.receiveShadow = true;
+              const gnId = makeId('geonode');
+              const pos = [...cursor3DRef.current] as Vec3Tuple;
+              gnMesh.position.set(pos[0], pos[1], pos[2]);
+              vp.registerObject(gnId, gnMesh);
+              const gnNode: SceneNodeMeta = {
+                id: gnId,
+                name: plan.geometryNodes.name?.trim() || `GeoNodes_${resolvedGn.baseShape}`,
+                kind: 'custom_mesh',
+                assetKey: 'geometry_nodes',
+                visible: true,
+                locked: false,
+                position: pos,
+                rotation: [0, 0, 0],
+                scale: [1, 1, 1],
+                material: gnMatCfg,
+                keyframes: [],
+                hasCustomGeometry: true,
+              };
+              scriptNodes = [...scriptNodes, gnNode];
+              setNodes(scriptNodes);
+            }
+          }
+
           const explicitPreview = sanitizeScreenPreview(plan.screenPreview);
           if (explicitPreview) {
             scriptPreview = explicitPreview;
@@ -1604,8 +2152,26 @@ export default function App() {
           }
           if (typeof plan.autoPlay === 'boolean') {
             setIsPlaying(plan.autoPlay);
-          } else if (isReplace) {
+          } else if (isReplace && !plan.workspace && !plan.studioMode) {
             setIsPlaying(true);
+          }
+
+          const sharedApplied = applySharedPlanControls({
+            activeNodes: scriptNodes,
+            selectedNodeId: scriptSelected[0] ?? scriptNodes[0]?.id ?? null,
+            effectsTarget: scriptEffects,
+            compositingTarget: scriptCompositing,
+            subtitlesTarget: scriptSubtitles,
+            subConfigTarget: scriptSubConfig,
+            audioClipsTarget: scriptAudioClips,
+          });
+          scriptEffects = sharedApplied.effects;
+          scriptCompositing = sharedApplied.compositing;
+          scriptSubtitles = sharedApplied.subtitles;
+          scriptSubConfig = sharedApplied.subConfig;
+          scriptAudioClips = sharedApplied.audioClips;
+          if (typeof plan.showGrid === 'boolean') {
+            scriptShowGrid = sharedApplied.showGridResolved;
           }
 
           const isForkingSample = !isReplace && activeSampleId !== 'custom_project';
@@ -1633,7 +2199,8 @@ export default function App() {
               environmentPreset: scriptEnv,
               lightingConfig: scriptLighting,
               effectsConfig: scriptEffects,
-              showGrid,
+              compositingConfig: scriptCompositing,
+              showGrid: scriptShowGrid,
               screenPreview: scriptPreview,
               audioClips: scriptAudioClips,
               subtitles: scriptSubtitles,
@@ -1678,7 +2245,7 @@ export default function App() {
         console.warn('[AI Director] scriptCode gagal, beralih ke spawnObjects:', scriptRes.errorMessage);
       }
 
-      // Path B: Declarative JSON plan (spawnObjects / updateObjects / deleteObjects)
+      // Path B: Declarative JSON plan (spawnObjects / updateObjects / deleteObjects + full studio controls)
       if (nextDuration !== duration) setDuration(nextDuration);
 
       let workingNodes: SceneNodeMeta[] = isReplace ? [] : [...baseNodesAfterDelete];
@@ -1811,9 +2378,13 @@ export default function App() {
 
           const obj = vp.getObject(n.id);
           const oldPos: Vec3Tuple = [...n.position];
+          const matPresetPatch = match.materialPreset
+            ? MATERIAL_PRESET_MAP[match.materialPreset] ?? {}
+            : {};
           const nextMatPatch = sanitizeMaterialPatch(match.material);
-          const nextMat =
-            Object.keys(nextMatPatch).length > 0 ? { ...n.material, ...nextMatPatch } : n.material;
+          const combinedMatPatch = { ...matPresetPatch, ...nextMatPatch };
+          const hasMatChange = Object.keys(combinedMatPatch).length > 0;
+          const nextMat = hasMatChange ? { ...n.material, ...combinedMatPatch } : n.material;
 
           const hasExplicitKfs = Array.isArray(match.keyframes) && match.keyframes.length > 0;
           let nextKfs = n.keyframes;
@@ -1899,11 +2470,45 @@ export default function App() {
             obj.scale.set(updated.scale[0], updated.scale[1], updated.scale[2]);
             obj.visible = updated.visible;
             obj.updateMatrixWorld(true);
-            if (Object.keys(nextMatPatch).length > 0 && updated.kind !== 'light' && updated.kind !== 'camera') {
+            if (hasMatChange && updated.kind !== 'light' && updated.kind !== 'camera') {
               applyMaterialConfigToObject(obj, nextMat, webglCaps.isSoftwareGl, webglCaps.maxAniso, true);
+            }
+            if (match.geometryNodes && typeof match.geometryNodes === 'object') {
+              const gnCfg = resolveGeometryNodesConfig(match.geometryNodes);
+              setGeometryNodesConfig((prev) => ({ ...prev, ...gnCfg }));
+              const gnRes = evaluateGeometryNodesGraph(gnCfg);
+              const tMesh = findEditableMesh(obj);
+              if (tMesh) {
+                ensureUvAttribute(gnRes.geometry);
+                tMesh.geometry.dispose();
+                tMesh.geometry = gnRes.geometry;
+                updated.hasCustomGeometry = true;
+              }
             }
             if (applyAiMeshOpsToObject(obj, match.meshOps)) {
               updated.hasCustomGeometry = true;
+            }
+            if (Array.isArray(match.sculptStrokes)) {
+              for (const stroke of match.sculptStrokes.slice(0, 16)) {
+                if (applySculptStrokeToObject(obj, stroke)) {
+                  updated.hasCustomGeometry = true;
+                }
+              }
+            }
+            if (match.uvOp && applyUvOpToObject(obj, match.uvOp)) {
+              updated.hasCustomGeometry = true;
+              setUvToolbarEpoch((e) => e + 1);
+            }
+            if (
+              match.paintFill ||
+              (Array.isArray(match.paintStrokes) && match.paintStrokes.length > 0)
+            ) {
+              applyTexturePaintToObject(obj, nextMat.color, webglCaps.maxAniso, {
+                fillColor: match.paintFill,
+                strokes: match.paintStrokes,
+                material: nextMat,
+              });
+              setTexturePaintEpoch((e) => e + 1);
             }
             syncLightObjectProps(obj, updated);
           }
@@ -2195,6 +2800,192 @@ export default function App() {
         }
       }
 
+      // 3.8 Scene-level Geometry Nodes spawn/apply, duplicateObjects, joinObjects, ungroupObjects
+      if (plan.geometryNodes && typeof plan.geometryNodes === 'object') {
+        const gnCfg = resolveGeometryNodesConfig(plan.geometryNodes);
+        setGeometryNodesConfig((prev) => ({ ...prev, ...gnCfg }));
+        const gnEval = evaluateGeometryNodesGraph(gnCfg);
+        const tgtNode = plan.geometryNodes.applyToTargetName
+          ? findNodeBestMatch(workingNodes, undefined, plan.geometryNodes.applyToTargetName)
+          : plan.geometryNodes.spawnNew === false && selectedId
+          ? workingNodes.find((n) => n.id === selectedId)
+          : undefined;
+        if (tgtNode) {
+          const tObj = vp.getObject(tgtNode.id);
+          const tMesh = findEditableMesh(tObj ?? null);
+          if (tMesh) {
+            ensureUvAttribute(gnEval.geometry);
+            tMesh.geometry.dispose();
+            tMesh.geometry = gnEval.geometry;
+            tgtNode.hasCustomGeometry = true;
+            updatedCount++;
+          }
+        } else {
+          ensureUvAttribute(gnEval.geometry);
+          const gnMatCfg: StudioMaterialConfig = {
+            ...DEFAULT_MATERIAL_CONFIG,
+            color: '#14b8a6',
+            roughness: 0.28,
+            metalness: 0.25,
+          };
+          const gnMesh = new THREE.Mesh(
+            gnEval.geometry,
+            new THREE.MeshPhysicalMaterial({
+              color: gnMatCfg.color,
+              roughness: gnMatCfg.roughness,
+              metalness: gnMatCfg.metalness,
+            })
+          );
+          gnMesh.castShadow = true;
+          gnMesh.receiveShadow = true;
+          const gnId = makeId('geonode');
+          const pos = [...cursor3D] as Vec3Tuple;
+          gnMesh.position.set(pos[0], pos[1], pos[2]);
+          vp.registerObject(gnId, gnMesh);
+          workingNodes.push({
+            id: gnId,
+            name: plan.geometryNodes.name?.trim() || `GeoNodes_${gnCfg.baseShape}`,
+            kind: 'custom_mesh',
+            assetKey: 'geometry_nodes',
+            visible: true,
+            locked: false,
+            position: pos,
+            rotation: [0, 0, 0],
+            scale: [1, 1, 1],
+            material: gnMatCfg,
+            keyframes: [],
+            hasCustomGeometry: true,
+          });
+          spawnedCount++;
+          lastSpawnedId = gnId;
+        }
+      }
+
+      if (Array.isArray(plan.duplicateObjects) && plan.duplicateObjects.length > 0) {
+        for (const dup of plan.duplicateObjects.slice(0, 12)) {
+          const src = dup.targetSelected
+            ? workingNodes.find((n) => n.id === (baseSelectedAfterDelete[0] ?? selectedId))
+            : findNodeBestMatch(workingNodes, dup.targetId, dup.targetName);
+          if (!src) continue;
+          const srcObj = vp.getObject(src.id);
+          const newId = makeId('dup');
+          const off = Array.isArray(dup.offset) ? sanitizeVec3(dup.offset, [1.1, 0, 0.8]) : [1.1, 0, 0.8];
+          const nextPos: Vec3Tuple = [
+            Number((src.position[0] + off[0]).toFixed(3)),
+            Number((src.position[1] + off[1]).toFixed(3)),
+            Number((src.position[2] + off[2]).toFixed(3)),
+          ];
+          const clonedMeta: SceneNodeMeta = {
+            ...src,
+            id: newId,
+            name: dup.newName?.trim() || `${src.name} (Salinan)`,
+            position: nextPos,
+            rotation: [...src.rotation],
+            scale: [...src.scale],
+            material: { ...src.material },
+            keyframes: src.keyframes.map((k) => ({ ...k, id: makeId('kf') })),
+          };
+          const newObj =
+            srcObj && (src.kind === 'imported' || src.kind === 'custom_mesh' || src.kind === 'shape2d' || src.hasCustomGeometry)
+              ? cloneOwnObject3D(srcObj)
+              : rebuildObjectFromProjectNode(
+                  { meta: clonedMeta },
+                  plugins,
+                  webglCaps.isSoftwareGl,
+                  webglCaps.maxAniso
+                );
+          newObj.position.set(nextPos[0], nextPos[1], nextPos[2]);
+          newObj.rotation.set(clonedMeta.rotation[0], clonedMeta.rotation[1], clonedMeta.rotation[2]);
+          newObj.scale.set(clonedMeta.scale[0], clonedMeta.scale[1], clonedMeta.scale[2]);
+          if (clonedMeta.kind === 'light') syncLightObjectProps(newObj, clonedMeta);
+          vp.registerObject(newId, newObj);
+          if (clonedMeta.parentId) vp.setObjectParent(newId, clonedMeta.parentId, false);
+          workingNodes.push(clonedMeta);
+          spawnedCount++;
+          lastSpawnedId = newId;
+        }
+      }
+
+      if (Array.isArray(plan.joinObjects) && plan.joinObjects.length > 0) {
+        for (const joinSpec of plan.joinObjects.slice(0, 6)) {
+          const primary = joinSpec.targetSelected
+            ? workingNodes.find((n) => n.id === (baseSelectedAfterDelete[0] ?? selectedId))
+            : findNodeBestMatch(workingNodes, joinSpec.targetId, joinSpec.targetName);
+          if (!primary) continue;
+          const primaryObj = vp.getObject(primary.id);
+          const primaryMesh = findEditableMesh(primaryObj ?? null);
+          if (!primaryObj || !primaryMesh) continue;
+          const otherNodes: SceneNodeMeta[] = [];
+          if (Array.isArray(joinSpec.otherIds)) {
+            for (const oid of joinSpec.otherIds) {
+              const hit = workingNodes.find((n) => n.id === oid && n.id !== primary.id);
+              if (hit) otherNodes.push(hit);
+            }
+          }
+          if (Array.isArray(joinSpec.otherNames)) {
+            for (const oname of joinSpec.otherNames) {
+              const hit = findNodeBestMatch(workingNodes, undefined, oname);
+              if (hit && hit.id !== primary.id && !otherNodes.some((x) => x.id === hit.id)) {
+                otherNodes.push(hit);
+              }
+            }
+          }
+          if (otherNodes.length === 0 && baseSelectedAfterDelete.length >= 2) {
+            for (const sid of baseSelectedAfterDelete) {
+              if (sid === primary.id) continue;
+              const hit = workingNodes.find((n) => n.id === sid);
+              if (hit) otherNodes.push(hit);
+            }
+          }
+          const validOthers = otherNodes
+            .map((on) => ({ meta: on, obj: vp.getObject(on.id) }))
+            .filter((x): x is { meta: SceneNodeMeta; obj: THREE.Object3D } =>
+              Boolean(x.obj && findEditableMesh(x.obj))
+            );
+          if (validOthers.length === 0) continue;
+          const merged = mergeObjectsToGeometry(
+            primaryObj,
+            validOthers.map((x) => x.obj)
+          );
+          primaryMesh.geometry.dispose();
+          primaryMesh.geometry = merged;
+          primary.hasCustomGeometry = true;
+          const removeSet = new Set(validOthers.map((x) => x.meta.id));
+          validOthers.forEach((x) => {
+            cacheDeletedObject(x.meta.id);
+            vp.removeObject(x.meta.id);
+          });
+          workingNodes = workingNodes.filter((n) => !removeSet.has(n.id));
+          updatedCount++;
+        }
+      }
+
+      if (Array.isArray(plan.ungroupObjects) && plan.ungroupObjects.length > 0) {
+        for (const ug of plan.ungroupObjects.slice(0, 6)) {
+          const grp = ug.targetSelected
+            ? workingNodes.find((n) => n.id === (baseSelectedAfterDelete[0] ?? selectedId))
+            : findNodeBestMatch(workingNodes, ug.targetId, ug.targetName);
+          if (!grp || grp.kind !== 'group') continue;
+          const children = workingNodes.filter((n) => n.parentId === grp.id);
+          const nextParentId = grp.parentId ?? null;
+          for (const ch of children) {
+            const tf = vp.setObjectParent(ch.id, nextParentId, true);
+            ch.parentId = nextParentId ?? undefined;
+            if (tf) {
+              ch.position = tf.position;
+              ch.rotation = tf.rotation;
+              ch.scale = tf.scale;
+            }
+          }
+          cacheDeletedObject(grp.id);
+          vp.removeObject(grp.id);
+          workingNodes = workingNodes
+            .filter((n) => n.id !== grp.id)
+            .map((n) => (n.lookAtTargetId === grp.id ? { ...n, lookAtTargetId: undefined } : n));
+          updatedCount++;
+        }
+      }
+
       // 4. Environment, lighting, grid, screen preview, title
       const nextEnv = sanitizeEnvironment(plan.environment);
       const resolvedEnv: EnvironmentPreset = nextEnv ?? environmentPreset;
@@ -2239,7 +3030,9 @@ export default function App() {
 
       if (isReplace) {
         setCurrentTime(0);
-        setStudioMode('animate');
+        if (!plan.workspace && !plan.studioMode) {
+          setStudioMode('animate');
+        }
         setSelectedFaceIndices([]);
         setSelectedVertexIds([]);
       }
@@ -2288,7 +3081,7 @@ export default function App() {
 
       if (typeof plan.autoPlay === 'boolean') {
         setIsPlaying(plan.autoPlay);
-      } else if (isReplace) {
+      } else if (isReplace && !plan.workspace && !plan.studioMode) {
         setIsPlaying(true);
       }
 
@@ -2299,6 +3092,16 @@ export default function App() {
           window.setTimeout(() => viewportRef.current?.focusObject(focusId), 60);
         }
       }
+
+      const sharedApplied = applySharedPlanControls({
+        activeNodes: workingNodes,
+        selectedNodeId: nextSelId,
+        effectsTarget: effectsConfig,
+        compositingTarget: compositingConfigRef.current,
+        subtitlesTarget: isReplace ? [] : subtitles,
+        subConfigTarget: subtitleConfig,
+        audioClipsTarget: isReplace ? [] : audioClips,
+      });
 
       vp.requestRender();
 
@@ -2315,11 +3118,13 @@ export default function App() {
           cameraViewMode: resolvedCamMode,
           environmentPreset: resolvedEnv,
           lightingConfig: resolvedLighting,
+          effectsConfig: sharedApplied.effects,
+          compositingConfig: sharedApplied.compositing,
           showGrid: resolvedShowGrid,
           screenPreview: resolvedPreview,
-          audioClips: isReplace ? [] : audioClips,
-          subtitles: isReplace ? [] : subtitles,
-          subtitleConfig,
+          audioClips: sharedApplied.audioClips,
+          subtitles: sharedApplied.subtitles,
+          subtitleConfig: sharedApplied.subConfig,
           nodes: workingNodes.map((meta) => {
             const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
             const isBundledGlb =
@@ -2351,6 +3156,7 @@ export default function App() {
       if (updatedCount > 0) parts.push(`${updatedCount} diubah`);
       if (deletedCount > 0) parts.push(`-${deletedCount} dihapus`);
       if (totalKeyframes > 0) parts.push(`${totalKeyframes} keyframe`);
+      if (plan.workspace) parts.push(`workspace ${plan.workspace}`);
       if (nextEnv) parts.push(nextEnv.replace('_', ' '));
       if (autoSaved) parts.push('tersimpan otomatis');
       return parts.join(' · ');
@@ -2358,15 +3164,18 @@ export default function App() {
     [
       activeSampleId,
       audioClips,
+      buildStudioScriptHost,
       cameraViewMode,
       currentProjectId,
       currentProjectTitle,
       cursor3D,
       duration,
       effectsConfig,
+      enqueueSfxSpec,
       environmentPreset,
       lightingConfig,
       nodes,
+      plugins,
       pushSceneHistory,
       screenPreview,
       selectedId,
@@ -2435,6 +3244,11 @@ export default function App() {
           environmentPreset,
           screenPreview,
           cameraViewMode,
+          activeWorkspace,
+          studioMode,
+          editSubMode,
+          transformMode,
+          compositingEnabled: compositingConfig.enabled,
           cursor3D,
           selectedId,
           selectedIds,
@@ -2478,6 +3292,9 @@ export default function App() {
           effectiveStyle
         );
         const summary = applyAiScenePlan(plan, effectiveScope);
+        if (Array.isArray(plan.ttsVoiceovers) && plan.ttsVoiceovers.length > 0) {
+          void enqueueAiTtsVoiceovers(plan.ttsVoiceovers);
+        }
 
         setAiMessages((prev) => [
           ...prev,
@@ -2514,21 +3331,27 @@ export default function App() {
       }
     },
     [
+      activeWorkspace,
       aiActionScope,
       aiGenerationStyle,
       aiMessages,
       applyAiScenePlan,
       cameraViewMode,
+      compositingConfig.enabled,
       currentProjectTitle,
       currentTime,
       cursor3D,
       duration,
+      editSubMode,
+      enqueueAiTtsVoiceovers,
       environmentPreset,
       nodes,
       screenPreview,
       selectedId,
       selectedIds,
       showToast,
+      studioMode,
+      transformMode,
     ]
   );
 
@@ -3859,6 +4682,8 @@ export default function App() {
     showToast(`Redo: ${nextSnap.label}`);
     return true;
   }, [applySceneSnapshot, showToast]);
+  sceneUndoRef.current = handleSceneUndo;
+  sceneRedoRef.current = handleSceneRedo;
 
   const remapLocalTransformBetweenParents = (
     pos: Vec3Tuple,
@@ -5857,6 +6682,7 @@ export default function App() {
     },
     []
   );
+  switchWorkspaceRef.current = switchWorkspace;
 
   const handleSpawnGeometryNodesObject = useCallback(
     (geo: THREE.BufferGeometry, name: string) => {
@@ -5951,51 +6777,13 @@ export default function App() {
         };
       }
       pushSceneHistory('Jalankan Script', 0);
-      const result = executeStudioScript(code, {
+      const scriptHost = buildStudioScriptHost({
+        vp,
         initialNodes: nodesRef.current,
         selectedIds: selectedIdsRef.current,
-        isSoftwareGl: webglCaps.isSoftwareGl,
-        maxAniso: webglCaps.maxAniso,
-        clearViewport: () => vp.clearScene(),
-        registerObject: (id, obj) => vp.registerObject(id, obj),
-        removeObject: (id) => {
-          cacheObjectForUndo(id);
-          vp.removeObject(id);
-        },
-        getObject: (id) => vp.getObject(id),
-        setObjectParent: (cid, pid, preserve = true) =>
-          vp.setObjectParent(cid, pid, preserve),
-        shiftObjectPivotToWorld: (id, wp) => vp.shiftObjectPivotToWorld(id, wp),
-        getObjectLocalBounds: (id) => vp.getObjectLocalBounds(id),
-        syncLightProps: (obj, node) => syncLightObjectProps(obj, node),
-        commitNodes: (nextNodes, nextSelected) => {
-          setNodes(nextNodes);
-          setSelectedIds(nextSelected);
-          setSelectedId(nextSelected[0] ?? null);
-          setStudioMode('animate');
-          setSelectedFaceIndices([]);
-          setSelectedVertexIds([]);
-        },
-        setDuration: (sec) => setDuration(sec),
-        setCurrentTime: (sec) => setCurrentTime(sec),
-        setIsPlaying: (playing) => setIsPlaying(playing),
-        setEnvironment: (preset) => {
-          const safeEnv = normalizeEnvironmentPreset(preset);
-          setEnvironmentPreset(safeEnv);
-          setLightingConfig({ ...LIGHTING_PRESETS[safeEnv] });
-        },
-        setCameraViewMode: (mode) => setCameraViewMode(mode),
-        setScreenPreview: (preview) => setScreenPreview(preview),
-        setEffectsConfig: (patch) =>
-          setEffectsConfig((prev) => ({ ...prev, ...patch })),
-        addAudioClip: (clip) => setAudioClips((prev) => [...prev, clip]),
-        addSubtitle: (cue) => {
-          setSubtitles((prev) => [...prev, cue].sort((a, b) => a.startTime - b.startTime));
-          setSubtitleConfig((prev) => ({ ...prev, enabled: true }));
-        },
-        clearSubtitles: () => setSubtitles([]),
-        requestRender: () => vp.requestRender(),
+        cacheDeleted: cacheObjectForUndo,
       });
+      const result = executeStudioScript(code, scriptHost);
       if (result.ok) {
         showToast(`Script selesai (${result.durationMs} ms · ${result.totalNodes} objek)`);
       } else {
@@ -6003,7 +6791,7 @@ export default function App() {
       }
       return result;
     },
-    [cacheObjectForUndo, pushSceneHistory, showToast, webglCaps]
+    [buildStudioScriptHost, cacheObjectForUndo, pushSceneHistory, showToast]
   );
 
   const handleToolbarUvProjection = (mode: UvProjectionMode) => {
