@@ -1825,15 +1825,48 @@ export default function App() {
   );
 
   const handleSendAiPrompt = useCallback(
-    async (prompt: string, scopeOverride?: AiActionScope) => {
+    async (
+      prompt: string,
+      scopeOverride?: AiActionScope,
+      options?: { replaceMessageId?: string }
+    ) => {
       const effectiveScope = scopeOverride ?? aiActionScope;
-      const userMsg: AiChatMessage = {
-        id: makeId('msg'),
-        role: 'user',
-        text: prompt,
-        timestamp: Date.now(),
-      };
-      setAiMessages((prev) => [...prev, userMsg]);
+      const replaceId = options?.replaceMessageId;
+
+      let historyForRequest = aiMessages;
+      if (replaceId) {
+        const errIdx = aiMessages.findIndex((m) => m.id === replaceId);
+        const isLastAndFollowsUser =
+          errIdx !== -1 &&
+          errIdx === aiMessages.length - 1 &&
+          errIdx > 0 &&
+          aiMessages[errIdx - 1].role === 'user' &&
+          aiMessages[errIdx - 1].text.trim() === prompt.trim();
+
+        const withoutFailed = aiMessages.filter((m) => m.id !== replaceId);
+        if (isLastAndFollowsUser) {
+          historyForRequest = withoutFailed.slice(0, -1);
+          setAiMessages(withoutFailed);
+        } else {
+          historyForRequest = withoutFailed;
+          const userMsg: AiChatMessage = {
+            id: makeId('msg'),
+            role: 'user',
+            text: prompt,
+            timestamp: Date.now(),
+          };
+          setAiMessages([...withoutFailed, userMsg]);
+        }
+      } else {
+        const userMsg: AiChatMessage = {
+          id: makeId('msg'),
+          role: 'user',
+          text: prompt,
+          timestamp: Date.now(),
+        };
+        setAiMessages((prev) => [...prev, userMsg]);
+      }
+
       setAiLoading(true);
 
       try {
@@ -1882,7 +1915,7 @@ export default function App() {
         const plan = await requestAiScenePlan(
           prompt,
           ctx,
-          aiMessages,
+          historyForRequest,
           effectiveScope,
           aiGenerationStyle
         );
@@ -1910,6 +1943,8 @@ export default function App() {
             role: 'assistant',
             text: msg,
             error: true,
+            retryPrompt: prompt,
+            retryScope: effectiveScope,
             timestamp: Date.now(),
           },
         ]);
@@ -6345,6 +6380,9 @@ export default function App() {
         generationStyle={aiGenerationStyle}
         onChangeGenerationStyle={setAiGenerationStyle}
         onSendPrompt={handleSendAiPrompt}
+        onRetryMessage={(messageId, prompt, scope) =>
+          handleSendAiPrompt(prompt, scope, { replaceMessageId: messageId })
+        }
         onClearHistory={() => setAiMessages([])}
         sceneNodeCount={nodes.length}
         selectedNodeName={selectedNode?.name ?? null}

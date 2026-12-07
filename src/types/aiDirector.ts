@@ -238,5 +238,7 @@ export interface AiChatMessage {
   text: string;
   summary?: string;
   error?: boolean;
+  retryPrompt?: string;
+  retryScope?: AiActionScope;
   timestamp: number;
 }

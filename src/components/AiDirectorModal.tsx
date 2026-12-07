@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, X, Send, Trash2, Loader2, Wand2, AlertCircle, FilePlus2, PlusCircle, Code2, Zap } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Sparkles, X, Send, Trash2, Loader2, Wand2, AlertCircle, FilePlus2, PlusCircle, Code2, Zap, RotateCcw } from 'lucide-react';
 import { AiActionScope, AiChatMessage, AiGenerationStyle } from '../types/aiDirector';
 
 interface AiDirectorModalProps {
@@ -12,6 +12,7 @@ interface AiDirectorModalProps {
   generationStyle: AiGenerationStyle;
   onChangeGenerationStyle: (style: AiGenerationStyle) => void;
   onSendPrompt: (prompt: string, scopeOverride?: AiActionScope) => Promise<void>;
+  onRetryMessage?: (messageId: string, prompt: string, scope?: AiActionScope) => Promise<void>;
   onClearHistory: () => void;
   sceneNodeCount: number;
   selectedNodeName: string | null;
@@ -66,13 +67,37 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   generationStyle,
   onChangeGenerationStyle,
   onSendPrompt,
+  onRetryMessage,
   onClearHistory,
   sceneNodeCount,
   selectedNodeName,
 }) => {
   const [input, setInput] = useState('');
+  const [historyIndex, setHistoryIndex] = useState<number | null>(null);
+  const draftInputRef = useRef('');
+  const browsingHistoryRef = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const promptHistory = useMemo(() => {
+    const out: string[] = [];
+    for (const m of messages) {
+      if (m.role !== 'user') continue;
+      const t = m.text.trim();
+      if (!t) continue;
+      if (out[out.length - 1] !== t) {
+        out.push(t);
+      }
+    }
+    return out;
+  }, [messages]);
+
+  useEffect(() => {
+    if (promptHistory.length === 0) {
+      setHistoryIndex(null);
+      browsingHistoryRef.current = false;
+    }
+  }, [promptHistory.length]);
 
   useEffect(() => {
     if (open) {
@@ -91,8 +116,25 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   const submit = async (text?: string, scopeOverride?: AiActionScope) => {
     const q = (text ?? input).trim();
     if (!q || loading) return;
-    if (!text) setInput('');
+    if (!text) {
+      setInput('');
+      setHistoryIndex(null);
+      draftInputRef.current = '';
+      browsingHistoryRef.current = false;
+    }
     await onSendPrompt(q, scopeOverride);
+  };
+
+  const applyHistoryEntry = (nextIndex: number | null, nextText: string) => {
+    setHistoryIndex(nextIndex);
+    setInput(nextText);
+    browsingHistoryRef.current = nextIndex !== null;
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextText.length, nextText.length);
+    });
   };
 
   return (
@@ -184,35 +226,67 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
             </div>
           </div>
         ) : (
-          messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-            >
+          messages.map((msg, idx) => {
+            let fallbackUserPrompt = '';
+            if (msg.error && !msg.retryPrompt) {
+              for (let j = idx - 1; j >= 0; j--) {
+                if (messages[j].role === 'user') {
+                  fallbackUserPrompt = messages[j].text;
+                  break;
+                }
+              }
+            }
+            const retryText = (msg.retryPrompt || fallbackUserPrompt).trim();
+
+            return (
               <div
-                className={`max-w-[90%] rounded-lg px-3 py-2 leading-relaxed whitespace-pre-wrap ${
-                  msg.role === 'user'
-                    ? 'bg-amber-500 text-slate-950 font-medium'
-                    : msg.error
-                    ? 'bg-red-950/80 border border-red-500/40 text-red-200'
-                    : 'bg-[#171c28] border border-white/10 text-slate-200'
-                }`}
+                key={msg.id}
+                className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
               >
-                {msg.error && (
-                  <div className="flex items-center gap-1.5 font-semibold text-red-300 mb-1">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    Gagal memproses
-                  </div>
-                )}
-                {msg.text}
-                {msg.summary && (
-                  <div className="mt-1.5 pt-1.5 border-t border-white/10 text-[10px] font-mono text-amber-300">
-                    {msg.summary}
-                  </div>
-                )}
+                <div
+                  className={`max-w-[90%] rounded-lg px-3 py-2 leading-relaxed whitespace-pre-wrap ${
+                    msg.role === 'user'
+                      ? 'bg-amber-500 text-slate-950 font-medium'
+                      : msg.error
+                      ? 'bg-red-950/80 border border-red-500/40 text-red-200'
+                      : 'bg-[#171c28] border border-white/10 text-slate-200'
+                  }`}
+                >
+                  {msg.error && (
+                    <div className="flex items-center gap-1.5 font-semibold text-red-300 mb-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      Gagal memproses
+                    </div>
+                  )}
+                  {msg.text}
+                  {msg.error && retryText && (
+                    <div className="mt-2 pt-2 border-t border-red-500/25 flex items-center justify-end">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => {
+                          if (onRetryMessage) {
+                            onRetryMessage(msg.id, retryText, msg.retryScope);
+                          } else {
+                            submit(retryText, msg.retryScope);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/20 hover:bg-red-500/35 border border-red-400/40 text-[11px] font-semibold text-red-100 disabled:opacity-40 transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Coba Lagi
+                      </button>
+                    </div>
+                  )}
+                  {msg.summary && (
+                    <div className="mt-1.5 pt-1.5 border-t border-white/10 text-[10px] font-mono text-amber-300">
+                      {msg.summary}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
 
         {loading && (
@@ -304,11 +378,67 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
             rows={2}
             value={input}
             disabled={loading}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value);
+              if (historyIndex !== null) {
+                setHistoryIndex(null);
+              }
+              browsingHistoryRef.current = false;
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 submit();
+                return;
+              }
+              if (
+                e.key === 'ArrowUp' &&
+                !e.shiftKey &&
+                !e.altKey &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                promptHistory.length > 0
+              ) {
+                const el = e.currentTarget;
+                const onFirstLine =
+                  el.selectionStart === el.selectionEnd &&
+                  !input.slice(0, el.selectionStart).includes('\n');
+                if (input === '' || browsingHistoryRef.current || onFirstLine) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (historyIndex === null) {
+                    draftInputRef.current = input;
+                    const idx = promptHistory.length - 1;
+                    applyHistoryEntry(idx, promptHistory[idx]);
+                  } else if (historyIndex > 0) {
+                    const idx = historyIndex - 1;
+                    applyHistoryEntry(idx, promptHistory[idx]);
+                  }
+                }
+                return;
+              }
+              if (
+                e.key === 'ArrowDown' &&
+                !e.shiftKey &&
+                !e.altKey &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                historyIndex !== null
+              ) {
+                const el = e.currentTarget;
+                const onLastLine =
+                  el.selectionStart === el.selectionEnd &&
+                  !input.slice(el.selectionEnd).includes('\n');
+                if (browsingHistoryRef.current || onLastLine) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (historyIndex < promptHistory.length - 1) {
+                    const idx = historyIndex + 1;
+                    applyHistoryEntry(idx, promptHistory[idx]);
+                  } else {
+                    applyHistoryEntry(null, draftInputRef.current);
+                  }
+                }
               }
             }}
             placeholder={
@@ -330,7 +460,7 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
           </button>
         </div>
         <div className="text-[10px] text-slate-500 flex items-center justify-between">
-          <span>Enter kirim · Shift+Enter baris baru</span>
+          <span>Enter kirim · Shift+Enter baris baru · ↑↓ riwayat</span>
           <span>
             {actionScope === 'new_project'
               ? 'Project lama otomatis disimpan'
