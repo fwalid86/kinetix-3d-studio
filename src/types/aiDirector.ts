@@ -194,6 +194,7 @@ export interface AiSpawnObjectSpec {
   parentSocket?: ObjectSocketId;
   pivotOffset?: Vec3Tuple;
   pivotAnchor?: PivotAnchorMode;
+  jointLimits?: { min: Vec3Tuple; max: Vec3Tuple };
   lookAtTargetName?: string;
   smoothPath?: boolean;
   customParts?: AiCompositePartSpec[];
@@ -241,6 +242,7 @@ export interface AiUpdateObjectSpec {
   parentSocket?: ObjectSocketId;
   pivotOffset?: Vec3Tuple;
   pivotAnchor?: PivotAnchorMode;
+  jointLimits?: { min: Vec3Tuple; max: Vec3Tuple };
   lookAtTargetName?: string;
   smoothPath?: boolean;
   visible?: boolean;

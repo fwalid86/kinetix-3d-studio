@@ -103,6 +103,10 @@ export interface SceneNodeMeta {
     height?: number;
   };
   smoothPath?: boolean;
+  jointLimits?: {
+    min: Vec3Tuple;
+    max: Vec3Tuple;
+  };
   proceduralGeometry?: ProceduralGeometrySpec;
   customCallout?: Callout3DConfig;
   customCounter?: Counter3DConfig;

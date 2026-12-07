@@ -113,10 +113,10 @@ export function applyCharacterRigAnimation(
     rig.head.rotation.z = 0.07 - wave * 0.03;
     rig.head.rotation.y = Math.sin(time * 1.2 * spd) * 0.08;
 
-    // Right arm raised & waving enthusiastically
-    rig.armR.rotation.set(-0.35, 0.15, 2.45 + wave * 0.14);
-    rig.forearmR.rotation.set(-0.2, 0, -0.35 + wave * 0.42);
-    rig.handR?.rotation.set(0, 0, wave * 0.25);
+    // Right arm raised & waving naturally in front of shoulder/face (+X after Rz>pi/2 keeps arm forward +Z)
+    rig.armR.rotation.set(0.24, -0.14, 2.32 + wave * 0.14);
+    rig.forearmR.rotation.set(0.18, 0, 0.34 + wave * 0.36);
+    rig.handR?.rotation.set(0, 0, wave * 0.22);
 
     // Left arm relaxed
     rig.armL.rotation.set(0.06, 0, -0.18);
@@ -196,8 +196,8 @@ export function applyCharacterRigAnimation(
     rig.footL.rotation.x = -Math.cos(phase) * 0.24 - kneeBendL * 0.12;
     rig.footR.rotation.x = -Math.cos(phase + Math.PI) * 0.24 - kneeBendR * 0.12;
 
-    rig.armL.rotation.x = sL * 0.88;
-    rig.armR.rotation.x = sR * 0.88;
+    rig.armL.rotation.x = Math.min(0.62, Math.max(-0.92, sL * 0.78));
+    rig.armR.rotation.x = Math.min(0.62, Math.max(-0.92, sR * 0.78));
     rig.armL.rotation.z = -0.16;
     rig.armR.rotation.z = 0.16;
     rig.forearmL.rotation.x = -0.95 - Math.max(0, -sL) * 0.45;
@@ -261,12 +261,12 @@ export function applyCharacterRigAnimation(
     rig.head.rotation.x = -0.14 + pump * 0.06;
     rig.head.rotation.z = Math.sin(t * 2.4) * 0.08;
 
-    // Both arms raised high pumping in excitement
-    rig.armR.rotation.set(-0.25, 0.1, 2.55 + pump * 0.22);
-    rig.forearmR.rotation.set(-0.25 - Math.max(0, pump) * 0.35, 0, -0.2);
+    // Both arms raised high pumping in excitement (positive X keeps raised arms forward +Z, not behind head)
+    rig.armR.rotation.set(0.24, -0.1, 2.42 + pump * 0.16);
+    rig.forearmR.rotation.set(0.18, 0, 0.24 + Math.max(0, pump) * 0.2);
     rig.handR?.rotation.set(0, 0, pump * 0.2);
-    rig.armL.rotation.set(-0.25, -0.1, -2.55 - pump * 0.22);
-    rig.forearmL.rotation.set(-0.25 - Math.max(0, pump) * 0.35, 0, 0.2);
+    rig.armL.rotation.set(0.24, 0.1, -(2.42 + pump * 0.16));
+    rig.forearmL.rotation.set(0.18, 0, -(0.24 + Math.max(0, pump) * 0.2));
     rig.handL?.rotation.set(0, 0, -pump * 0.2);
 
     // Subtle knee spring
@@ -316,13 +316,13 @@ export function applyCharacterRigAnimation(
     rig.kneeR.rotation.set(0.24, 0, 0);
     rig.footR.rotation.set(-0.22, 0, 0);
 
-    // Right arm grips tool handle firmly and swings overhead -> downward strike
-    rig.armR.rotation.set(-1.28 - strike * 0.58, -0.12, 0.06);
+    // Right arm grips tool handle firmly and swings overhead -> downward strike within natural shoulder arc
+    rig.armR.rotation.set(Math.max(-1.72, Math.min(-0.52, -1.16 - strike * 0.52)), -0.12, 0.06);
     rig.forearmR.rotation.set(-0.78 + strike * 0.22, 0, -0.08);
     rig.handR?.rotation.set(-0.18 - strike * 0.12, 0, 0);
 
     // Left arm reaches across to support the lower/middle handle in sync
-    rig.armL.rotation.set(-1.14 - strike * 0.52, 0.24, -0.14);
+    rig.armL.rotation.set(Math.max(-1.62, Math.min(-0.46, -1.04 - strike * 0.48)), 0.24, -0.14);
     rig.forearmL.rotation.set(-0.68 + strike * 0.18, 0, 0.14);
     rig.handL?.rotation.set(-0.15 - strike * 0.1, 0, 0);
   }

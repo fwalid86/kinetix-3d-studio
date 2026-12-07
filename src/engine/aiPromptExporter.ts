@@ -483,7 +483,7 @@ const tanganKanan = kx.add('capsule', {
 tanganKanan.shiftPivot('top');
 tanganKanan
   .keyframe(0, { rotation: [0, 0, 0.2], easing: 'easeInOut' })
-  .keyframe(4, { rotation: [-0.8, 0, 1.9], easing: 'easeInOut' })
+  .keyframe(4, { rotation: [-1.15, 0, 0.28], easing: 'easeInOut' })
   .keyframe(8, { rotation: [0, 0, 0.2], easing: 'easeInOut' });
 
 const kepala = kx.add('box', {
@@ -661,14 +661,14 @@ function buildAntiNgacoRulesSection(
 3. **Koridor Gerak & Label Bebas Halangan**: Jalur gerak \`keyframes\` (\`moveBy\`) wajib bebas pohon/tiang/bangunan. Taruh \`callout_3d\`/\`counter_3d\`/\`banner_2d\` di atas (\`y >= maxY + 0.45\`) atau di ruang kosong depan-samping agar tidak tertelan objek 3D.
 4. **Bentuk Halus & Custom**: Untuk benda melengkung, botol, bodi mobil, pesawat, sayap, kabel, atau furnitur, **prioritaskan \`kx.addCustomMesh(new THREE.LatheGeometry / ExtrudeGeometry / TubeGeometry(...))\`** daripada menumpuk kubus kasar.
 5. **Artikulasi & Pivot Sendi Tanpa Celah**: Gabungkan satu entitas ke \`const root = kx.group('Nama_Root', [])\` berskala \`[1, 1, 1]\`. Rakit lengan/kaki/pintu/alat memakai \`kx.addJoint(...)\` + \`pivotAnchor\` + \`connectTo\` / \`attachToSocket\` / \`kx.solveIK(...)\` sehingga bagian bergerak tidak pernah copot dari engsel.
-6. **Penempatan Dulu, Baru Keyframe + Hadap Searah Gerak**: Panggil \`placeOnFloor\`/\`placeOnTopOf\`/\`placeNextTo\` **SEBELUM** menulis \`keyframe()\`, lalu pakai \`moveBy(...)\` atau baca \`getWorldPosition()\`. Pastikan \`rotation[1] = Math.atan2(dx, dz)\` agar objek \`+Z\` menghadap searah lintasan (tidak jalan mundur/menyamping).
+6. **Penempatan Dulu, Baru Keyframe + Hadap Searah Gerak + Batas Sendi Alami**: Panggil \`placeOnFloor\`/\`placeOnTopOf\`/\`placeNextTo\` **SEBELUM** menulis \`keyframe()\`, lalu pakai \`moveBy(...)\` atau baca \`getWorldPosition()\`. Pastikan \`rotation[1] = Math.atan2(dx, dz)\` agar objek \`+Z\` menghadap searah lintasan. Untuk sendi lengan/tubuh menggantung (\`-Y\`), jaga sudut dalam \`[-π, π]\`, hindari kombinasi \`|Rz| > 1.57\` + \`Rx < 0\` (membuat lengan tertekuk ke belakang kepala — pakai \`[-1.3, 0, 0.25]\` atau \`[+0.25, 0, 2.2]\`), siku hanya \`Rx <= 0\`, lutut hanya \`Rx >= 0\`, atau pakai \`kx.solveIK(...)\` & \`setJointLimits({ min, max })\`.
 7. **Validasi Akhir \`Box3\` Wajib**: Sebelum \`kx.setTime(0); kx.play();\`, panggil **\`kx.resolveOverlaps({ minGap: 0.35 });\`** dan bila perlu cek \`kx.checkSpatialIssues()\`.`
       : `### Checklist Kualitas JSON Project (\`.kinetix3d.json\`) — 7 Aturan Wajib Anti-Asal-Asalan
 1. **Rencanakan Peta Zona & Blueprint Spasial lebih dulu sebelum menulis JSON**: bagi area menjadi zona jelas, pastikan dasar objek menapak \`Y = 0\`, arah depan ke \`+Z\`, jarak antar pusat objek solid \`>= wA/2 + wB/2 + 0.5\` meter (atau pakai \`relativePlacement\`), dan jarak kamera \`~2.2x\` ukuran subjek.
 2. **Koridor Gerak & Label Bebas Tumpang-Tindih**: Pastikan rentang lintasan animasi bebas dari prop statis, dan tempatkan \`callout_3d\`/\`banner_2d\` di atas/depan ruang kosong agar tidak tersembunyi di dalam bangunan/pohon.
 3. **Bentuk Halus di JSON (\`proceduralGeometry\`)**: Untuk objek melengkung atau siluet khusus (botol, vas, roket, bodi mobil/pesawat, sayap, pipa, gagang), **gunakan \`kind: "custom_mesh"\` + \`proceduralGeometry\` (\`lathe\` / \`extrude\` / \`tube\`)** daripada menumpuk banyak \`box\` kasar!
 4. **Hierarki, Socket & Rigging Tanpa Celah**: Buat node induk \`kind: "group", assetKey: "group", scale: [1, 1, 1]\` lalu tempelkan sub-bagian via \`parentId\` + \`parentSocket\` (\`"top"|"front"|"back"|"handR"|...\`) serta \`pivotOffset\` pada engselnya.
-5. **Animasi Searah Lintas & Kamera Terbuka**: Setiap node beranimasi wajib punya keyframe di \`time: 0\`. Gunakan \`easing: "linear"\` untuk rotasi kontinu (roda/rotor/planet) dan \`smoothPath: true\` untuk jalur lengkung 3+ keyframe. Pastikan kamera \`director_camera\` mengarah tepat ke \`cameraTarget\` tanpa terhalang objek.
+5. **Animasi Searah Lintas, Sendi Alami & Kamera Terbuka**: Setiap node beranimasi wajib punya keyframe di \`time: 0\`. Gunakan \`easing: "linear"\` untuk rotasi kontinu (roda/rotor/planet) dan \`smoothPath: true\` untuk jalur lengkung 3+ keyframe. Untuk sendi non-berputar (lengan/kaki/kepala), jaga rotasi di rentang wajar \`[-π, π]\` (lengan \`-Y\` ke depan = \`Rx < 0\`, jangan memakai \`|Rz| > 1.57\` bersama \`Rx < 0\` agar tangan tidak memutar ke belakang punggung) dan gunakan \`jointLimits\` bila perlu. Pastikan kamera \`director_camera\` mengarah tepat ke \`cameraTarget\` tanpa terhalang objek.
 6. **Validitas JSON Murni**: Output akhir **WAJIB 1 blok \`\`\`json ... \`\`\` valid tanpa kode JavaScript atau komentar \`//\`.**`;
 
   return `## 7. Aturan Wajib Anti-Ngaco & Blueprint Spasial (Baca Sebelum Menjawab!)
@@ -745,8 +745,8 @@ Tugas Anda adalah menerjemahkan ide animasi pengguna menjadi **script JavaScript
 - \`obj.paintFill('#hex')\` / \`obj.paintStroke(u0, v0, u1?, v1?, { color, radius, opacity, hardness, mode })\` / \`obj.paintReset()\`
 - \`obj.applyGeometryNodes(cfgOrPreset)\`
 - \`obj.setVisible(bool)\`, \`obj.setLocked(bool)\`
-- \`obj.setParent(parentHandleOrName | null, preserveWorld?)\`, \`obj.setLookAt(targetHandleOrName | null)\`, \`obj.shiftPivot('top' | 'center' | 'bottom' | [wx, wy, wz])\`
-- \`obj.setAction('none' | 'idle' | 'walk' | 'run' | 'wave' | 'talk' | 'point' | 'celebrate' | 'think', speed?)\` — Khusus aset karakter \`realistic_human\`.
+- \`obj.setParent(parentHandleOrName | null, preserveWorld?)\`, \`obj.setLookAt(targetHandleOrName | null)\`, \`obj.shiftPivot('top' | 'center' | 'bottom' | [wx, wy, wz])\`, \`obj.setJointLimits({ min, max })\`
+- \`obj.setAction('none' | 'idle' | 'walk' | 'run' | 'wave' | 'talk' | 'point' | 'celebrate' | 'think' | 'work', speed?)\` — Khusus aset karakter \`realistic_human\`.
 - \`obj.setCamera(targetVec3, fov?)\` — Atur titik fokus & FOV kamera.
 - \`obj.keyframe(timeSec, { position?, rotation?, scale?, opacity?, emissiveIntensity?, color?, visible?, cameraTarget?, cameraFov?, easing?, cubicBezier?: [x1, y1, x2, y2] })\` — \`easing\`: \`'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'bounce' | 'elastic' | 'custom'\`.
 - \`obj.applyMotionPreset('turntable' | 'hover_float' | 'bounce_pop' | 'pendulum' | 'orbit_path', dur?)\`, \`obj.setSmoothPath(bool)\`, \`obj.duplicate(offset?, newName?)\`, \`obj.joinWith(others)\`, \`obj.clearKeyframes()\`, \`obj.remove()\`

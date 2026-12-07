@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { EasingType, Keyframe, SceneNodeMeta, Vec3Tuple } from '../types/studio';
+import {
+  clampRotationToLimits,
+  isSingleAxisSpinSegment,
+  quatToClosestEuler,
+} from './jointConstraints';
 
 export function evaluateCubicBezier(
   t: number,
@@ -97,6 +102,33 @@ function lerpTuple(a: Vec3Tuple, b: Vec3Tuple, t: number): Vec3Tuple {
 
 const _colA = new THREE.Color();
 const _colB = new THREE.Color();
+const _rotEulerA = new THREE.Euler(0, 0, 0, 'XYZ');
+const _rotEulerB = new THREE.Euler(0, 0, 0, 'XYZ');
+const _rotQuatA = new THREE.Quaternion();
+const _rotQuatB = new THREE.Quaternion();
+
+/**
+ * Interpolates between two XYZ Euler rotations using shortest-arc Quaternion SLERP
+ * to eliminate gimbal flips and backward 300-deg arm/joint spins, while preserving
+ * explicit single-axis multi-turn spins for wheels, rotors, propellers, and turntables.
+ */
+export function interpolateRotationEuler(
+  rA: Vec3Tuple,
+  rB: Vec3Tuple,
+  alpha: number
+): Vec3Tuple {
+  if (isSingleAxisSpinSegment(rA, rB)) {
+    return lerpTuple(rA, rB, alpha);
+  }
+  const t = Math.max(-0.35, Math.min(1.35, alpha));
+  _rotEulerA.set(rA[0], rA[1], rA[2], 'XYZ');
+  _rotEulerB.set(rB[0], rB[1], rB[2], 'XYZ');
+  _rotQuatA.setFromEuler(_rotEulerA);
+  _rotQuatB.setFromEuler(_rotEulerB);
+  _rotQuatA.slerp(_rotQuatB, t);
+  const clampedT = Math.max(0, Math.min(1, t));
+  return quatToClosestEuler(_rotQuatA, lerpTuple(rA, rB, clampedT));
+}
 
 export interface EvaluatedTransform {
   position: Vec3Tuple;
@@ -254,9 +286,14 @@ export function evaluateNodeAtTime(node: SceneNodeMeta, time: number): Evaluated
     }
   }
 
+  let finalRot = interpolateRotationEuler(rA, rB, alpha);
+  if (node.jointLimits) {
+    finalRot = clampRotationToLimits(finalRot, node.jointLimits);
+  }
+
   return {
     position: finalPos,
-    rotation: lerpTuple(rA, rB, alpha),
+    rotation: finalRot,
     scale: lerpTuple(sA, sB, alpha),
     opacity: opA + (opB - opA) * alpha,
     emissiveIntensity: emA + (emB - emA) * alpha,

@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { Vec3Tuple } from '../types/studio';
+import {
+  JointRotationLimits,
+  clampRotationToLimits,
+  quatToClosestEuler,
+} from './jointConstraints';
 
 const round4 = (n: number): number => Number((Number.isFinite(n) ? n : 0).toFixed(4));
 
@@ -11,18 +16,47 @@ export interface TwoBoneIkResult {
   targetError: number;
 }
 
+export interface TwoBoneIkOptions {
+  upperRefEuler?: Vec3Tuple;
+  lowerRefEuler?: Vec3Tuple;
+  upperLimits?: JointRotationLimits | null;
+  lowerLimits?: JointRotationLimits | null;
+}
+
+function safeSwingQuaternion(
+  fromUnit: THREE.Vector3,
+  toUnit: THREE.Vector3,
+  fallbackAxis: THREE.Vector3
+): THREE.Quaternion {
+  const dot = fromUnit.dot(toUnit);
+  if (dot > 0.99999) {
+    return new THREE.Quaternion();
+  }
+  if (dot < -0.9995) {
+    const axis = fallbackAxis.clone();
+    if (axis.lengthSq() < 1e-6) {
+      axis.set(1, 0, 0);
+    } else {
+      axis.normalize();
+    }
+    return new THREE.Quaternion().setFromAxisAngle(axis, Math.PI);
+  }
+  return new THREE.Quaternion().setFromUnitVectors(fromUnit, toUnit);
+}
+
 /**
  * Computes analytical 2-bone Inverse Kinematics in world space for any parent->child joint chain
  * (e.g. Shoulder -> Elbow -> Wrist/Hand, or Hip -> Knee -> Ankle/Foot).
- * Preserves parent transforms and mutates `upperJoint.rotation` and `lowerJoint.rotation`
- * to match the solved local XYZ Euler angles.
+ * Uses minimal-twist swing transport and Euler continuity unwrapping so limbs never
+ * suddenly twist 180 deg backward or suffer gimbal-lock flips across keyframes.
  */
 export function solveTwoBoneIK(
   upperJoint: THREE.Object3D,
   lowerJoint: THREE.Object3D,
   endOrLength: THREE.Object3D | number,
   targetWorldPos: Vec3Tuple,
-  poleWorldHint?: Vec3Tuple
+  poleWorldHint?: Vec3Tuple,
+  options?: TwoBoneIkOptions
 ): TwoBoneIkResult {
   const fallback: TwoBoneIkResult = {
     ok: false,
@@ -57,7 +91,6 @@ export function solveTwoBoneIK(
 
   if (typeof endOrLength === 'number') {
     len2 = Math.max(0.02, Math.abs(endOrLength));
-    // Infer bone2 axis from lowerJoint's first visible child mesh if present (works for horizontal/custom mechanical arms)
     const invLower = new THREE.Matrix4().copy(lowerJoint.matrixWorld).invert();
     const childBox = new THREE.Box3();
     const mBox = new THREE.Box3();
@@ -104,8 +137,8 @@ export function solveTwoBoneIK(
   const target = new THREE.Vector3(targetWorldPos[0], targetWorldPos[1], targetWorldPos[2]);
   const toTarget = target.clone().sub(upperPos);
   const rawDist = toTarget.length();
-  const minReach = Math.abs(len1 - len2) + 0.002;
-  const maxReach = len1 + len2 - 0.002;
+  const minReach = Math.abs(len1 - len2) + 0.005;
+  const maxReach = len1 + len2 - 0.005;
   const dist = Math.max(minReach, Math.min(maxReach, rawDist > 1e-5 ? rawDist : maxReach));
   const unitAT = rawDist > 1e-5 ? toTarget.clone().normalize() : new THREE.Vector3(0, -1, 0);
 
@@ -124,8 +157,8 @@ export function solveTwoBoneIK(
     bendDir.copy(curBone1).addScaledVector(unitAT, -curBone1.dot(unitAT));
   }
   if (bendDir.lengthSq() < 1e-6) {
-    // Fallback bend direction perpendicular to target vector (prefer backward/upward natural elbow)
-    const fallbackAxis = Math.abs(unitAT.z) < 0.9 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0);
+    // Fallback bend direction perpendicular to target vector (natural downward/backward elbow)
+    const fallbackAxis = Math.abs(unitAT.y) < 0.88 ? new THREE.Vector3(0, -1, 0) : new THREE.Vector3(0, 0, -1);
     bendDir.copy(fallbackAxis).addScaledVector(unitAT, -fallbackAxis.dot(unitAT));
   }
   bendDir.normalize();
@@ -143,7 +176,7 @@ export function solveTwoBoneIK(
   const solvedEndWorld = upperPos.clone().addScaledVector(unitAT, dist);
   const lowerDirWorld = solvedEndWorld.clone().sub(solvedElbowWorld).normalize();
 
-  // Compute Upper Joint local rotation in its parent space
+  // Compute Upper Joint local rotation in its parent space using minimal-twist swing transport
   const parentWorldMat = upperJoint.parent ? upperJoint.parent.matrixWorld : new THREE.Matrix4();
   const parentWorldQuat = new THREE.Quaternion();
   const _p = new THREE.Vector3();
@@ -152,26 +185,25 @@ export function solveTwoBoneIK(
   const parentQuatInv = parentWorldQuat.clone().invert();
 
   const upperDirInParent = upperDirWorld.clone().applyQuaternion(parentQuatInv).normalize();
-  const bendDirInParent = bendDir.clone().applyQuaternion(parentQuatInv).normalize();
+  const planeNormalInParent = planeNormal.clone().applyQuaternion(parentQuatInv).normalize();
 
-  // Build orthonormal basis for upperJoint so localBone1Dir maps to upperDirInParent
-  // and keep local twist aligned cleanly with the bend plane
-  const alignQuat1 = new THREE.Quaternion().setFromUnitVectors(localBone1Dir, upperDirInParent);
-  // Stabilize twist around upperDirInParent using current local Z or X reference
-  const refLocal = Math.abs(localBone1Dir.z) < 0.85 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
-  const curTwistAxis = refLocal.clone().applyQuaternion(alignQuat1);
-  const curTwistOrtho = curTwistAxis.clone().addScaledVector(upperDirInParent, -curTwistAxis.dot(upperDirInParent));
-  const desiredTwistOrtho = bendDirInParent.clone().addScaledVector(upperDirInParent, -bendDirInParent.dot(upperDirInParent));
-  let finalUpperQuat = alignQuat1;
-  if (curTwistOrtho.lengthSq() > 1e-6 && desiredTwistOrtho.lengthSq() > 1e-6) {
-    curTwistOrtho.normalize();
-    desiredTwistOrtho.normalize();
-    const twistFix = new THREE.Quaternion().setFromUnitVectors(curTwistOrtho, desiredTwistOrtho);
-    finalUpperQuat = twistFix.multiply(alignQuat1);
+  const prevUpperRef: Vec3Tuple = options?.upperRefEuler ?? [
+    upperJoint.rotation.x,
+    upperJoint.rotation.y,
+    upperJoint.rotation.z,
+  ];
+  const prevUpperQuat = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(prevUpperRef[0], prevUpperRef[1], prevUpperRef[2], 'XYZ')
+  );
+  const curDirInParent = localBone1Dir.clone().applyQuaternion(prevUpperQuat).normalize();
+  const swingUpper = safeSwingQuaternion(curDirInParent, upperDirInParent, planeNormalInParent);
+  const finalUpperQuat = swingUpper.multiply(prevUpperQuat);
+
+  let upperEuler = quatToClosestEuler(finalUpperQuat, prevUpperRef);
+  if (options?.upperLimits) {
+    upperEuler = clampRotationToLimits(upperEuler, options.upperLimits);
   }
-
-  const upperEuler = new THREE.Euler().setFromQuaternion(finalUpperQuat, 'XYZ');
-  upperJoint.rotation.set(upperEuler.x, upperEuler.y, upperEuler.z);
+  upperJoint.rotation.set(upperEuler[0], upperEuler[1], upperEuler[2]);
   upperJoint.updateWorldMatrix(true, false);
 
   // Compute Lower Joint local rotation in upperJoint's updated world space
@@ -179,13 +211,28 @@ export function solveTwoBoneIK(
   upperJoint.matrixWorld.decompose(_p, upperWorldQuat, _s);
   const upperQuatInv = upperWorldQuat.clone().invert();
   const lowerDirInUpper = lowerDirWorld.clone().applyQuaternion(upperQuatInv).normalize();
+  const planeNormalInUpper = planeNormal.clone().applyQuaternion(upperQuatInv).normalize();
 
-  const lowerQuat = new THREE.Quaternion().setFromUnitVectors(localBone2Dir, lowerDirInUpper);
-  const lowerEuler = new THREE.Euler().setFromQuaternion(lowerQuat, 'XYZ');
-  lowerJoint.rotation.set(lowerEuler.x, lowerEuler.y, lowerEuler.z);
+  const prevLowerRef: Vec3Tuple = options?.lowerRefEuler ?? [
+    lowerJoint.rotation.x,
+    lowerJoint.rotation.y,
+    lowerJoint.rotation.z,
+  ];
+  const prevLowerQuat = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(prevLowerRef[0], prevLowerRef[1], prevLowerRef[2], 'XYZ')
+  );
+  const curDir2InUpper = localBone2Dir.clone().applyQuaternion(prevLowerQuat).normalize();
+  const swingLower = safeSwingQuaternion(curDir2InUpper, lowerDirInUpper, planeNormalInUpper);
+  const finalLowerQuat = swingLower.multiply(prevLowerQuat);
+
+  let lowerEuler = quatToClosestEuler(finalLowerQuat, prevLowerRef);
+  if (options?.lowerLimits) {
+    lowerEuler = clampRotationToLimits(lowerEuler, options.lowerLimits);
+  }
+  lowerJoint.rotation.set(lowerEuler[0], lowerEuler[1], lowerEuler[2]);
   lowerJoint.updateWorldMatrix(true, true);
 
-  let actualEndWorld = new THREE.Vector3();
+  const actualEndWorld = new THREE.Vector3();
   if (endObj) {
     endObj.getWorldPosition(actualEndWorld);
   } else {
@@ -203,12 +250,14 @@ export function solveTwoBoneIK(
 }
 
 /**
- * Rotates `obj` in its parent's frame so its `localForwardAxis` points directly toward `targetWorldPos`.
+ * Rotates `obj` in its parent's frame so its `localForwardAxis` points directly toward `targetWorldPos`,
+ * preserving twist & Euler continuity relative to `obj`'s current rotation.
  */
 export function aimObjectAxisAtWorld(
   obj: THREE.Object3D,
   targetWorldPos: Vec3Tuple,
-  localForwardAxis: Vec3Tuple = [0, 0, 1]
+  localForwardAxis: Vec3Tuple = [0, 0, 1],
+  refEuler?: Vec3Tuple
 ): Vec3Tuple {
   obj.parent?.updateWorldMatrix(true, false);
   obj.updateWorldMatrix(true, false);
@@ -233,9 +282,16 @@ export function aimObjectAxisAtWorld(
   if (fwd.lengthSq() < 1e-8) fwd.set(0, 0, 1);
   fwd.normalize();
 
-  const q = new THREE.Quaternion().setFromUnitVectors(fwd, dirLocal);
-  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
-  obj.rotation.set(e.x, e.y, e.z);
+  const ref: Vec3Tuple = refEuler ?? [obj.rotation.x, obj.rotation.y, obj.rotation.z];
+  const prevQuat = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(ref[0], ref[1], ref[2], 'XYZ')
+  );
+  const curFwd = fwd.clone().applyQuaternion(prevQuat).normalize();
+  const fallbackAxis = Math.abs(curFwd.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  const swing = safeSwingQuaternion(curFwd, dirLocal, fallbackAxis);
+  const q = swing.multiply(prevQuat);
+  const solved = quatToClosestEuler(q, ref);
+  obj.rotation.set(solved[0], solved[1], solved[2]);
   obj.updateWorldMatrix(true, true);
-  return [round4(obj.rotation.x), round4(obj.rotation.y), round4(obj.rotation.z)];
+  return solved;
 }

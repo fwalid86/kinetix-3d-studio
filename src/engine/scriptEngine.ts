@@ -89,6 +89,16 @@ import {
   solveTwoBoneIK,
 } from './ikRigging';
 import {
+  JointRotationLimits,
+  inferArticulatedJointLimits,
+  inferLocalBoneDirection,
+  isContinuousSpinNode,
+  isSingleAxisSpinSegment,
+  runAnimationSanityDiagnostics,
+  sanitizeAllArticulatedNodeAnimations,
+  sanitizeJointRotation,
+} from './jointConstraints';
+import {
   Point2D,
   SketchBuildMode,
   SketchBuildOptions,
@@ -163,6 +173,8 @@ export interface ScriptAddOptions {
   lookAtTarget?: string | ScriptNodeHandle | null;
   pivotOffset?: Vec3Tuple;
   pivotAnchor?: PivotAnchorMode;
+  jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
+  limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
   cameraTarget?: Vec3Tuple;
   cameraFov?: number;
   characterAction?: CharacterActionId;
@@ -303,6 +315,7 @@ export interface ScriptNodeHandle {
   ) => ScriptNodeHandle;
   setLookAt: (target: string | ScriptNodeHandle | null) => ScriptNodeHandle;
   shiftPivot: (mode: PivotAnchorMode | Vec3Tuple) => ScriptNodeHandle;
+  setJointLimits: (limits: { min?: Vec3Tuple; max?: Vec3Tuple } | null) => ScriptNodeHandle;
   setAction: (action: CharacterActionId, speed?: number) => ScriptNodeHandle;
   setCamera: (target: Vec3Tuple, fov?: number) => ScriptNodeHandle;
   keyframe: (time: number, opts?: ScriptKeyframeOptions) => ScriptNodeHandle;
@@ -907,7 +920,7 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'kx.addCounter(label, start, end, opts?)', desc: 'Tambah Counter Angka Animasi' },
   { sig: 'kx.addFlowArrow({ length, color, style, speed, label })', desc: 'Tambah Panah Alur Animasi (chevron/dots/dashed)' },
   { sig: 'kx.addPieChart(title, slices?, opts?)', desc: 'Tambah Diagram Lingkar Animasi (Pie/Donut + sorot tiap bagian)' },
-  { sig: 'kx.group(name, [obj1, obj2, ...], { pivot? }) / kx.addJoint(name, parent, [x,y,z]) / kx.ungroup(group)', desc: 'Kelompokkan, buat engsel/sendi artikulasi, atau pisahkan grup' },
+  { sig: 'kx.group(name, [obj1, obj2, ...], { pivot? }) / kx.addJoint(name, parent, [x,y,z], { limits? }) / kx.ungroup(group)', desc: 'Kelompokkan, buat engsel/sendi artikulasi (dengan batas sudut opsional), atau pisahkan grup' },
   { sig: 'kx.duplicate(target, offset?, newName?) / obj.duplicate(offset?, newName?)', desc: 'Duplikat objek beserta child & keyframe-nya' },
   { sig: 'obj.setPosition(x,y,z) / setWorldPosition(x,y,z) / setRotation / setScale', desc: 'Ubah transform lokal atau dunia secara fluent (chaining)' },
   { sig: 'obj.placeOnFloor(y?) / obj.placeOnTopOf(target, gap?) / obj.placeOnSurface(target, x?, z?, gap?) / obj.placeNextTo(target, side?, gap?) / obj.alignWith(target, axis?, mode?)', desc: 'Tempelkan posisi objek presisi berdasar bounding box 3D & raycast permukaan' },
@@ -919,7 +932,7 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: "obj.projectUv('box'|'planar_xy'|'planar_xz'|'cylindrical'|'spherical') / obj.packUv() / obj.fitUv()", desc: 'Unwrap, rapikan pulau UV & fit ke area 0..1' },
   { sig: "obj.paintFill('#hex') / obj.paintStroke(u0,v0,u1,v1, { color, radius, mode }) / obj.paintReset()", desc: 'Lukis langsung ke tekstur UV objek' },
   { sig: 'obj.applyGeometryNodes(cfgOrPreset)', desc: 'Terapkan graph Geometry Nodes ke mesh objek ini' },
-  { sig: 'obj.setLookAt(targetOrNull) / obj.shiftPivot("top"|"bottom"|"center"|"left"|"right"|"front"|"back"|[x,y,z])', desc: 'Arahkan (+Z) menatap target & pindah engsel/pivot' },
+  { sig: 'obj.setLookAt(targetOrNull) / obj.shiftPivot("top"|"bottom"|"center"|"left"|"right"|"front"|"back"|[x,y,z]) / obj.setJointLimits({ min, max })', desc: 'Arahkan (+Z) menatap target, pindah engsel/pivot, & batasi sudut rotasi sendi' },
   { sig: "obj.connectTo(target, myAnchor?, targetAnchor?, gap?, offset?)", desc: 'Tempelkan sisi/titik jangkar (top/bottom/front/back/left/right) objek ini ke objek lain tanpa celah' },
   { sig: "obj.addSocket(name, localPos, localRot?) / obj.attachToSocket(target, socket, offset?, rot?) / obj.attachToHand(human, 'right'|'left', offset?, rot?)", desc: 'Buat socket kustom & tempelkan anak ke socket objek manapun (top/bottom/front/handR/nama sub-part)' },
   { sig: 'kx.solveIK(upperJoint, lowerJoint, endOrLen, targetWorld, poleHint?, opts?) / obj.aimAtWorld(targetWorld, fwdAxis?, opts?)', desc: 'Hitung rotasi sendi 2-tulang (lengan robot/ekskavator/kaki/manusia) & arahkan prop tepat ke target' },
@@ -967,6 +980,26 @@ export function executeStudioScript(
   }));
   let workingSelected: string[] = [...host.selectedIds];
   let currentDuration = Math.max(1, Number(host.duration) || 8);
+
+  const normalizeJointLimits = (
+    raw?: { min?: Vec3Tuple; max?: Vec3Tuple } | null
+  ): JointRotationLimits | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const minV = toVec3(raw.min, [-Math.PI, -Math.PI, -Math.PI]);
+    const maxV = toVec3(raw.max, [Math.PI, Math.PI, Math.PI]);
+    return {
+      min: [
+        Math.min(minV[0], maxV[0]),
+        Math.min(minV[1], maxV[1]),
+        Math.min(minV[2], maxV[2]),
+      ],
+      max: [
+        Math.max(minV[0], maxV[0]),
+        Math.max(minV[1], maxV[1]),
+        Math.max(minV[2], maxV[2]),
+      ],
+    };
+  };
 
   const findNode = (idOrName: string): SceneNodeMeta | undefined => {
     const exactId = workingNodes.find((n) => n.id === idOrName);
@@ -1031,6 +1064,14 @@ export function executeStudioScript(
         Number((baseRot[1] + dr[1]).toFixed(4)),
         Number((baseRot[2] + dr[2]).toFixed(4)),
       ];
+    }
+
+    if (
+      !isSingleAxisSpinSegment(baseRot, resolvedRot) &&
+      !isContinuousSpinNode(node)
+    ) {
+      const localBoneDir = inferLocalBoneDirection(host.getObject(id));
+      resolvedRot = sanitizeJointRotation(resolvedRot, node, baseRot, localBoneDir);
     }
 
     const kf: Keyframe = {
@@ -1275,7 +1316,11 @@ export function executeStudioScript(
       setRotation(x, y, z) {
         const node = workingNodes.find((n) => n.id === id);
         const obj = host.getObject(id);
-        const rot = toVec3([x, y, z], node?.rotation ?? [0, 0, 0]);
+        const rawRot = toVec3([x, y, z], node?.rotation ?? [0, 0, 0]);
+        const rot =
+          node && !isContinuousSpinNode(node)
+            ? sanitizeJointRotation(rawRot, node, undefined, inferLocalBoneDirection(obj))
+            : rawRot;
         if (node) node.rotation = rot;
         if (obj) {
           obj.rotation.set(rot[0], rot[1], rot[2]);
@@ -1516,6 +1561,13 @@ export function executeStudioScript(
               }));
             }
           }
+        }
+        return handle;
+      },
+      setJointLimits(limits) {
+        const node = workingNodes.find((n) => n.id === id);
+        if (node) {
+          node.jointLimits = normalizeJointLimits(limits);
         }
         return handle;
       },
@@ -1808,6 +1860,7 @@ export function executeStudioScript(
       characterSpeed: assetKey === 'realistic_human' ? opts.characterSpeed ?? 1 : undefined,
       lipSyncEnabled: assetKey === 'realistic_human' ? Boolean(opts.lipSyncEnabled) : undefined,
       smoothPath: opts.smoothPath ? true : undefined,
+      jointLimits: normalizeJointLimits(opts.jointLimits ?? opts.limits),
       customCallout,
       customCounter,
       customFlowArrow,
@@ -2105,6 +2158,7 @@ export function executeStudioScript(
       material: matCfg,
       keyframes: [],
       smoothPath: opts.smoothPath ? true : undefined,
+      jointLimits: normalizeJointLimits(opts.jointLimits ?? opts.limits),
     };
     if (opts.pivotOffset) {
       const pv = toVec3(opts.pivotOffset, [0, 0, 0]);
@@ -2516,12 +2570,16 @@ export function executeStudioScript(
             position?: Vec3Tuple;
             localPosition?: Vec3Tuple;
             rotation?: Vec3Tuple;
+            limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
+            jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
             visible?: boolean;
             locked?: boolean;
           },
       positionArg?: Vec3Tuple,
       optsArg?: {
         rotation?: Vec3Tuple;
+        limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
+        jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
         visible?: boolean;
         locked?: boolean;
       }
@@ -2540,6 +2598,8 @@ export function executeStudioScript(
             position?: Vec3Tuple;
             localPosition?: Vec3Tuple;
             rotation?: Vec3Tuple;
+            limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
+            jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
             visible?: boolean;
             locked?: boolean;
           })
@@ -2552,6 +2612,9 @@ export function executeStudioScript(
         [0, 0, 0]
       );
       const rot = toVec3(optsArg?.rotation ?? objOpts?.rotation, [0, 0, 0]);
+      const jointLimits = normalizeJointLimits(
+        optsArg?.jointLimits ?? optsArg?.limits ?? objOpts?.jointLimits ?? objOpts?.limits
+      );
       const visible = optsArg?.visible ?? objOpts?.visible ?? true;
       const locked = optsArg?.locked ?? objOpts?.locked ?? false;
 
@@ -2576,6 +2639,7 @@ export function executeStudioScript(
         scale: [1, 1, 1],
         material: { ...DEFAULT_MATERIAL_CONFIG },
         keyframes: [],
+        jointLimits,
       };
       workingNodes.push(node);
       createdCount += 1;
@@ -2634,9 +2698,26 @@ export function executeStudioScript(
         if (endObj) resolvedEnd = endObj;
       }
 
+      const getRefEulerForTime = (n: SceneNodeMeta, t?: number): Vec3Tuple => {
+        if (typeof t === 'number' && Number.isFinite(t) && n.keyframes.length > 0) {
+          const prev = [...n.keyframes]
+            .filter((k) => k.time < t - 0.009 && Array.isArray(k.rotation))
+            .sort((a, b) => a.time - b.time);
+          if (prev.length > 0 && prev[prev.length - 1].rotation) {
+            return [...prev[prev.length - 1].rotation!] as Vec3Tuple;
+          }
+        }
+        return [...n.rotation] as Vec3Tuple;
+      };
+
       const target = toVec3(targetWorldPos, [0, 0, 0]);
       const pole = poleWorldHint ? toVec3(poleWorldHint, [0, 0, -1]) : undefined;
-      const res = solveTwoBoneIK(upperObj, lowerObj, resolvedEnd, target, pole);
+      const res = solveTwoBoneIK(upperObj, lowerObj, resolvedEnd, target, pole, {
+        upperRefEuler: getRefEulerForTime(upperNode, opts.keyframeTime),
+        lowerRefEuler: getRefEulerForTime(lowerNode, opts.keyframeTime),
+        upperLimits: inferArticulatedJointLimits(upperNode) ?? undefined,
+        lowerLimits: inferArticulatedJointLimits(lowerNode) ?? undefined,
+      });
 
       if (res.ok) {
         if (typeof opts.keyframeTime === 'number' && Number.isFinite(opts.keyframeTime)) {
@@ -3036,7 +3117,12 @@ export function executeStudioScript(
       return res;
     },
     checkSpatialIssues() {
-      return runSpatialIntegrityDiagnostics(workingNodes, (id) => host.getObject(id));
+      return [
+        ...runSpatialIntegrityDiagnostics(workingNodes, (id) => host.getObject(id)),
+        ...runAnimationSanityDiagnostics(workingNodes, currentDuration, (id) =>
+          host.getObject(id)
+        ),
+      ];
     },
     deg(degrees: number) {
       return (degrees * Math.PI) / 180;
@@ -3188,6 +3274,14 @@ export function executeStudioScript(
       undefined,
       undefined
     );
+
+    sanitizeAllArticulatedNodeAnimations(workingNodes, (id) => host.getObject(id));
+    for (const n of workingNodes) {
+      const obj = host.getObject(n.id);
+      if (obj && n.kind !== 'camera') {
+        obj.rotation.set(n.rotation[0], n.rotation[1], n.rotation[2]);
+      }
+    }
 
     host.commitNodes(workingNodes, workingSelected);
     host.requestRender();

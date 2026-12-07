@@ -281,6 +281,11 @@ import {
   runSpatialIntegrityDiagnostics,
   setObjectWorldPosition,
 } from './engine/spatialPlacement';
+import {
+  JointRotationLimits,
+  runAnimationSanityDiagnostics,
+  sanitizeAllArticulatedNodeAnimations,
+} from './engine/jointConstraints';
 import { buildAiProjectSceneContext } from './engine/projectSpatialContext';
 
 function makeId(prefix = 'node') {
@@ -2763,10 +2768,21 @@ export default function App() {
             nextKfs = shiftKeyframesDelta(nextKfs, oldPos, nextPos);
           }
 
+          let nextJointLimits: JointRotationLimits | undefined = n.jointLimits;
+          if (match.jointLimits && typeof match.jointLimits === 'object') {
+            const jMin = sanitizeVec3(match.jointLimits.min, [-Math.PI, -Math.PI, -Math.PI]);
+            const jMax = sanitizeVec3(match.jointLimits.max, [Math.PI, Math.PI, Math.PI]);
+            nextJointLimits = {
+              min: [Math.min(jMin[0], jMax[0]), Math.min(jMin[1], jMax[1]), Math.min(jMin[2], jMax[2])],
+              max: [Math.max(jMin[0], jMax[0]), Math.max(jMin[1], jMax[1]), Math.max(jMin[2], jMax[2])],
+            };
+          }
+
           const updated: SceneNodeMeta = {
             ...n,
             name: typeof match.name === 'string' && match.name.trim() ? match.name.trim() : n.name,
             pivotOffset: nextPivotOffset,
+            jointLimits: nextJointLimits,
             visible: typeof match.visible === 'boolean' ? match.visible : n.visible,
             locked: typeof match.locked === 'boolean' ? match.locked : n.locked,
             smoothPath: typeof match.smoothPath === 'boolean' ? match.smoothPath : n.smoothPath,
@@ -2992,6 +3008,16 @@ export default function App() {
           const isCam = built.kind === 'camera';
           const isHuman = built.assetKey === 'realistic_human';
 
+          let spawnJointLimits: JointRotationLimits | undefined;
+          if (spec.jointLimits && typeof spec.jointLimits === 'object') {
+            const jMin = sanitizeVec3(spec.jointLimits.min, [-Math.PI, -Math.PI, -Math.PI]);
+            const jMax = sanitizeVec3(spec.jointLimits.max, [Math.PI, Math.PI, Math.PI]);
+            spawnJointLimits = {
+              min: [Math.min(jMin[0], jMax[0]), Math.min(jMin[1], jMax[1]), Math.min(jMin[2], jMax[2])],
+              max: [Math.max(jMin[0], jMax[0]), Math.max(jMin[1], jMax[1]), Math.max(jMin[2], jMax[2])],
+            };
+          }
+
           const newNode: SceneNodeMeta = {
             id,
             name: (spec.name || built.assetKey).slice(0, 60),
@@ -2999,6 +3025,7 @@ export default function App() {
             assetKey: built.assetKey,
             parentSocket: spec.parentSocket,
             pivotOffset,
+            jointLimits: spawnJointLimits,
             smoothPath: spec.smoothPath ? true : undefined,
             visible: true,
             locked: Boolean(spec.locked),
@@ -3633,6 +3660,14 @@ export default function App() {
         setSelectedVertexIds([]);
       }
 
+      sanitizeAllArticulatedNodeAnimations(workingNodes, (id) => vp.getObject(id));
+      for (const wn of workingNodes) {
+        const wObj = vp.getObject(wn.id);
+        if (wObj && wn.kind !== 'camera') {
+          wObj.rotation.set(wn.rotation[0], wn.rotation[1], wn.rotation[2]);
+        }
+      }
+
       nodesRef.current = workingNodes;
       setNodes(workingNodes);
 
@@ -3886,9 +3921,18 @@ export default function App() {
               window.requestAnimationFrame(() => window.setTimeout(resolve, 80))
             )
           );
-          const diagnostics = runSpatialIntegrityDiagnostics(nodesRef.current, (id) =>
-            viewportRef.current?.getObject(id)
-          );
+          const activeDurForQa =
+            typeof plan.duration === 'number' && Number.isFinite(plan.duration)
+              ? Math.max(1, Math.min(180, plan.duration))
+              : duration;
+          const diagnostics = [
+            ...runSpatialIntegrityDiagnostics(nodesRef.current, (id) =>
+              viewportRef.current?.getObject(id)
+            ),
+            ...runAnimationSanityDiagnostics(nodesRef.current, activeDurForQa, (id) =>
+              viewportRef.current?.getObject(id)
+            ),
+          ].slice(0, 12);
           const shouldVerify =
             Boolean(plan.scriptCode?.trim()) ||
             (plan.spawnObjects?.length ?? 0) >= 1 ||
