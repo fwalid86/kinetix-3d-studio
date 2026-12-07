@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   AudioClip,
+  BlenderWorkspaceId,
   CameraViewMode,
   CompositingConfig,
   DEFAULT_COMPOSITING_CONFIG,
@@ -13,6 +14,7 @@ import {
   SceneLightingConfig,
   SceneNodeMeta,
   ScreenPreviewId,
+  StudioMode,
   StudioPluginDefinition,
   SubtitleConfig,
   SubtitleCue,
@@ -449,6 +451,95 @@ export function loadAutosaveDraft(): KinetixProjectData | null {
 export function clearAutosaveDraft(): void {
   try {
     localStorage.removeItem(AUTOSAVE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+const ACTIVE_SESSION_KEY = 'kinetix3d_active_session_v1';
+
+export interface ActiveSessionState {
+  version: 1;
+  inEditor: boolean;
+  sampleId?: string;
+  savedProjectId?: string;
+  projectTitle?: string;
+  activeWorkspace?: BlenderWorkspaceId;
+  studioMode?: StudioMode;
+  currentTime?: number;
+  selectedId?: string | null;
+  showMotionPath?: boolean;
+  showSafeZone?: boolean;
+  project?: KinetixProjectData;
+  updatedAt: string;
+}
+
+export function saveActiveSessionState(session: ActiveSessionState): boolean {
+  try {
+    localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(session));
+    return true;
+  } catch {
+    // Tier 2 fallback: strip heavy base64 audioClips/storyboard audio if storage quota is tight
+    if (session.project) {
+      try {
+        const trimmedSession: ActiveSessionState = {
+          ...session,
+          project: {
+            ...session.project,
+            audioClips: [],
+            storyboardScenes: session.project.storyboardScenes?.map((sc) => ({
+              ...sc,
+              audioClips: [],
+            })),
+          },
+        };
+        localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(trimmedSession));
+        return true;
+      } catch {
+        // Tier 3 fallback: metadata pointer only (recovers sample project or saved project by ID)
+        try {
+          const metaOnly: ActiveSessionState = {
+            version: 1,
+            inEditor: session.inEditor,
+            sampleId: session.sampleId,
+            savedProjectId: session.savedProjectId,
+            projectTitle: session.projectTitle,
+            activeWorkspace: session.activeWorkspace,
+            studioMode: session.studioMode,
+            currentTime: session.currentTime,
+            selectedId: session.selectedId,
+            showMotionPath: session.showMotionPath,
+            showSafeZone: session.showSafeZone,
+            updatedAt: session.updatedAt,
+          };
+          localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(metaOnly));
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
+  }
+}
+
+export function loadActiveSessionState(): ActiveSessionState | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveSessionState> | null;
+    if (!parsed || parsed.version !== 1 || typeof parsed.inEditor !== 'boolean') {
+      return null;
+    }
+    return parsed as ActiveSessionState;
+  } catch {
+    return null;
+  }
+}
+
+export function clearActiveSessionState(): void {
+  try {
+    localStorage.removeItem(ACTIVE_SESSION_KEY);
   } catch {
     // ignore
   }

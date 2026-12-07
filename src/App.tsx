@@ -166,15 +166,18 @@ import {
   updatePieChart3DAtTime,
 } from './engine/explainerWidgets';
 import {
+  ActiveSessionState,
   KinetixProjectData,
   StoryboardSceneRecord,
   clearAutosaveDraft,
   deleteProjectFromBrowserStorage,
   downloadProjectJson,
+  loadActiveSessionState,
   loadAutosaveDraft,
   loadSavedProjectsList,
   parseProjectJsonText,
   rebuildObjectFromProjectNode,
+  saveActiveSessionState,
   saveAutosaveDraft,
   saveProjectToBrowserStorage,
   serializeObjectParts,
@@ -471,11 +474,18 @@ export default function App() {
   stagedMaterialNodeIdsRef.current = stagedMaterialNodeIds;
 
   // Modals, Saved Projects & Toast Feedback
+  const initialSessionRef = useRef<ActiveSessionState | null | undefined>(undefined);
+  if (initialSessionRef.current === undefined) {
+    initialSessionRef.current = loadActiveSessionState();
+  }
+  const hasRestoredInitialSessionRef = useRef<boolean>(false);
   const [currentProjectId, setCurrentProjectId] = useState<string>(() => makeId('proj'));
   const [currentProjectTitle, setCurrentProjectTitle] = useState('Workspace Kosong');
   const [savedProjects, setSavedProjects] = useState<KinetixProjectData[]>(() => loadSavedProjectsList());
   const [autosaveDraft, setAutosaveDraft] = useState<KinetixProjectData | null>(() => loadAutosaveDraft());
-  const [showHomeScreen, setShowHomeScreen] = useState(true);
+  const [showHomeScreen, setShowHomeScreen] = useState<boolean>(
+    () => !(initialSessionRef.current?.inEditor)
+  );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [projectModalTab, setProjectModalTab] = useState<ProjectModalTab>('load');
@@ -4163,7 +4173,20 @@ export default function App() {
   );
 
   const handleLoadProjectData = useCallback(
-    (data: KinetixProjectData) => {
+    (
+      data: KinetixProjectData,
+      opts?: {
+        autoPlay?: boolean;
+        restoreSampleId?: string;
+        restoreWorkspace?: BlenderWorkspaceId;
+        restoreStudioMode?: StudioMode;
+        restoreTime?: number;
+        restoreSelectedId?: string | null;
+        restoreShowMotionPath?: boolean;
+        restoreShowSafeZone?: boolean;
+        quietToast?: boolean;
+      }
+    ) => {
       const vp = viewportRef.current;
       if (!vp) return;
       const loadSeq = ++sampleLoadSeqRef.current;
@@ -4233,12 +4256,35 @@ export default function App() {
         if (m.kind === 'camera') camId = m.id;
       });
 
+      const restoredIdSet = new Set(restoredNodes.map((n) => n.id));
+      restoredNodes.forEach((m) => {
+        if (m.parentId && restoredIdSet.has(m.parentId)) {
+          vp.setObjectParent(m.id, m.parentId, false);
+        }
+      });
+
+      const nextSelected =
+        opts?.restoreSelectedId && restoredIdSet.has(opts.restoreSelectedId)
+          ? opts.restoreSelectedId
+          : restoredNodes[0]?.id || null;
+      const nextSampleId: SampleProjectId =
+        opts?.restoreSampleId &&
+        opts.restoreSampleId !== 'custom_project' &&
+        SAMPLE_PROJECTS.some((p) => p.id === opts.restoreSampleId)
+          ? (opts.restoreSampleId as SampleProjectId)
+          : 'custom_project';
+      const targetDur = data.duration || 8;
+      const targetTime =
+        typeof opts?.restoreTime === 'number' && Number.isFinite(opts.restoreTime)
+          ? Math.max(0, Math.min(targetDur, opts.restoreTime))
+          : 0;
+
       setNodes(restoredNodes);
-      setSelectedId(restoredNodes[0]?.id || null);
+      setSelectedId(nextSelected);
       setCurrentProjectId(data.id || makeId('proj'));
       setCurrentProjectTitle(data.title);
       const restoredEnv: EnvironmentPreset = normalizeEnvironmentPreset(data.environmentPreset, 'studio_dark');
-      setActiveSampleId('custom_project');
+      setActiveSampleId(nextSampleId);
       setEnvironmentPreset(restoredEnv);
       setLightingConfig(sanitizeLightingConfig(data.lightingConfig, restoredEnv));
       setShowGrid(
@@ -4246,14 +4292,23 @@ export default function App() {
           ? data.showGrid
           : restoredEnv === 'studio_dark' || restoredEnv === 'studio_light'
       );
+      if (typeof opts?.restoreShowMotionPath === 'boolean') {
+        setShowMotionPath(opts.restoreShowMotionPath);
+      }
+      if (typeof opts?.restoreShowSafeZone === 'boolean') {
+        setShowSafeZone(opts.restoreShowSafeZone);
+      }
       if (data.screenPreview) {
         setScreenPreview(data.screenPreview);
       }
-      setStudioMode('animate');
+      if (opts?.restoreWorkspace) {
+        setActiveWorkspace(opts.restoreWorkspace);
+      }
+      setStudioMode(opts?.restoreStudioMode ?? 'animate');
       setSelectedFaceIndices([]);
       setSelectedVertexIds([]);
-      setDuration(data.duration || 8);
-      setCurrentTime(0);
+      setDuration(targetDur);
+      setCurrentTime(targetTime);
       setAudioClips(Array.isArray(data.audioClips) ? data.audioClips : []);
       setSubtitles(Array.isArray(data.subtitles) ? data.subtitles : []);
       setSubtitleConfig(
@@ -4275,15 +4330,21 @@ export default function App() {
       setActiveStoryboardSceneId(data.activeStoryboardSceneId ?? null);
       setStoryboardPlayingAll(false);
       setCameraViewMode(data.cameraViewMode || (camId ? 'director' : 'orbit'));
-      setIsPlaying(true);
-      runProjectLoadProgress(
-        loadSeq,
-        data.title,
-        restoredNodes.length,
-        data.duration || 8,
-        pendingGlbTasks
+      setIsPlaying(opts?.autoPlay ?? true);
+      if (!(opts?.quietToast && restoredNodes.length === 0)) {
+        runProjectLoadProgress(
+          loadSeq,
+          data.title,
+          restoredNodes.length,
+          targetDur,
+          pendingGlbTasks
+        );
+      }
+      showToast(
+        opts?.quietToast
+          ? `Melanjutkan project "${data.title}"`
+          : `Project "${data.title}" berhasil dimuat!`
       );
-      showToast(`Project "${data.title}" berhasil dimuat!`);
     },
     [plugins, webglCaps, showToast, runProjectLoadProgress]
   );
@@ -4640,6 +4701,149 @@ export default function App() {
     }, 45000);
     return () => window.clearInterval(timer);
   }, [buildCurrentProjectData, currentProjectTitle]);
+
+  // Restore active project session automatically when the user reloads the page inside an active project
+  useEffect(() => {
+    const session = initialSessionRef.current;
+    if (!session || !session.inEditor) {
+      hasRestoredInitialSessionRef.current = true;
+      return;
+    }
+
+    let cancelled = false;
+    let rafId = 0;
+
+    const restoreSession = () => {
+      if (cancelled) return;
+      if (!viewportRef.current) {
+        rafId = window.requestAnimationFrame(restoreSession);
+        return;
+      }
+
+      if (session.project) {
+        handleLoadProjectData(session.project, {
+          autoPlay: false,
+          restoreSampleId: session.sampleId,
+          restoreWorkspace: session.activeWorkspace,
+          restoreStudioMode: session.studioMode,
+          restoreTime: session.currentTime,
+          restoreSelectedId: session.selectedId,
+          restoreShowMotionPath: session.showMotionPath,
+          restoreShowSafeZone: session.showSafeZone,
+          quietToast: true,
+        });
+      } else if (session.savedProjectId) {
+        const found = loadSavedProjectsList().find((p) => p.id === session.savedProjectId);
+        if (found) {
+          handleLoadProjectData(found, {
+            autoPlay: false,
+            restoreWorkspace: session.activeWorkspace,
+            restoreStudioMode: session.studioMode,
+            restoreTime: session.currentTime,
+            restoreSelectedId: session.selectedId,
+            restoreShowMotionPath: session.showMotionPath,
+            restoreShowSafeZone: session.showSafeZone,
+            quietToast: true,
+          });
+        } else if (
+          session.sampleId &&
+          session.sampleId !== 'custom_project' &&
+          SAMPLE_PROJECTS.some((p) => p.id === session.sampleId)
+        ) {
+          loadSampleProject(session.sampleId as SampleProjectId);
+          setIsPlaying(false);
+          if (session.activeWorkspace) setActiveWorkspace(session.activeWorkspace);
+        }
+      } else if (
+        session.sampleId &&
+        session.sampleId !== 'custom_project' &&
+        SAMPLE_PROJECTS.some((p) => p.id === session.sampleId)
+      ) {
+        loadSampleProject(session.sampleId as SampleProjectId);
+        setIsPlaying(false);
+        if (session.activeWorkspace) setActiveWorkspace(session.activeWorkspace);
+      } else if (session.projectTitle) {
+        setCurrentProjectTitle(session.projectTitle);
+        if (session.activeWorkspace) setActiveWorkspace(session.activeWorkspace);
+        if (session.studioMode) setStudioMode(session.studioMode);
+      }
+
+      hasRestoredInitialSessionRef.current = true;
+    };
+
+    restoreSession();
+
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+    // Run once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const persistActiveSessionNow = useCallback(() => {
+    if (!hasRestoredInitialSessionRef.current) return;
+    const payload: ActiveSessionState = {
+      version: 1,
+      inEditor: !showHomeScreen,
+      sampleId: activeSampleId,
+      savedProjectId: savedProjects.some((p) => p.id === currentProjectId)
+        ? currentProjectId
+        : undefined,
+      projectTitle: currentProjectTitle,
+      activeWorkspace,
+      studioMode,
+      currentTime: currentTimeRef.current,
+      selectedId,
+      showMotionPath,
+      showSafeZone,
+      project: buildCurrentProjectData(currentProjectTitle),
+      updatedAt: new Date().toISOString(),
+    };
+    saveActiveSessionState(payload);
+  }, [
+    showHomeScreen,
+    activeSampleId,
+    savedProjects,
+    currentProjectId,
+    currentProjectTitle,
+    activeWorkspace,
+    studioMode,
+    selectedId,
+    showMotionPath,
+    showSafeZone,
+    buildCurrentProjectData,
+  ]);
+
+  const persistActiveSessionRef = useRef<() => void>(() => {});
+  persistActiveSessionRef.current = persistActiveSessionNow;
+
+  // Debounced background sync of active project session
+  useEffect(() => {
+    if (!hasRestoredInitialSessionRef.current) return;
+    const timer = window.setTimeout(() => {
+      persistActiveSessionRef.current();
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [persistActiveSessionNow]);
+
+  // Synchronous flush right before browser reload / tab close / background
+  useEffect(() => {
+    const flush = () => {
+      persistActiveSessionRef.current();
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('beforeunload', flush);
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.removeEventListener('beforeunload', flush);
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, []);
 
   const handleSceneUndo = useCallback(() => {
     const undoStack = sceneUndoStackRef.current;
