@@ -1044,13 +1044,27 @@ export function executeStudioScript(
     workingSelected = workingSelected.filter((sid) => !toRemove.has(sid));
   };
 
-  const applyPositionWithKeyframeShift = (id: string, nextLocalPos: Vec3Tuple) => {
+  const applyPositionWithKeyframeShift = (
+    id: string,
+    nextLocalPos: Vec3Tuple,
+    prevLiveLocal?: Vec3Tuple
+  ) => {
     const node = workingNodes.find((n) => n.id === id);
     if (!node) return;
-    const dx = nextLocalPos[0] - node.position[0];
-    const dy = nextLocalPos[1] - node.position[1];
-    const dz = nextLocalPos[2] - node.position[2];
-    node.position = nextLocalPos;
+    const basePrev =
+      prevLiveLocal && node.keyframes.length > 0 ? prevLiveLocal : node.position;
+    const dx = nextLocalPos[0] - basePrev[0];
+    const dy = nextLocalPos[1] - basePrev[1];
+    const dz = nextLocalPos[2] - basePrev[2];
+    if (prevLiveLocal && node.keyframes.length > 0) {
+      node.position = [
+        Number((node.position[0] + dx).toFixed(3)),
+        Number((node.position[1] + dy).toFixed(3)),
+        Number((node.position[2] + dz).toFixed(3)),
+      ];
+    } else {
+      node.position = nextLocalPos;
+    }
     if (
       node.keyframes.length > 0 &&
       (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4)
@@ -1067,6 +1081,12 @@ export function executeStudioScript(
       }));
     }
   };
+
+  const captureObjLocal = (obj: THREE.Object3D): Vec3Tuple => [
+    obj.position.x,
+    obj.position.y,
+    obj.position.z,
+  ];
 
   const makeHandle = (id: string): ScriptNodeHandle => {
     const handle: ScriptNodeHandle = {
@@ -1088,12 +1108,13 @@ export function executeStudioScript(
       setPosition(x, y, z) {
         const node = workingNodes.find((n) => n.id === id);
         const obj = host.getObject(id);
+        const prevLive = obj ? captureObjLocal(obj) : undefined;
         const pos = toVec3([x, y, z], node?.position ?? [0, 0, 0]);
         if (obj) {
           obj.position.set(pos[0], pos[1], pos[2]);
           obj.updateWorldMatrix(true, true);
         }
-        applyPositionWithKeyframeShift(id, pos);
+        applyPositionWithKeyframeShift(id, pos, prevLive);
         return handle;
       },
       setWorldPosition(x, y, z) {
@@ -1101,8 +1122,9 @@ export function executeStudioScript(
         const obj = host.getObject(id);
         const wp = toVec3([x, y, z], node?.position ?? [0, 0, 0]);
         if (obj) {
+          const prevLive = captureObjLocal(obj);
           const nextLocal = setObjectWorldPosition(obj, wp);
-          applyPositionWithKeyframeShift(id, nextLocal);
+          applyPositionWithKeyframeShift(id, nextLocal, prevLive);
         } else {
           applyPositionWithKeyframeShift(id, wp);
         }
@@ -1136,8 +1158,9 @@ export function executeStudioScript(
       placeOnFloor(floorY = 0) {
         const obj = host.getObject(id);
         if (!obj) return handle;
+        const prevLive = captureObjLocal(obj);
         const nextLocal = placeObjectOnFloor(obj, Number(floorY) || 0);
-        applyPositionWithKeyframeShift(id, nextLocal);
+        applyPositionWithKeyframeShift(id, nextLocal, prevLive);
         return handle;
       },
       placeOnTopOf(target, gap = 0, offset = [0, 0, 0]) {
@@ -1146,13 +1169,14 @@ export function executeStudioScript(
         const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
         const tgtObj = tid ? host.getObject(tid) : undefined;
         if (!obj || !tgtObj || tid === id) return handle;
+        const prevLive = captureObjLocal(obj);
         const nextLocal = placeObjectRelativeTo(obj, tgtObj, {
           relation: 'on_top',
           gap,
           offset: toVec3(offset, [0, 0, 0]),
           align: 'center',
         });
-        applyPositionWithKeyframeShift(id, nextLocal);
+        applyPositionWithKeyframeShift(id, nextLocal, prevLive);
         return handle;
       },
       placeOnSurface(target, worldX, worldZ, gap = 0) {
@@ -1161,12 +1185,13 @@ export function executeStudioScript(
         const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
         const tgtObj = tid ? host.getObject(tid) : undefined;
         if (!obj || !tgtObj || tid === id) return handle;
+        const prevLive = captureObjLocal(obj);
         const nextLocal = placeObjectOnSurface(obj, tgtObj, {
           worldX: typeof worldX === 'number' && Number.isFinite(worldX) ? worldX : undefined,
           worldZ: typeof worldZ === 'number' && Number.isFinite(worldZ) ? worldZ : undefined,
           gap: Number.isFinite(gap) ? gap : 0,
         });
-        applyPositionWithKeyframeShift(id, nextLocal);
+        applyPositionWithKeyframeShift(id, nextLocal, prevLive);
         return handle;
       },
       placeNextTo(target, side = 'right', gap = 0.25, align = 'floor') {
@@ -1175,12 +1200,13 @@ export function executeStudioScript(
         const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
         const tgtObj = tid ? host.getObject(tid) : undefined;
         if (!obj || !tgtObj || tid === id) return handle;
+        const prevLive = captureObjLocal(obj);
         const nextLocal = placeObjectRelativeTo(obj, tgtObj, {
           relation: side,
           gap,
           align,
         });
-        applyPositionWithKeyframeShift(id, nextLocal);
+        applyPositionWithKeyframeShift(id, nextLocal, prevLive);
         return handle;
       },
       alignWith(target, axis = 'xz', mode = 'center') {
@@ -1189,8 +1215,9 @@ export function executeStudioScript(
         const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
         const tgtObj = tid ? host.getObject(tid) : undefined;
         if (!obj || !tgtObj || tid === id) return handle;
+        const prevLive = captureObjLocal(obj);
         const nextLocal = alignObjectToTarget(obj, tgtObj, axis, mode);
-        applyPositionWithKeyframeShift(id, nextLocal);
+        applyPositionWithKeyframeShift(id, nextLocal, prevLive);
         return handle;
       },
       setRotation(x, y, z) {
@@ -1713,7 +1740,7 @@ export function executeStudioScript(
       }
     }
 
-    if ((opts.placeOnFloor || opts.groundToFloor) && !placedVerticallyRelative) {
+    if ((opts.placeOnFloor || opts.groundToFloor) && !placedVerticallyRelative && !node.parentId) {
       node.position = placeObjectOnFloor(built.object, opts.floorY ?? 0);
     }
 
@@ -1996,7 +2023,7 @@ export function executeStudioScript(
           rel === 'center';
       }
     }
-    if (opts.placeOnFloor && !placedVerticallyRelative) {
+    if (opts.placeOnFloor && !placedVerticallyRelative && !node.parentId) {
       node.position = placeObjectOnFloor(mesh, opts.floorY ?? 0);
     }
     if (opts.lookAtTarget) {

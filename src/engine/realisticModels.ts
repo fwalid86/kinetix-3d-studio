@@ -2143,24 +2143,33 @@ export function getObjectLocalBounds(obj: THREE.Object3D): {
   const meshBox = new THREE.Box3();
   let found = false;
 
-  const walk = (cur: THREE.Object3D, isRoot: boolean) => {
-    if (!isRoot && !cur.visible) return;
-    const m = cur as THREE.Mesh;
-    if (m.isMesh && !m.userData.isHelperMesh && m.geometry) {
-      m.geometry.computeBoundingBox();
-      if (m.geometry.boundingBox) {
-        mRel.multiplyMatrices(invRoot, m.matrixWorld);
-        meshBox.copy(m.geometry.boundingBox).applyMatrix4(mRel);
-        box.union(meshBox);
-        found = true;
+  const collect = (includeChildNodes: boolean) => {
+    box.makeEmpty();
+    found = false;
+    const walk = (cur: THREE.Object3D, isRoot: boolean) => {
+      if (!isRoot && !cur.visible) return;
+      const m = cur as THREE.Mesh;
+      if (m.isMesh && !m.userData.isHelperMesh && m.geometry) {
+        m.geometry.computeBoundingBox();
+        if (m.geometry.boundingBox) {
+          mRel.multiplyMatrices(invRoot, m.matrixWorld);
+          meshBox.copy(m.geometry.boundingBox).applyMatrix4(mRel);
+          box.union(meshBox);
+          found = true;
+        }
       }
-    }
-    for (const ch of cur.children) {
-      if (ch.userData?.nodeId) continue;
-      walk(ch, false);
-    }
+      for (const ch of cur.children) {
+        if (!includeChildNodes && ch.userData?.nodeId) continue;
+        walk(ch, false);
+      }
+    };
+    walk(obj, true);
   };
-  walk(obj, true);
+
+  collect(false);
+  if (!found || box.isEmpty()) {
+    collect(true);
+  }
 
   if (!found || box.isEmpty()) return null;
   const c = new THREE.Vector3();

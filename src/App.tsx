@@ -68,6 +68,7 @@ import {
   applyPivotDeltaToObject,
   buildBuiltinObject,
   buildPluginAssetObject,
+  computePivotAnchorLocalDelta,
 } from './engine/realisticModels';
 import {
   exportObjectAsGLB,
@@ -2437,6 +2438,8 @@ export default function App() {
       const pendingLookAts: PendingLookAtOp[] = [];
       const pendingSpatialOps: PendingSpatialOp[] = [];
 
+      const pendingChildPivotShifts: Array<{ parentId: string; childShift: Vec3Tuple }> = [];
+
       // 2. Update existing objects (modify_scene)
       if (!isReplace && Array.isArray(plan.updateObjects) && plan.updateObjects.length > 0) {
         const updateTrack = new Map<string, AiUpdateObjectSpec>();
@@ -2469,25 +2472,66 @@ export default function App() {
           }
 
           let nextPivotOffset = n.pivotOffset;
-          if (Array.isArray(match.pivotOffset) && obj) {
-            const pv = sanitizeVec3(match.pivotOffset, [0, 0, 0]);
-            applyPivotDeltaToObject(obj, pv);
-            nextPivotOffset = pv;
-          } else if (match.pivotAnchor && obj) {
-            const pv = applyPivotAnchorToObject(obj, match.pivotAnchor as PivotAnchorMode);
-            if (pv) nextPivotOffset = pv;
+          let pivotCompensatedPos: Vec3Tuple | null = null;
+          if ((Array.isArray(match.pivotOffset) || match.pivotAnchor) && obj) {
+            // Reset to rest pose first so pivot math never uses stale animated transforms
+            obj.position.set(n.position[0], n.position[1], n.position[2]);
+            obj.rotation.set(n.rotation[0], n.rotation[1], n.rotation[2]);
+            obj.scale.set(n.scale[0], n.scale[1], n.scale[2]);
+            obj.updateWorldMatrix(true, true);
+
+            let localTarget: Vec3Tuple | null = null;
+            if (Array.isArray(match.pivotOffset)) {
+              localTarget = sanitizeVec3(match.pivotOffset, [0, 0, 0]);
+            } else if (match.pivotAnchor) {
+              localTarget = computePivotAnchorLocalDelta(obj, match.pivotAnchor as PivotAnchorMode);
+            }
+            if (localTarget) {
+              const worldTarget = obj.localToWorld(
+                new THREE.Vector3(localTarget[0], localTarget[1], localTarget[2])
+              );
+              const shiftRes = vp.shiftObjectPivotToWorld(n.id, [
+                worldTarget.x,
+                worldTarget.y,
+                worldTarget.z,
+              ]);
+              if (shiftRes) {
+                pivotCompensatedPos = shiftRes.position;
+                const prevPv = n.pivotOffset ?? [0, 0, 0];
+                nextPivotOffset = [
+                  Number((prevPv[0] + shiftRes.pivotDelta[0]).toFixed(4)),
+                  Number((prevPv[1] + shiftRes.pivotDelta[1]).toFixed(4)),
+                  Number((prevPv[2] + shiftRes.pivotDelta[2]).toFixed(4)),
+                ];
+                if (
+                  Math.abs(shiftRes.pivotDelta[0]) > 1e-5 ||
+                  Math.abs(shiftRes.pivotDelta[1]) > 1e-5 ||
+                  Math.abs(shiftRes.pivotDelta[2]) > 1e-5
+                ) {
+                  pendingChildPivotShifts.push({
+                    parentId: n.id,
+                    childShift: shiftRes.pivotDelta,
+                  });
+                }
+              }
+            }
           }
 
           const hasDirectLocalPos = Boolean(match.localPosition || match.position);
           const nextPos: Vec3Tuple = match.localPosition
-            ? sanitizeVec3(match.localPosition, n.position)
+            ? sanitizeVec3(match.localPosition, pivotCompensatedPos ?? n.position)
             : match.position
-            ? sanitizeVec3(match.position, n.position)
-            : n.position;
+            ? sanitizeVec3(match.position, pivotCompensatedPos ?? n.position)
+            : pivotCompensatedPos ?? n.position;
           const nextRot: Vec3Tuple = match.rotation ? sanitizeVec3(match.rotation, n.rotation) : n.rotation;
           const nextScale: Vec3Tuple = match.scale ? sanitizeVec3(match.scale, n.scale) : n.scale;
 
-          if (!hasExplicitKfs && !match.motionPreset && hasDirectLocalPos && nextKfs.length > 0) {
+          if (
+            !hasExplicitKfs &&
+            !match.motionPreset &&
+            (hasDirectLocalPos || pivotCompensatedPos !== null) &&
+            nextKfs.length > 0
+          ) {
             nextKfs = shiftKeyframesDelta(nextKfs, oldPos, nextPos);
           }
 
@@ -2637,6 +2681,28 @@ export default function App() {
           updatedCount++;
           return updated;
         });
+
+        if (pendingChildPivotShifts.length > 0) {
+          const shiftMap = new Map(pendingChildPivotShifts.map((s) => [s.parentId, s.childShift]));
+          workingNodes = workingNodes.map((node) => {
+            if (!node.parentId) return node;
+            const cs = shiftMap.get(node.parentId);
+            if (!cs) return node;
+            const shiftedPos: Vec3Tuple = [
+              Number((node.position[0] - cs[0]).toFixed(3)),
+              Number((node.position[1] - cs[1]).toFixed(3)),
+              Number((node.position[2] - cs[2]).toFixed(3)),
+            ];
+            return {
+              ...node,
+              position: shiftedPos,
+              keyframes:
+                node.keyframes.length > 0
+                  ? shiftKeyframesDelta(node.keyframes, [0, 0, 0], [-cs[0], -cs[1], -cs[2]])
+                  : node.keyframes,
+            };
+          });
+        }
       }
 
       // 3. Spawn new objects (with optional parentName, pivotOffset, relativePlacement, snapToFloor, lookAtTargetName, smoothPath)
@@ -2865,6 +2931,8 @@ export default function App() {
 
       // 3.6 Resolve worldPosition, relativePlacement (Box3/raycast), snapToFloor & keyframe shifts in topological dependency order
       if (pendingSpatialOps.length > 0) {
+        vp.getAllSceneGroup()?.updateMatrixWorld(true);
+        const reparentedChildIds = new Set(pendingParents.map((p) => p.childId));
         const spatialByNode = new Map<string, PendingSpatialOp>();
         for (const op of pendingSpatialOps) {
           spatialByNode.set(op.nodeId, op);
@@ -2944,8 +3012,27 @@ export default function App() {
             resolvedPos = setObjectWorldPosition(obj, op.worldPosition);
           }
 
+          let hasAncestorSpatialOp = false;
+          let ancId = node.parentId;
+          const seenCheck = new Set<string>();
+          while (ancId && !seenCheck.has(ancId)) {
+            seenCheck.add(ancId);
+            if (spatialByNode.has(ancId)) {
+              hasAncestorSpatialOp = true;
+              break;
+            }
+            ancId = workingNodes.find((n) => n.id === ancId)?.parentId;
+          }
+
+          // Never snap a parented composite child to world floor if spawned inside a parent group,
+          // just attached to a parent, or an ancestor is also moving in this plan.
+          const blockChildFloorSnap =
+            Boolean(node.parentId) &&
+            (!op.isUpdate || hasAncestorSpatialOp || reparentedChildIds.has(node.id));
+
           const shouldSnapToFloor =
             Boolean(op.snapToFloor) &&
+            !blockChildFloorSnap &&
             (!placedRelative ||
               !op.relativePlacement ||
               !VERTICAL_RELATIONS.has(op.relativePlacement.relation));
@@ -2970,8 +3057,11 @@ export default function App() {
                   (firstPosKf.position[0] - resolvedPos[0]) ** 2 +
                   (firstPosKf.position[1] - resolvedPos[1]) ** 2 +
                   (firstPosKf.position[2] - resolvedPos[2]) ** 2;
-                // Only shift explicit keyframes if they were authored at startPos rather than already at resolvedPos
-                if (dStartSq < 1e-3 && dResolvedSq > 1e-3) {
+                // Shift explicit keyframes when authored at startPos OR when spawned with delayed t > 0 keyframes
+                if (
+                  (dStartSq < 1e-3 && dResolvedSq > 1e-3) ||
+                  (!op.isUpdate && firstPosKf.time > 0.01 && dResolvedSq > 1e-3)
+                ) {
                   shouldShiftKfs = true;
                 }
               }
@@ -2985,6 +3075,7 @@ export default function App() {
 
       // 3.7 Resolve lookAt targets BEFORE generating motionPreset keyframes so cameras orbit around final target bounds
       if (pendingLookAts.length > 0) {
+        vp.getAllSceneGroup()?.updateMatrixWorld(true);
         for (const { nodeId, targetName, hadExplicitCamTarget } of pendingLookAts) {
           const targetNode = findNodeBestMatch(workingNodes, undefined, targetName);
           const node = workingNodes.find((n) => n.id === nodeId);
@@ -5336,22 +5427,48 @@ export default function App() {
       oldParentWorlds.set(cid, oldParent ? oldParent.matrixWorld.clone() : new THREE.Matrix4());
     }
 
-    // Compute world-space centroid
+    // Compute bottom-center of combined world Box3 across targets (matching kx.group)
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxZ = -Infinity;
+    let hasBounds = false;
     const sum = new THREE.Vector3();
     const tmp = new THREE.Vector3();
+    let count = 0;
     for (const id of topTargets) {
       const obj = vp.getObject(id);
       if (!obj) continue;
       obj.updateMatrixWorld(true);
+      const b = computeObjectWorldBounds(obj);
+      if (b.hasGeometry) {
+        minX = Math.min(minX, b.min[0]);
+        minY = Math.min(minY, b.min[1]);
+        minZ = Math.min(minZ, b.min[2]);
+        maxX = Math.max(maxX, b.max[0]);
+        maxZ = Math.max(maxZ, b.max[2]);
+        hasBounds = true;
+      }
       obj.getWorldPosition(tmp);
       sum.add(tmp);
+      count += 1;
     }
-    sum.divideScalar(topTargets.length);
-    const centerPos: Vec3Tuple = [
-      Number(sum.x.toFixed(3)),
-      Number(sum.y.toFixed(3)),
-      Number(sum.z.toFixed(3)),
-    ];
+    let centerPos: Vec3Tuple = [0, 0, 0];
+    if (hasBounds) {
+      centerPos = [
+        Number(((minX + maxX) * 0.5).toFixed(3)),
+        Number(minY.toFixed(3)),
+        Number(((minZ + maxZ) * 0.5).toFixed(3)),
+      ];
+    } else if (count > 0) {
+      sum.divideScalar(count);
+      centerPos = [
+        Number(sum.x.toFixed(3)),
+        Number(sum.y.toFixed(3)),
+        Number(sum.z.toFixed(3)),
+      ];
+    }
 
     const groupCount = nodes.filter((n) => n.kind === 'group').length + 1;
     const groupId = makeId('grp');
