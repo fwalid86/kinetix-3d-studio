@@ -146,7 +146,10 @@ export function inferLimbRole(node: SceneNodeMeta): LimbRole {
   return 'none';
 }
 
-export function inferArticulatedJointLimits(node: SceneNodeMeta): JointRotationLimits | null {
+export function inferArticulatedJointLimits(
+  node: SceneNodeMeta,
+  localBoneDir?: Vec3Tuple
+): JointRotationLimits | null {
   if (node.jointLimits) {
     return {
       min: [
@@ -163,15 +166,18 @@ export function inferArticulatedJointLimits(node: SceneNodeMeta): JointRotationL
   }
   if (isContinuousSpinNode(node)) return null;
 
+  const isHangingLimb = !localBoneDir || localBoneDir[1] < -0.35;
   const role = inferLimbRole(node);
   switch (role) {
     case 'shoulder':
+      if (!isHangingLimb) return null;
       // Hanging -Y arm in +Z-forward rig: negative X lifts forward, positive X swings slightly back
       return {
         min: [-2.65, -1.45, -2.75],
         max: [0.85, 1.45, 2.75],
       };
     case 'elbow':
+      if (!isHangingLimb) return null;
       // Forearm bends forward (-X) or inward (Z when raised), never hyperextends backward
       return {
         min: [-2.55, -1.25, -1.35],
@@ -183,11 +189,13 @@ export function inferArticulatedJointLimits(node: SceneNodeMeta): JointRotationL
         max: [1.4, 1.25, 1.15],
       };
     case 'hip':
+      if (!isHangingLimb) return null;
       return {
         min: [-2.05, -0.85, -1.25],
         max: [0.95, 0.85, 1.25],
       };
     case 'knee':
+      if (!isHangingLimb) return null;
       // Knee bends backward (+X), never snaps forward
       return {
         min: [-0.15, -0.35, -0.35],
@@ -233,9 +241,9 @@ export function inferLocalBoneDirection(obj: THREE.Object3D | undefined): Vec3Tu
   const rel = new THREE.Matrix4();
   let hasGeo = false;
 
-  for (const ch of obj.children) {
-    if (!ch.visible || ch.userData?.isHelperMesh) continue;
-    const m = ch as THREE.Mesh;
+  const walkGeo = (cur: THREE.Object3D, isRoot: boolean) => {
+    if (!isRoot && (!cur.visible || cur.userData?.isHelperMesh)) return;
+    const m = cur as THREE.Mesh;
     if (m.isMesh && m.geometry) {
       if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
       if (m.geometry.boundingBox) {
@@ -245,7 +253,11 @@ export function inferLocalBoneDirection(obj: THREE.Object3D | undefined): Vec3Tu
         hasGeo = true;
       }
     }
-  }
+    for (const ch of cur.children) {
+      walkGeo(ch, false);
+    }
+  };
+  walkGeo(obj, true);
 
   if (hasGeo && !box.isEmpty()) {
     const center = new THREE.Vector3();
@@ -254,6 +266,21 @@ export function inferLocalBoneDirection(obj: THREE.Object3D | undefined): Vec3Tu
       center.normalize();
       return [round4(center.x), round4(center.y), round4(center.z)];
     }
+  }
+
+  // Fallback for bare joint groups: infer from child joint/object offsets
+  const childOffset = new THREE.Vector3();
+  let childCount = 0;
+  for (const ch of obj.children) {
+    if (!ch.visible || ch.userData?.isHelperMesh || ch.userData?.isAutoSocket) continue;
+    if (ch.position.lengthSq() > 1e-4) {
+      childOffset.add(ch.position);
+      childCount++;
+    }
+  }
+  if (childCount > 0 && childOffset.lengthSq() > 1e-4) {
+    childOffset.normalize();
+    return [round4(childOffset.x), round4(childOffset.y), round4(childOffset.z)];
   }
   return [0, -1, 0];
 }
@@ -351,7 +378,7 @@ export function sanitizeJointRotation(
 
   const continuousSpin = isContinuousSpinNode(node);
   const role = inferLimbRole(node);
-  const limits = inferArticulatedJointLimits(node);
+  const limits = inferArticulatedJointLimits(node, localBoneDir);
 
   // Unwrap against previous rotation first for non-spinning nodes so [-pi, pi] continuity holds
   if (!continuousSpin) {
@@ -434,8 +461,8 @@ export function runAnimationSanityDiagnostics(
     if (isContinuousSpinNode(node)) continue;
 
     const role = inferLimbRole(node);
-    const limits = inferArticulatedJointLimits(node);
     const localBoneDir = inferLocalBoneDirection(getObject?.(node.id));
+    const limits = inferArticulatedJointLimits(node, localBoneDir);
     const isHangingLimb = localBoneDir[1] < -0.55;
 
     const rotSamples: Array<{ timeLabel: string; rot: Vec3Tuple }> = [

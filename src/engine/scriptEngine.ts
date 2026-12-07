@@ -417,6 +417,8 @@ export interface ScriptExecutionResult {
   createdCount: number;
   removedCount: number;
   totalNodes: number;
+  calledResolveOverlaps?: boolean;
+  protectedNodeIds?: string[];
   errorMessage?: string;
   errorLine?: number;
 }
@@ -980,6 +982,8 @@ export function executeStudioScript(
   }));
   let workingSelected: string[] = [...host.selectedIds];
   let currentDuration = Math.max(1, Number(host.duration) || 8);
+  const explicitlyPositionedIds = new Set<string>();
+  let calledResolveOverlaps = false;
 
   const normalizeJointLimits = (
     raw?: { min?: Vec3Tuple; max?: Vec3Tuple } | null
@@ -1270,6 +1274,7 @@ export function executeStudioScript(
           align: 'center',
         });
         applyPositionWithKeyframeShift(id, nextLocal, prevLive);
+        explicitlyPositionedIds.add(id);
         return handle;
       },
       placeOnSurface(target, worldX, worldZ, gap = 0) {
@@ -1285,6 +1290,7 @@ export function executeStudioScript(
           gap: Number.isFinite(gap) ? gap : 0,
         });
         applyPositionWithKeyframeShift(id, nextLocal, prevLive);
+        explicitlyPositionedIds.add(id);
         return handle;
       },
       placeNextTo(target, side = 'right', gap = 0.25, align = 'floor') {
@@ -1300,6 +1306,7 @@ export function executeStudioScript(
           align,
         });
         applyPositionWithKeyframeShift(id, nextLocal, prevLive);
+        explicitlyPositionedIds.add(id);
         return handle;
       },
       alignWith(target, axis = 'xz', mode = 'center') {
@@ -1311,6 +1318,7 @@ export function executeStudioScript(
         const prevLive = captureObjLocal(obj);
         const nextLocal = alignObjectToTarget(obj, tgtObj, axis, mode);
         applyPositionWithKeyframeShift(id, nextLocal, prevLive);
+        explicitlyPositionedIds.add(id);
         return handle;
       },
       setRotation(x, y, z) {
@@ -1377,7 +1385,8 @@ export function executeStudioScript(
         const pid = raw ? (findNode(raw)?.id ?? raw) : null;
         const node = workingNodes.find((n) => n.id === id);
         if (!node || pid === id) return handle;
-        const oldParentObj = node.parentId ? host.getObject(node.parentId) : host.getObject(id)?.parent;
+        const oldParentObj =
+          host.getObject(id)?.parent ?? (node.parentId ? host.getObject(node.parentId) : undefined);
         oldParentObj?.updateWorldMatrix(true, false);
         const oldParentWorld = oldParentObj ? oldParentObj.matrixWorld.clone() : new THREE.Matrix4();
 
@@ -1431,6 +1440,7 @@ export function executeStudioScript(
           toVec3(offset, [0, 0, 0])
         );
         applyPositionWithKeyframeShift(id, nextLocal, prevLive);
+        explicitlyPositionedIds.add(id);
         return handle;
       },
       attachToSocket(target, socket, localOffset = [0, 0, 0], localRotation = [0, 0, 0]) {
@@ -1542,7 +1552,7 @@ export function executeStudioScript(
           Math.abs(childShift[2]) > 1e-5
         ) {
           for (const ch of workingNodes) {
-            if (ch.parentId !== id) continue;
+            if (ch.parentId !== id || ch.parentSocket) continue;
             ch.position = [
               Number((ch.position[0] - childShift[0]).toFixed(3)),
               Number((ch.position[1] - childShift[1]).toFixed(3)),
@@ -1724,10 +1734,25 @@ export function executeStudioScript(
           }
         }
         if (otherObjs.length === 0) return handle;
-        const merged = mergeObjectsToGeometry(primaryObj, otherObjs);
+        const merged = mergeObjectsToGeometry(primaryObj, otherObjs, primaryMesh);
         ensureUvAttribute(merged);
         primaryMesh.geometry.dispose();
         primaryMesh.geometry = merged;
+        if (primaryObj !== primaryMesh) {
+          const toDetach: THREE.Object3D[] = [];
+          const walkOwn = (cur: THREE.Object3D, isRoot: boolean) => {
+            if (!isRoot && cur.userData?.nodeId) return;
+            if (!isRoot && cur !== primaryMesh) {
+              const m = cur as THREE.Mesh;
+              if (m.isMesh && !m.userData?.isHelperMesh) {
+                toDetach.push(cur);
+              }
+            }
+            for (const ch of cur.children) walkOwn(ch, false);
+          };
+          walkOwn(primaryObj, true);
+          toDetach.forEach((child) => child.parent?.remove(child));
+        }
         primaryNode.hasCustomGeometry = true;
         for (const oid of otherIds) {
           removeById(oid);
@@ -1749,17 +1774,21 @@ export function executeStudioScript(
     const built = buildBuiltinObject(assetKey, host.isSoftwareGl, host.maxAniso);
     const id = makeId('scr');
     const kind: SceneNodeMeta['kind'] = cat?.category ?? 'primitive';
-    const hasExplicitPos =
-      opts.localPosition !== undefined ||
-      opts.position !== undefined ||
-      opts.worldPosition !== undefined;
-    const defaultObjPos: Vec3Tuple = [
-      Number(built.object.position.x.toFixed(3)),
-      Number(built.object.position.y.toFixed(3)),
-      Number(built.object.position.z.toFixed(3)),
-    ];
+    const hasExplicitLocalPos =
+      opts.localPosition !== undefined || opts.position !== undefined;
+    const hasExplicitPos = hasExplicitLocalPos || opts.worldPosition !== undefined;
+    const defaultObjPos: Vec3Tuple =
+      opts.parent && opts.parentSocket
+        ? [0, 0, 0]
+        : [
+            Number(built.object.position.x.toFixed(3)),
+            Number(built.object.position.y.toFixed(3)),
+            Number(built.object.position.z.toFixed(3)),
+          ];
     const pos = hasExplicitPos
-      ? toVec3(opts.localPosition ?? opts.position ?? opts.worldPosition, [0, 0, 0])
+      ? opts.parent && opts.parentSocket && !hasExplicitLocalPos
+        ? [0, 0, 0] as Vec3Tuple
+        : toVec3(opts.localPosition ?? opts.position ?? opts.worldPosition, [0, 0, 0])
       : defaultObjPos;
     const rot = toVec3(opts.rotation, [0, 0, 0]);
     const scale = toVec3(opts.scale, [1, 1, 1]);
@@ -1885,7 +1914,7 @@ export function executeStudioScript(
       const rawPid = resolveId(opts.parent);
       const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
       if (pid && pid !== id) {
-        const useWorldPos = Boolean(opts.worldPosition && !opts.localPosition && !opts.parentSocket);
+        const useWorldPos = Boolean(opts.worldPosition && !hasExplicitLocalPos);
         if (useWorldPos && opts.worldPosition) {
           const wp = toVec3(opts.worldPosition, pos);
           built.object.position.set(wp[0], wp[1], wp[2]);
@@ -1914,6 +1943,7 @@ export function executeStudioScript(
           offset: opts.offset ? toVec3(opts.offset, [0, 0, 0]) : undefined,
           align: opts.align,
         });
+        explicitlyPositionedIds.add(id);
         placedVerticallyRelative =
           rel === 'on_top' ||
           rel === 'above' ||
@@ -2135,7 +2165,12 @@ export function executeStudioScript(
     mesh.receiveShadow = true;
     applyMaterialConfigToObject(mesh, matCfg, host.isSoftwareGl, host.maxAniso, true);
 
-    const pos = toVec3(opts.localPosition ?? opts.position ?? opts.worldPosition, [0, 0, 0]);
+    const hasExplicitLocalCustom =
+      opts.localPosition !== undefined || opts.position !== undefined;
+    const pos: Vec3Tuple =
+      opts.parent && opts.parentSocket && !hasExplicitLocalCustom
+        ? [0, 0, 0]
+        : toVec3(opts.localPosition ?? opts.position ?? opts.worldPosition, [0, 0, 0]);
     const rot = toVec3(opts.rotation, [0, 0, 0]);
     const scale = toVec3(opts.scale, [1, 1, 1]);
     mesh.position.set(pos[0], pos[1], pos[2]);
@@ -2172,7 +2207,7 @@ export function executeStudioScript(
       const rawPid = resolveId(opts.parent);
       const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
       if (pid && pid !== id) {
-        const useWorldPos = Boolean(opts.worldPosition && !opts.localPosition && !opts.parentSocket);
+        const useWorldPos = Boolean(opts.worldPosition && !hasExplicitLocalCustom);
         if (useWorldPos && opts.worldPosition) {
           const wp = toVec3(opts.worldPosition, pos);
           mesh.position.set(wp[0], wp[1], wp[2]);
@@ -2200,6 +2235,7 @@ export function executeStudioScript(
           offset: opts.offset ? toVec3(opts.offset, [0, 0, 0]) : undefined,
           align: opts.align,
         });
+        explicitlyPositionedIds.add(id);
         placedVerticallyRelative =
           rel === 'on_top' ||
           rel === 'above' ||
@@ -2328,13 +2364,15 @@ export function executeStudioScript(
     const grpWorld = grpObj.matrixWorld.clone();
     for (const cid of childIds) {
       const ch = workingNodes.find((n) => n.id === cid);
-      const oldParentObj = ch?.parentId ? host.getObject(ch.parentId) : host.getObject(cid)?.parent;
+      const oldParentObj =
+        host.getObject(cid)?.parent ?? (ch?.parentId ? host.getObject(ch.parentId) : undefined);
       oldParentObj?.updateWorldMatrix(true, false);
       const oldParentWorld = oldParentObj ? oldParentObj.matrixWorld.clone() : new THREE.Matrix4();
 
       const tf = host.setObjectParent(cid, groupId, true);
       if (ch) {
         ch.parentId = groupId;
+        ch.parentSocket = undefined;
         if (ch.keyframes.length > 0) {
           const remapped = remapNodeForParentChange(ch, oldParentWorld, grpWorld);
           ch.position = remapped.position;
@@ -2569,6 +2607,7 @@ export function executeStudioScript(
             parent?: string | ScriptNodeHandle | null;
             position?: Vec3Tuple;
             localPosition?: Vec3Tuple;
+            worldPosition?: Vec3Tuple;
             rotation?: Vec3Tuple;
             limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
             jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
@@ -2577,6 +2616,7 @@ export function executeStudioScript(
           },
       positionArg?: Vec3Tuple,
       optsArg?: {
+        worldPosition?: Vec3Tuple;
         rotation?: Vec3Tuple;
         limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
         jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
@@ -2597,6 +2637,7 @@ export function executeStudioScript(
             parent?: string | ScriptNodeHandle | null;
             position?: Vec3Tuple;
             localPosition?: Vec3Tuple;
+            worldPosition?: Vec3Tuple;
             rotation?: Vec3Tuple;
             limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
             jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
@@ -2607,8 +2648,13 @@ export function executeStudioScript(
       const parentRef = isObjOpts
         ? objOpts?.parent
         : (parentOrOpts as string | ScriptNodeHandle | null | undefined);
+      const hasExplicitLocalJoint =
+        positionArg !== undefined ||
+        objOpts?.localPosition !== undefined ||
+        objOpts?.position !== undefined;
+      const worldPosJoint = optsArg?.worldPosition ?? objOpts?.worldPosition;
       const pos = toVec3(
-        positionArg ?? objOpts?.localPosition ?? objOpts?.position,
+        positionArg ?? objOpts?.localPosition ?? objOpts?.position ?? worldPosJoint,
         [0, 0, 0]
       );
       const rot = toVec3(optsArg?.rotation ?? objOpts?.rotation, [0, 0, 0]);
@@ -2648,7 +2694,8 @@ export function executeStudioScript(
         const rawPid = resolveId(parentRef);
         const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
         if (pid && pid !== jointId) {
-          const tf = host.setObjectParent(jointId, pid, false);
+          const useWorldJoint = Boolean(worldPosJoint && !hasExplicitLocalJoint);
+          const tf = host.setObjectParent(jointId, pid, useWorldJoint);
           node.parentId = pid;
           if (tf) {
             node.position = tf.position;
@@ -2712,11 +2759,13 @@ export function executeStudioScript(
 
       const target = toVec3(targetWorldPos, [0, 0, 0]);
       const pole = poleWorldHint ? toVec3(poleWorldHint, [0, 0, -1]) : undefined;
+      const upperBoneDir = inferLocalBoneDirection(upperObj);
+      const lowerBoneDir = inferLocalBoneDirection(lowerObj);
       const res = solveTwoBoneIK(upperObj, lowerObj, resolvedEnd, target, pole, {
         upperRefEuler: getRefEulerForTime(upperNode, opts.keyframeTime),
         lowerRefEuler: getRefEulerForTime(lowerNode, opts.keyframeTime),
-        upperLimits: inferArticulatedJointLimits(upperNode) ?? undefined,
-        lowerLimits: inferArticulatedJointLimits(lowerNode) ?? undefined,
+        upperLimits: inferArticulatedJointLimits(upperNode, upperBoneDir) ?? undefined,
+        lowerLimits: inferArticulatedJointLimits(lowerNode, lowerBoneDir) ?? undefined,
       });
 
       if (res.ok) {
@@ -2778,6 +2827,7 @@ export function executeStudioScript(
         const prevScl = [...ch.scale] as Vec3Tuple;
         const tf = host.setObjectParent(ch.id, nextParentId, true);
         ch.parentId = nextParentId ?? undefined;
+        ch.parentSocket = undefined;
         if (tf) {
           ch.position = tf.position;
           ch.rotation = tf.rotation;
@@ -3105,9 +3155,11 @@ export function executeStudioScript(
       }
     },
     resolveOverlaps(opts: { minGap?: number; maxIterations?: number } = {}) {
+      calledResolveOverlaps = true;
       const res = resolveSceneOverlaps(workingNodes, (id) => host.getObject(id), {
         minGap: opts.minGap ?? 0.35,
         maxIterations: opts.maxIterations ?? 4,
+        protectedNodeIds: explicitlyPositionedIds,
       });
       if (res.movedCount > 0) {
         pushLog('info', [
@@ -3298,6 +3350,8 @@ export function executeStudioScript(
       createdCount,
       removedCount,
       totalNodes: workingNodes.length,
+      calledResolveOverlaps,
+      protectedNodeIds: Array.from(explicitlyPositionedIds),
     };
   } catch (err: unknown) {
     // Commit any partial valid mutations? Better to still sync workingNodes so scene & state never diverge

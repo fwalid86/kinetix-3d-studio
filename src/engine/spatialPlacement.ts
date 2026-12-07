@@ -760,10 +760,13 @@ const FLYING_OR_ELEVATED_RE =
   /awan|cloud|sun|matahari|moon|bulan|star|bintang|drone|pesawat|helikopter|heli|burung|bird|lamp|lampu|light|cam|kamera|callout|counter|banner|title|judul|text|teks|balon|roket|rocket|planet|ufo|butterfly|kupu|sign|papan/i;
 
 const GROUND_OR_TERRAIN_RE =
-  /terrain|tanah|ground|floor|lantai|water|air|sea|laut|ocean|river|sungai|oasis|pond|kolam|road|jalan|sand|pasir|grass|rumput|stage_plinth|world_terrain|panggung|helipad|plinth/i;
+  /terrain|tanah|ground|floor|lantai|lahan|petak|kebun|sawah|ladang|taman|gundukan|trotoar|lapangan|halaman|pekarangan|teras|lintasan|water|air|sea|laut|ocean|river|sungai|oasis|pond|kolam|road|jalan|sand|pasir|grass|rumput|soil|dirt|mud|field|plot|patch|meadow|lawn|yard|stage_plinth|world_terrain|panggung|helipad|plinth/i;
 
 const FLAT_PLATFORM_EXTRA_RE =
-  /alas|platform|podium|stage|deck|slab|pad|meja|table|desk|pedestal|base/i;
+  /alas|platform|podium|stage|deck|slab|pad|meja|table|desk|pedestal|base|karpet|tikar|rug|mat|carpet|counter|shelf|bench|rak|bangku|kursi|bale|sofa|kasur|bed|dock|dermaga/i;
+
+const ARCHITECTURAL_OR_STRUCTURE_RE =
+  /dinding|tembok|wall|atap|roof|pintu|door|jendela|window|pagar|fence|tiang|pillar|column|balok|beam|tangga|stair|jembatan|bridge|kusen|frame|pondasi|foundation|cerobong|chimney|balkon|balcony|kanopi|canopy|gazebo|arch|gerbang|gate/i;
 
 function getAncestorChain(node: SceneNodeMeta, nodeById: Map<string, SceneNodeMeta>): Set<string> {
   const set = new Set<string>();
@@ -794,11 +797,11 @@ function areHierarchyRelated(
 
 function isHugeTerrainBounds(node: SceneNodeMeta, b: ObjectWorldBoundsResult): boolean {
   if (node.assetKey === 'world_terrain') return true;
-  return (
-    GROUND_OR_TERRAIN_RE.test(node.name) &&
-    b.size[0] >= 25 &&
-    b.size[2] >= 25
-  );
+  if (GROUND_OR_TERRAIN_RE.test(node.name) && b.size[0] >= 18 && b.size[2] >= 18) {
+    return true;
+  }
+  // Wide flat slabs/floors (>= 7x7m footprint and <= 2.0m tall) behave as immovable terrain/floors
+  return b.size[0] >= 7.0 && b.size[2] >= 7.0 && b.size[1] <= 2.0;
 }
 
 function isFlatBasePlatform(node: SceneNodeMeta, b: ObjectWorldBoundsResult): boolean {
@@ -807,7 +810,31 @@ function isFlatBasePlatform(node: SceneNodeMeta, b: ObjectWorldBoundsResult): bo
     GROUND_OR_TERRAIN_RE.test(node.name) ||
     GROUND_OR_TERRAIN_RE.test(node.assetKey) ||
     FLAT_PLATFORM_EXTRA_RE.test(node.name);
-  return isBaseName && b.size[1] <= 1.2 && b.size[0] >= 2.0 && b.size[2] >= 2.0;
+  if (isBaseName && b.size[1] <= 1.6 && b.size[0] >= 0.8 && b.size[2] >= 0.8) {
+    return true;
+  }
+  // Geometrically wide flat base/pad even if named generically
+  const minXZ = Math.min(b.size[0], b.size[2]);
+  const areaXZ = b.size[0] * b.size[2];
+  return b.size[1] <= 0.75 && minXZ >= 1.0 && areaXZ >= Math.max(1.6, b.size[1] * 3.5);
+}
+
+function hasHorizontalFootprintOverlap(
+  a: ObjectWorldBoundsResult,
+  b: ObjectWorldBoundsResult
+): boolean {
+  const aCenterInB =
+    a.center[0] >= b.min[0] &&
+    a.center[0] <= b.max[0] &&
+    a.center[2] >= b.min[2] &&
+    a.center[2] <= b.max[2];
+  if (aCenterInB) return true;
+  const ox = Math.min(a.max[0], b.max[0]) - Math.max(a.min[0], b.min[0]);
+  const oz = Math.min(a.max[2], b.max[2]) - Math.max(a.min[2], b.min[2]);
+  if (ox <= 0 || oz <= 0) return false;
+  const areaA = Math.max(0.01, a.size[0] * a.size[2]);
+  const areaB = Math.max(0.01, b.size[0] * b.size[2]);
+  return ox * oz >= 0.35 * Math.min(areaA, areaB);
 }
 
 function computeBoxOverlap(
@@ -824,6 +851,7 @@ export interface ResolveOverlapsOptions {
   minGap?: number;
   maxIterations?: number;
   movableNodeIds?: Set<string>;
+  protectedNodeIds?: Set<string>;
   shiftKeyframes?: boolean;
 }
 
@@ -833,16 +861,32 @@ export interface ResolveOverlapsResult {
   movedNames: string[];
 }
 
+const isTreeCanopyAsset = (node: SceneNodeMeta): boolean =>
+  node.assetKey === 'realistic_tree_hd' || node.assetKey === 'pine_diorama';
+
+function distanceFromCenterXZToBox(
+  cx: number,
+  cz: number,
+  box: ObjectWorldBoundsResult
+): number {
+  const dx = Math.max(0, box.min[0] - cx, cx - box.max[0]);
+  const dz = Math.max(0, box.min[2] - cz, cz - box.max[2]);
+  return Math.hypot(dx, dz);
+}
+
 /**
  * Automatically separates overlapping root 3D objects using real Box3 world bounds
- * while preserving parent-child assemblies, vertical stacking on platforms, and terrain.
+ * while preserving parent-child assemblies, architectural parts, vertical stacking on platforms, and terrain.
  */
 export function resolveSceneOverlaps(
   nodes: SceneNodeMeta[],
   getObject: (id: string) => THREE.Object3D | undefined,
   opts: ResolveOverlapsOptions = {}
 ): ResolveOverlapsResult {
-  const minGap = typeof opts.minGap === 'number' && Number.isFinite(opts.minGap) ? Math.max(0.05, opts.minGap) : 0.35;
+  const minGap =
+    typeof opts.minGap === 'number' && Number.isFinite(opts.minGap)
+      ? Math.max(0.05, opts.minGap)
+      : 0.35;
   const maxIterations = Math.max(1, Math.min(8, opts.maxIterations ?? 4));
   const shouldShiftKeyframes = opts.shiftKeyframes !== false;
 
@@ -882,6 +926,12 @@ export function resolveSceneOverlaps(
         const a = candidates[i];
         const b = candidates[j];
         if (areHierarchyRelated(a, b, nodeById)) continue;
+        if (
+          ARCHITECTURAL_OR_STRUCTURE_RE.test(a.name) &&
+          ARCHITECTURAL_OR_STRUCTURE_RE.test(b.name)
+        ) {
+          continue;
+        }
 
         const objA = getObject(a.id);
         const objB = getObject(b.id);
@@ -894,53 +944,113 @@ export function resolveSceneOverlaps(
         if (a.kind === 'shape2d' && b.kind === 'shape2d') continue;
 
         const { ox, oy, oz } = computeBoxOverlap(ba, bb);
+        if (ox <= 0.02 || oy <= 0.015 || oz <= 0.02) continue;
+
+        const aProtected = Boolean(opts.protectedNodeIds?.has(a.id));
+        const bProtected = Boolean(opts.protectedNodeIds?.has(b.id));
+        const aCanMove =
+          !a.locked && !aProtected && (!opts.movableNodeIds || opts.movableNodeIds.has(a.id));
+        const bCanMove =
+          !b.locked && !bProtected && (!opts.movableNodeIds || opts.movableNodeIds.has(b.id));
+
+        const tryResolvePlatformPair = (
+          upper: SceneNodeMeta,
+          upperObj: THREE.Object3D,
+          upperB: ObjectWorldBoundsResult,
+          upperCanMove: boolean,
+          base: SceneNodeMeta,
+          baseB: ObjectWorldBoundsResult
+        ): 'lifted' | 'preserve' | 'none' => {
+          if (upper.kind === 'shape2d') return 'none';
+          if (!isFlatBasePlatform(base, baseB)) return 'none';
+          if (!hasHorizontalFootprintOverlap(upperB, baseB)) return 'none';
+          if (upperB.max[1] <= baseB.max[1] + 0.04) return 'none';
+
+          // Shallow grounded trees/foliage whose roots dip slightly below Y=0 should stay put on ground pads
+          if (isTreeCanopyAsset(upper) && upperB.min[1] >= -0.35 && upperB.min[1] >= baseB.min[1] - 0.35) {
+            return 'preserve';
+          }
+
+          const minReasonableY = Math.min(-0.15, baseB.min[1] - 0.12);
+          const maxEmbedDepth = Math.min(1.2, baseB.size[1] + 0.15);
+          if (
+            upperB.min[1] >= minReasonableY &&
+            upperB.min[1] >= baseB.max[1] - maxEmbedDepth &&
+            upperB.min[1] < baseB.max[1]
+          ) {
+            if (upperCanMove) {
+              const dy = round3(baseB.max[1] - upperB.min[1]);
+              if (Math.abs(dy) > 0.015) {
+                applyDeltaToNode(upper, upperObj, [0, dy, 0]);
+                return 'lifted';
+              }
+            }
+            return 'preserve';
+          }
+          // Even if protected/locked, never push a flat base platform out from under an upper object
+          return 'preserve';
+        };
+
+        const resAB = tryResolvePlatformPair(a, objA, ba, aCanMove, b, bb);
+        if (resAB === 'lifted') {
+          anyMovedThisPass = true;
+          continue;
+        }
+        if (resAB === 'preserve') continue;
+
+        const resBA = tryResolvePlatformPair(b, objB, bb, bCanMove, a, ba);
+        if (resBA === 'lifted') {
+          anyMovedThisPass = true;
+          continue;
+        }
+        if (resBA === 'preserve') continue;
+
+        // Non-platform overlaps ignore minor grazing (< 0.14m on any axis)
         if (ox <= 0.14 || oy <= 0.14 || oz <= 0.14) continue;
 
-        const aCanMove = !a.locked && (!opts.movableNodeIds || opts.movableNodeIds.has(a.id));
-        const bCanMove = !b.locked && (!opts.movableNodeIds || opts.movableNodeIds.has(b.id));
+        // Trees have wide canopies; only treat as colliding if the other object enters the trunk zone (~0.65m)
+        if (isTreeCanopyAsset(a) && !isTreeCanopyAsset(b)) {
+          if (distanceFromCenterXZToBox(ba.center[0], ba.center[2], bb) > 0.65) continue;
+        } else if (isTreeCanopyAsset(b) && !isTreeCanopyAsset(a)) {
+          if (distanceFromCenterXZToBox(bb.center[0], bb.center[2], ba) > 0.65) continue;
+        }
+
         if (!aCanMove && !bCanMove) continue;
 
-        // If one is a wide flat base/platform and the other sits inside its footprint, lift onto top surface
-        const aInsideBXZ =
-          ba.center[0] >= bb.min[0] &&
-          ba.center[0] <= bb.max[0] &&
-          ba.center[2] >= bb.min[2] &&
-          ba.center[2] <= bb.max[2];
-        const bInsideAXZ =
-          bb.center[0] >= ba.min[0] &&
-          bb.center[0] <= ba.max[0] &&
-          bb.center[2] >= ba.min[2] &&
-          bb.center[2] <= ba.max[2];
-
-        if (
-          aCanMove &&
-          a.kind !== 'shape2d' &&
-          isFlatBasePlatform(b, bb) &&
-          aInsideBXZ &&
-          ba.min[1] >= bb.max[1] - Math.min(0.45, bb.size[1] + 0.05) &&
-          ba.min[1] < bb.max[1]
-        ) {
-          const dy = round3(bb.max[1] - ba.min[1]);
-          if (Math.abs(dy) > 0.01) {
-            applyDeltaToNode(a, objA, [0, dy, 0]);
-            anyMovedThisPass = true;
-            continue;
+        // If one object is clearly resting mostly on top of a non-platform solid (e.g. crate/stump/mound),
+        // gently lift vertically rather than shoving it sideways off the support.
+        const aAboveB =
+          ba.max[1] > bb.max[1] + 0.15 &&
+          ba.min[1] >= bb.max[1] - Math.min(0.28, bb.size[1] * 0.45) &&
+          hasHorizontalFootprintOverlap(ba, bb);
+        if (aAboveB && a.kind !== 'shape2d') {
+          if (aCanMove) {
+            const dy = round3(bb.max[1] - ba.min[1]);
+            if (dy > 0.01) {
+              applyDeltaToNode(a, objA, [0, dy, 0]);
+              anyMovedThisPass = true;
+            }
           }
+          continue;
         }
-        if (
-          bCanMove &&
-          b.kind !== 'shape2d' &&
-          isFlatBasePlatform(a, ba) &&
-          bInsideAXZ &&
-          bb.min[1] >= ba.max[1] - Math.min(0.45, ba.size[1] + 0.05) &&
-          bb.min[1] < ba.max[1]
-        ) {
-          const dy = round3(ba.max[1] - bb.min[1]);
-          if (Math.abs(dy) > 0.01) {
-            applyDeltaToNode(b, objB, [0, dy, 0]);
-            anyMovedThisPass = true;
-            continue;
+        const bAboveA =
+          bb.max[1] > ba.max[1] + 0.15 &&
+          bb.min[1] >= ba.max[1] - Math.min(0.28, ba.size[1] * 0.45) &&
+          hasHorizontalFootprintOverlap(bb, ba);
+        if (bAboveA && b.kind !== 'shape2d') {
+          if (bCanMove) {
+            const dy = round3(ba.max[1] - bb.min[1]);
+            if (dy > 0.01) {
+              applyDeltaToNode(b, objB, [0, dy, 0]);
+              anyMovedThisPass = true;
+            }
           }
+          continue;
+        }
+
+        // Shallow intentional grazing contact (< 0.22m on smallest overlap axis) when not stacked at center
+        if (Math.min(ox, oy, oz) < 0.22 && (aProtected || bProtected)) {
+          continue;
         }
 
         // Choose which object to move (prefer shape2d, smaller/non-platform, or later object)
@@ -1085,12 +1195,42 @@ export function runSpatialIntegrityDiagnostics(
         const dzO = Math.max(0, b.min[2] - anchorOrigin.z, anchorOrigin.z - b.max[2]);
         const gapToAnchorOrigin = Math.hypot(dxO, dyO, dzO);
 
-        // If parent has intrinsic geometry of its own (e.g. a house/car/table), check direct parent bounds too
+        // Measure distance to parent's own intrinsic geometry (excluding child SceneNodes) when not socketed
         let gapToParentSelf = Infinity;
         if (!socketTarget) {
-          const pb = getCachedBounds(parentNode.id);
-          if (pb && pb.hasGeometry && siblings.length === 0) {
-            gapToParentSelf = boxDistance(b, pb);
+          parentObj.updateWorldMatrix(true, true);
+          const ownBox = new THREE.Box3();
+          const mBox = new THREE.Box3();
+          let hasOwnGeo = false;
+          const walkOwn = (cur: THREE.Object3D, isRoot: boolean) => {
+            if (!isRoot && (!cur.visible || cur.userData?.nodeId)) return;
+            const m = cur as THREE.Mesh;
+            if (m.isMesh && !m.userData?.isHelperMesh && m.geometry) {
+              if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+              if (m.geometry.boundingBox) {
+                mBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
+                if (!mBox.isEmpty()) {
+                  ownBox.union(mBox);
+                  hasOwnGeo = true;
+                }
+              }
+            }
+            for (const ch of cur.children) walkOwn(ch, false);
+          };
+          walkOwn(parentObj, true);
+          if (hasOwnGeo && !ownBox.isEmpty()) {
+            const c = new THREE.Vector3();
+            const s = new THREE.Vector3();
+            ownBox.getCenter(c);
+            ownBox.getSize(s);
+            gapToParentSelf = boxDistance(b, {
+              min: [ownBox.min.x, ownBox.min.y, ownBox.min.z],
+              max: [ownBox.max.x, ownBox.max.y, ownBox.max.z],
+              center: [c.x, c.y, c.z],
+              size: [s.x, s.y, s.z],
+              worldPosition: [c.x, c.y, c.z],
+              hasGeometry: true,
+            });
           }
         }
 
@@ -1128,13 +1268,38 @@ export function runSpatialIntegrityDiagnostics(
         !FLYING_OR_ELEVATED_RE.test(node.name) &&
         !FLYING_OR_ELEVATED_RE.test(node.assetKey)
       ) {
-        issues.push({
-          severity: 'warn',
-          code: 'floating_root',
-          nodeId: node.id,
-          nodeName: node.name,
-          message: `Objek "${node.name}" melayang dengan dasar minY=${b.min[1].toFixed(2)}m di atas lantai.`,
+        // Check whether node is resting atop another visible supporting object (flat or sloped/raycasted surface)
+        const objMeshesRayOrigin = new THREE.Vector3(b.center[0], b.min[1] + 0.06, b.center[2]);
+        const downDir = new THREE.Vector3(0, -1, 0);
+        const supportRaycaster = new THREE.Raycaster(objMeshesRayOrigin, downDir, 0, 0.14);
+        const isSupportedByOther = nodes.some((other) => {
+          if (other.id === node.id || !other.visible || other.kind === 'camera' || other.kind === 'light') {
+            return false;
+          }
+          const ob = getCachedBounds(other.id);
+          if (!ob || !ob.hasGeometry) return false;
+          if (!hasHorizontalFootprintOverlap(b, ob)) return false;
+          if (Math.abs(b.min[1] - ob.max[1]) <= 0.08) return true;
+          if (b.min[1] >= ob.min[1] - 0.08 && b.min[1] <= ob.max[1] + 0.08) {
+            const otherObj = getObject(other.id);
+            if (!otherObj) return false;
+            const meshes: THREE.Mesh[] = [];
+            traverseVisibleBoundsMeshes(otherObj, (m) => meshes.push(m));
+            if (meshes.length > 0 && supportRaycaster.intersectObjects(meshes, false).length > 0) {
+              return true;
+            }
+          }
+          return false;
         });
+        if (!isSupportedByOther) {
+          issues.push({
+            severity: 'warn',
+            code: 'floating_root',
+            nodeId: node.id,
+            nodeName: node.name,
+            message: `Objek "${node.name}" melayang dengan dasar minY=${b.min[1].toFixed(2)}m di atas lantai.`,
+          });
+        }
       } else if (b.max[1] < -0.05 || b.min[1] < -0.6) {
         issues.push({
           severity: 'warn',
@@ -1158,6 +1323,12 @@ export function runSpatialIntegrityDiagnostics(
       if (areHierarchyRelated(a, b, nodeById)) continue;
       if (a.kind === 'shape2d' && b.kind === 'shape2d') continue;
       if (hasPositionKeyframes(a) && hasPositionKeyframes(b)) continue;
+      if (
+        ARCHITECTURAL_OR_STRUCTURE_RE.test(a.name) &&
+        ARCHITECTURAL_OR_STRUCTURE_RE.test(b.name)
+      ) {
+        continue;
+      }
 
       const ba = getCachedBounds(a.id);
       const bb = getCachedBounds(b.id);
@@ -1168,8 +1339,47 @@ export function runSpatialIntegrityDiagnostics(
       if (a.kind === 'shape2d' && (bb.size[0] < 1.2 || bb.size[1] < 1.2 || bb.size[2] < 1.2)) continue;
       if (b.kind === 'shape2d' && (ba.size[0] < 1.2 || ba.size[1] < 1.2 || ba.size[2] < 1.2)) continue;
 
+      if (isTreeCanopyAsset(a) && !isTreeCanopyAsset(b)) {
+        if (distanceFromCenterXZToBox(ba.center[0], ba.center[2], bb) > 0.65) continue;
+      } else if (isTreeCanopyAsset(b) && !isTreeCanopyAsset(a)) {
+        if (distanceFromCenterXZToBox(bb.center[0], bb.center[2], ba) > 0.65) continue;
+      }
+
       const { ox, oy, oz } = computeBoxOverlap(ba, bb);
       if (ox > 0.14 && oy > 0.14 && oz > 0.14) {
+        // Ignore shallow root embed on flat platforms or exact raycasted surface resting on sloped geometry
+        const aOnB =
+          isFlatBasePlatform(b, bb) &&
+          hasHorizontalFootprintOverlap(ba, bb) &&
+          ba.max[1] > bb.max[1] + 0.1 &&
+          ba.min[1] >= -0.35;
+        const bOnA =
+          isFlatBasePlatform(a, ba) &&
+          hasHorizontalFootprintOverlap(bb, ba) &&
+          bb.max[1] > ba.max[1] + 0.1 &&
+          bb.min[1] >= -0.35;
+        if (aOnB || bOnA) continue;
+
+        const isFlushOnSurface = (upperB: ObjectWorldBoundsResult, lowerObj: THREE.Object3D): boolean => {
+          const ray = new THREE.Raycaster(
+            new THREE.Vector3(upperB.center[0], upperB.min[1] + 0.04, upperB.center[2]),
+            new THREE.Vector3(0, -1, 0),
+            0,
+            0.09
+          );
+          const meshes: THREE.Mesh[] = [];
+          traverseVisibleBoundsMeshes(lowerObj, (m) => meshes.push(m));
+          return meshes.length > 0 && ray.intersectObjects(meshes, false).length > 0;
+        };
+        const objA = getObject(a.id);
+        const objB = getObject(b.id);
+        if (
+          (objB && ba.max[1] > bb.min[1] && hasHorizontalFootprintOverlap(ba, bb) && isFlushOnSurface(ba, objB)) ||
+          (objA && bb.max[1] > ba.min[1] && hasHorizontalFootprintOverlap(bb, ba) && isFlushOnSurface(bb, objA))
+        ) {
+          continue;
+        }
+
         issues.push({
           severity: 'warn',
           code: 'overlapping_objects',

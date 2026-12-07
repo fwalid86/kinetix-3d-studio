@@ -2423,7 +2423,7 @@ export default function App() {
             }
           }
 
-          // Auto-separate overlapping newly created root objects using Box3 bounds
+          // Auto-separate overlapping newly created root objects using Box3 bounds (unless script already resolved)
           const baseRootIdSet = new Set(baseNodesAfterDelete.map((n) => n.id));
           const movableScriptRootIds = isReplace
             ? undefined
@@ -2432,12 +2432,17 @@ export default function App() {
                   .filter((n) => !n.parentId && !n.locked && !baseRootIdSet.has(n.id))
                   .map((n) => n.id)
               );
+          const scriptProtectedIds = new Set(scriptRes.protectedNodeIds ?? []);
           let scriptOverlapFixed = 0;
-          if (isReplace || (movableScriptRootIds && movableScriptRootIds.size > 0)) {
+          if (
+            (!scriptRes.calledResolveOverlaps || Boolean(plan.geometryNodes)) &&
+            (isReplace || (movableScriptRootIds && movableScriptRootIds.size > 0))
+          ) {
             vp.getAllSceneGroup()?.updateMatrixWorld(true);
             const overlapRes = resolveSceneOverlaps(scriptNodes, (id) => vp.getObject(id), {
               minGap: 0.35,
               movableNodeIds: movableScriptRootIds,
+              protectedNodeIds: scriptProtectedIds,
             });
             scriptOverlapFixed = overlapRes.movedCount;
             if (scriptOverlapFixed > 0) {
@@ -2947,7 +2952,7 @@ export default function App() {
         if (pendingChildPivotShifts.length > 0) {
           const shiftMap = new Map(pendingChildPivotShifts.map((s) => [s.parentId, s.childShift]));
           workingNodes = workingNodes.map((node) => {
-            if (!node.parentId) return node;
+            if (!node.parentId || node.parentSocket) return node;
             const cs = shiftMap.get(node.parentId);
             if (!cs) return node;
             const shiftedPos: Vec3Tuple = [
@@ -2955,6 +2960,11 @@ export default function App() {
               Number((node.position[1] - cs[1]).toFixed(3)),
               Number((node.position[2] - cs[2]).toFixed(3)),
             ];
+            const chObj = vp.getObject(node.id);
+            if (chObj) {
+              chObj.position.set(shiftedPos[0], shiftedPos[1], shiftedPos[2]);
+              chObj.updateMatrixWorld(true);
+            }
             return {
               ...node,
               position: shiftedPos,
@@ -2975,25 +2985,27 @@ export default function App() {
           const kfs = sanitizeKeyframes(spec.keyframes, nextDuration, makeId);
           totalKeyframes += kfs.length;
 
+          const hasDirectLocalSpawn = Boolean(spec.localPosition !== undefined || spec.position !== undefined);
           const hasExplicitSpawnPos =
             spec.useCursorPosition ||
-            spec.localPosition !== undefined ||
-            spec.position !== undefined ||
+            hasDirectLocalSpawn ||
             spec.worldPosition !== undefined;
-          const defaultObjPos: Vec3Tuple = [
-            Number(built.object.position.x.toFixed(3)),
-            Number(built.object.position.y.toFixed(3)),
-            Number(built.object.position.z.toFixed(3)),
-          ];
+          const defaultObjPos: Vec3Tuple = spec.parentSocket
+            ? [0, 0, 0]
+            : [
+                Number(built.object.position.x.toFixed(3)),
+                Number(built.object.position.y.toFixed(3)),
+                Number(built.object.position.z.toFixed(3)),
+              ];
           const firstKfPos = kfs.find((k) => Boolean(k.position))?.position;
           const pos: Vec3Tuple = spec.useCursorPosition
             ? [...cursor3D]
+            : spec.parentName && spec.parentSocket && !hasDirectLocalSpawn
+            ? [0, 0, 0]
             : hasExplicitSpawnPos
             ? sanitizeVec3(spec.localPosition ?? spec.position ?? spec.worldPosition, [0, 0, 0])
             : firstKfPos
             ? ([...firstKfPos] as Vec3Tuple)
-            : spec.parentSocket
-            ? [0, 0, 0]
             : defaultObjPos;
           const rot: Vec3Tuple = sanitizeVec3(spec.rotation, [0, 0, 0]);
           const scl: Vec3Tuple = sanitizeVec3(spec.scale, [1, 1, 1]);
@@ -3095,7 +3107,7 @@ export default function App() {
           workingNodes.push(newNode);
 
           const hasWorldOverride = Boolean(
-            (spec.worldPosition && !spec.localPosition) || spec.useCursorPosition
+            (spec.worldPosition && !spec.localPosition && !spec.position) || spec.useCursorPosition
           );
           if (typeof spec.parentName === 'string' && spec.parentName.trim()) {
             const hasDirectLocal = Boolean(spec.localPosition || spec.position);
@@ -3103,7 +3115,7 @@ export default function App() {
               childId: id,
               parentName: spec.parentName.trim(),
               parentSocket: spec.parentSocket,
-              preserveWorld: hasWorldOverride && !spec.parentSocket,
+              preserveWorld: hasWorldOverride,
               hasDirectLocalPos: hasDirectLocal,
               isUpdate: false,
               hasExplicitKfs: kfs.length > 0,
@@ -3187,7 +3199,9 @@ export default function App() {
           if (!op.isUnparent && !nextParentId) continue;
           if (nextParentId === op.childId) continue;
 
-          const oldParentObj = oldParentId ? vp.getObject(oldParentId) : rootSceneGroup;
+          const childObj = vp.getObject(op.childId);
+          const oldParentObj =
+            childObj?.parent ?? (oldParentId ? vp.getObject(oldParentId) : rootSceneGroup);
           oldParentObj?.updateWorldMatrix(true, true);
           const oldParentWorld = oldParentObj ? oldParentObj.matrixWorld.clone() : new THREE.Matrix4();
 
@@ -3369,10 +3383,14 @@ export default function App() {
       // 3.65 Auto-separate overlapping root objects (Box3) before lookAt & motionPreset generation
       let overlapAdjustedCount = 0;
       if (isReplace || touchedNodeIds.size > 0) {
+        const protectedPathBIds = new Set(
+          pendingSpatialOps.filter((op) => Boolean(op.relativePlacement)).map((op) => op.nodeId)
+        );
         vp.getAllSceneGroup()?.updateMatrixWorld(true);
         const overlapRes = resolveSceneOverlaps(workingNodes, (id) => vp.getObject(id), {
           minGap: 0.35,
           movableNodeIds: isReplace ? undefined : touchedNodeIds,
+          protectedNodeIds: protectedPathBIds,
         });
         overlapAdjustedCount = overlapRes.movedCount;
       }
@@ -3557,17 +3575,43 @@ export default function App() {
           if (validOthers.length === 0) continue;
           const merged = mergeObjectsToGeometry(
             primaryObj,
-            validOthers.map((x) => x.obj)
+            validOthers.map((x) => x.obj),
+            primaryMesh
           );
           primaryMesh.geometry.dispose();
           primaryMesh.geometry = merged;
+          if (primaryObj !== primaryMesh) {
+            const toDetach: THREE.Object3D[] = [];
+            const walkOwn = (cur: THREE.Object3D, isRoot: boolean) => {
+              if (!isRoot && cur.userData?.nodeId) return;
+              if (!isRoot && cur !== primaryMesh) {
+                const m = cur as THREE.Mesh;
+                if (m.isMesh && !m.userData?.isHelperMesh) {
+                  toDetach.push(cur);
+                }
+              }
+              for (const ch of cur.children) walkOwn(ch, false);
+            };
+            walkOwn(primaryObj, true);
+            toDetach.forEach((child) => child.parent?.remove(child));
+          }
           primary.hasCustomGeometry = true;
-          const removeSet = new Set(validOthers.map((x) => x.meta.id));
-          validOthers.forEach((x) => {
-            cacheDeletedObject(x.meta.id);
-            vp.removeObject(x.meta.id);
+          const removeIds = collectNodeIdsWithDescendants(
+            validOthers.map((x) => x.meta.id),
+            workingNodes
+          );
+          const removeSet = new Set(removeIds);
+          removeIds.forEach((rid) => {
+            cacheDeletedObject(rid);
+            vp.removeObject(rid);
           });
-          workingNodes = workingNodes.filter((n) => !removeSet.has(n.id));
+          workingNodes = workingNodes
+            .filter((n) => !removeSet.has(n.id))
+            .map((n) =>
+              n.lookAtTargetId && removeSet.has(n.lookAtTargetId)
+                ? { ...n, lookAtTargetId: undefined }
+                : n
+            );
           updatedCount++;
         }
       }
@@ -6111,6 +6155,7 @@ export default function App() {
             (ch.keyframes.length === 0 || stagedPoseNodeIdsRef.current.includes(ch.id));
 
           ch.parentId = nextParentId ?? undefined;
+          ch.parentSocket = undefined;
           ch.position = keepLivePose ? tf.position : remapped.position;
           ch.rotation = keepLivePose ? tf.rotation : remapped.rotation;
           ch.scale = keepLivePose ? tf.scale : remapped.scale;
@@ -6184,6 +6229,8 @@ export default function App() {
             };
             if (updated.parentId) copy.parentId = updated.parentId;
             else delete copy.parentId;
+            if (updated.parentSocket) copy.parentSocket = updated.parentSocket;
+            else delete copy.parentSocket;
             return copy;
           })
       );
@@ -6332,7 +6379,7 @@ export default function App() {
               })),
             };
           }
-          if (hasChildShift && n.parentId === nodeId) {
+          if (hasChildShift && n.parentId === nodeId && !n.parentSocket) {
             return {
               ...n,
               position: [
@@ -7481,16 +7528,45 @@ export default function App() {
       const prevGeo = primaryMesh.geometry.clone();
       pushSceneHistory('Gabung mesh', 0, { nodeId: selectedId, geometry: prevGeo });
       viewportRef.current?.pushGeoSnapshot(selectedId);
-      const merged = mergeObjectsToGeometry(primaryObj, [otherObj]);
+      const merged = mergeObjectsToGeometry(primaryObj, [otherObj], primaryMesh);
       primaryMesh.geometry.dispose();
       primaryMesh.geometry = merged;
+      if (primaryObj !== primaryMesh) {
+        const toDetach: THREE.Object3D[] = [];
+        const walkOwn = (cur: THREE.Object3D, isRoot: boolean) => {
+          if (!isRoot && cur.userData?.nodeId) return;
+          if (!isRoot && cur !== primaryMesh) {
+            const m = cur as THREE.Mesh;
+            if (m.isMesh && !m.userData?.isHelperMesh) {
+              toDetach.push(cur);
+            }
+          }
+          for (const ch of cur.children) walkOwn(ch, false);
+        };
+        walkOwn(primaryObj, true);
+        toDetach.forEach((child) => child.parent?.remove(child));
+      }
 
-      cacheObjectForUndo(otherNodeId);
-      viewportRef.current?.removeObject(otherNodeId);
+      const removeIds = collectWithDescendants([otherNodeId], nodesRef.current);
+      const removeSet = new Set(removeIds);
+      removeIds.forEach((rid) => {
+        cacheObjectForUndo(rid);
+        viewportRef.current?.removeObject(rid);
+      });
       setNodes((prev) =>
         prev
-          .filter((n) => n.id !== otherNodeId)
-          .map((n) => (n.id === selectedId ? { ...n, hasCustomGeometry: true } : n))
+          .filter((n) => !removeSet.has(n.id))
+          .map((n) => {
+            const clearedLookAt =
+              n.lookAtTargetId && removeSet.has(n.lookAtTargetId)
+                ? { lookAtTargetId: undefined }
+                : {};
+            return n.id === selectedId
+              ? { ...n, ...clearedLookAt, hasCustomGeometry: true }
+              : clearedLookAt.lookAtTargetId !== undefined || (n.lookAtTargetId && removeSet.has(n.lookAtTargetId))
+              ? { ...n, ...clearedLookAt }
+              : n;
+          })
       );
       setSelectedFaceIndices([]);
       setSelectedVertexIds([]);

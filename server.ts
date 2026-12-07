@@ -754,9 +754,14 @@ Kembalikan HANYA 1 objek JSON murni (tanpa markdown fence, tanpa teks di luar JS
 
 ATURAN SPASIAL & ANIMASI WAJIB:
 - Koordinat Y-UP (1 unit = 1m, lantai Y = 0, +X kanan, +Y atas, +Z depan). Rotasi dalam radian atau kx.deg(derajat).
-- Hindari rotasi patah/memutar ke belakang: untuk lengan menggantung (-Y) menghadap +Z, Rx < 0 mengayun ke depan (+Z); jika mengangkat ke samping |Rz| > 1.5 rad, pertahankan Rx >= 0 atau angkat lewat depan [-1.35, 0, 0.25]. Siku Rx <= 0, lutut Rx >= 0. Gunakan sudut [-Math.PI, Math.PI] kecuali roda/baling-baling.
-- Gunakan engsel kx.addJoint(nama, induk, [x,y,z]) + mesh anak dengan pivotAnchor ('top' untuk lengan/kaki menggantung, 'bottom' untuk torso/leher/tiang, 'left'/'right'/'front'/'back' untuk engsel lain) atau pakai kx.solveIK(pangkal, tengah, ujung, targetWorld, poleHint, { keyframeTime }).
-- Untuk karakter memegang alat (cangkul/pedang/alat), pakai realistic_human (characterAction: 'work'|'idle'|'walk'|'wave'|'point') + alat.attachToHand(orang, 'right', offset, rot) ATAU buat rig engsel lengkap dengan tangan memegang gagang di ujung sendi.
+- KONVENSI ORIGIN Y=0: Aset bawaan & primitif (box, sphere, cylinder, cone, capsule, realistic_human, sports_coupe, modern_villa, realistic_tree_hd, stage_plinth) SUDAH memiliki dasar di y = 0. Sebaliknya, kx.addCustomMesh(new THREE.*Geometry(...)) berpusat di (0,0,0) lokal — WAJIB pakai groundToFloor: true atau pivotAnchor: 'bottom' dengan position: [x, 0, z], dan JANGAN gabungkan groundToFloor: true dengan position[1] = tinggi/2 (nanti mengambang ganda!).
+- PARENT-CHILD LOCAL VS WORLD: Saat memakai parent / parentName, position atau localPosition adalah offset LOKAL relatif terhadap induk! Pakai worldPosition HANYA jika ingin memberi koordinat dunia absolut.
+- GRUP KOSONG: Jika membuat const g = kx.group('Nama', []) lalu menambah part { parent: g }, panggil g.shiftPivot('bottom') lalu g.placeOnFloor(0) (atau g.placeOnTopOf(...)) setelah semua part masuk.
+- URUTAN KEYFRAME (ANTI RESET Y=0): Panggil placeOnFloor / placeOnTopOf / placeOnSurface / placeNextTo SEBELUM .keyframe(...). Setelah ditempatkan, pakai .moveBy(t, [dx, dy, dz]) atau baca const [x0, y0, z0] = obj.getWorldPosition() agar ketinggian Y penempatan tidak tertimpa menjadi 0!
+- JALUR B: JANGAN gabungkan snapToFloor: true dengan relativePlacement.relation vertikal (on_top, on_surface, above, under) atau parentName. Untuk objek di permukaan medan tidak rata (world_terrain), pakai relation: "on_surface".
+- JARAK AMAN Box3: Beri jarak antar objek solid >= (wA/2 + wB/2 + 0.5)m atau gunakan placeNextTo / placeOnTopOf / connectTo / relativePlacement agar tidak saling tembus.
+- HINDARI ROTASI PATAH: Untuk lengan menggantung (-Y) menghadap +Z, Rx < 0 mengayun ke depan (+Z); jika mengangkat ke samping |Rz| > 1.5 rad, pertahankan Rx >= 0 atau angkat lewat depan [-1.35, 0, 0.25]. Siku Rx <= 0, lutut Rx >= 0. Gunakan sudut [-Math.PI, Math.PI] kecuali roda/baling-baling.
+- ENGSEL & ALAT: Gunakan kx.addJoint(nama, induk, [x,y,z]) + mesh anak dengan pivotAnchor ('top' untuk lengan/kaki menggantung, 'bottom' untuk torso/leher/tiang, 'left'/'right'/'front'/'back' untuk engsel lain) atau kx.solveIK(pangkal, tengah, ujung, targetWorld, poleHint, { keyframeTime }). Untuk karakter memegang alat (cangkul/pedang/alat), pakai realistic_human (characterAction: 'work'|'idle'|'walk'|'wave'|'point') + alat.attachToHand(orang, 'right', offset, rot) ATAU rig engsel lengkap dengan gagang di ujung Tangan_Kanan.
 - Baca KONTEKS SCENE SAAT INI (nodes[].worldPosition, worldBounds, id) sebelum mengubah/menempatkan objek.
 
 FORMAT JSON OUTPUT:
@@ -779,12 +784,12 @@ FORMAT JSON OUTPUT:
 KONTRAK scriptCode (kx.* + THREE.*):
 - kx.clear() HANYA jika mode === "replace_scene" (JANGAN panggil saat modify_scene).
 - kx.setDuration(sec), kx.setEnvironment(env), kx.setCameraMode('director'), kx.setTime(0), kx.play()
-- kx.add(assetKey, { name, parent, parentSocket, position, rotation, scale, color, roughness, metalness, placeOnFloor, characterAction })
+- kx.add(assetKey, { name, parent, parentSocket, position, localPosition, worldPosition, relativeTo, relation, gap, rotation, scale, color, roughness, metalness, placeOnFloor, characterAction })
 - kx.addCustomMesh(new THREE.*Geometry(...), { name, parent, position, rotation, scale, pivotAnchor, groundToFloor, color, roughness, metalness })
 - kx.group(name, items, { pivot }), kx.addJoint(name, parent, [x,y,z], { limits }), kx.solveIK(sh, elb, hand, targetWorld, poleHint, { keyframeTime })
 - kx.addCamera({ name, position, cameraTarget, cameraFov }), kx.addLight('directional_light'|'point_light'|'spot_light', { name, position, lightColor, lightIntensity })
-- Method obj: obj.setPosition(x,y,z), obj.setRotation(rx,ry,rz), obj.placeOnFloor(0), obj.placeOnTopOf(t, gap), obj.placeNextTo(t, side, gap), obj.connectTo(t, 'bottom', 'top'), obj.attachToHand(orang, 'right'), obj.keyframe(t, { position, rotation, scale, easing }), obj.setLookAt(target)
-- Sebelum kx.play(), panggil kx.resolveOverlaps({ minGap: 0.35 }); kx.setTime(0); kx.play();`;
+- Method obj: obj.setPosition(x,y,z), obj.setWorldPosition(x,y,z), obj.getWorldPosition(), obj.getWorldBounds(), obj.setRotation(rx,ry,rz), obj.placeOnFloor(0), obj.placeOnTopOf(t, gap), obj.placeOnSurface(t, x, z, gap), obj.placeNextTo(t, side, gap), obj.connectTo(t, 'bottom', 'top'), obj.attachToHand(orang, 'right'), obj.shiftPivot('bottom'), obj.keyframe(t, { position, rotation, scale, easing }), obj.moveBy(t, [dx,dy,dz], opts), obj.setLookAt(target)
+- Jika masih ada objek bebas tanpa placeNextTo/placeOnTopOf/connectTo, panggil kx.resolveOverlaps({ minGap: 0.35 }) lalu kx.setTime(0); kx.play();`;
 
 async function callFreeExternalJsonModel(
   systemPrompt: string,
@@ -800,7 +805,7 @@ async function callFreeExternalJsonModel(
     try {
       const needsCompact = cand.providerId === 'pollinations' || systemPrompt.length + userPrompt.length > 14500;
       const effectiveSystem = needsCompact
-        ? systemPrompt.length <= 3000
+        ? systemPrompt.length <= 4500
           ? systemPrompt
           : COMPACT_EXTERNAL_SYSTEM_INSTRUCTION
         : systemPrompt;

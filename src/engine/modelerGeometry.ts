@@ -1564,34 +1564,48 @@ export function bevelGeometry(sourceGeo: THREE.BufferGeometry, amount = 0.08): T
 }
 
 /**
- * Joins multiple Three.js objects into a single BufferGeometry in primaryObj's local space.
+ * Joins multiple Three.js objects into a single BufferGeometry in targetSpaceObj's (or primaryObj's) local space.
  */
 export function mergeObjectsToGeometry(
   primaryObj: THREE.Object3D,
-  otherObjs: THREE.Object3D[]
+  otherObjs: THREE.Object3D[],
+  targetSpaceObj?: THREE.Object3D
 ): THREE.BufferGeometry {
+  const spaceObj = targetSpaceObj ?? primaryObj;
+  spaceObj.updateWorldMatrix(true, true);
   primaryObj.updateWorldMatrix(true, true);
-  const invPrimary = primaryObj.matrixWorld.clone().invert();
+  const invTarget =
+    Math.abs(spaceObj.matrixWorld.determinant()) > 1e-10
+      ? spaceObj.matrixWorld.clone().invert()
+      : new THREE.Matrix4();
   const collected: number[] = [];
+  const visitedMeshes = new Set<THREE.Mesh>();
 
-  const appendObject = (obj: THREE.Object3D) => {
+  const appendSubtree = (obj: THREE.Object3D, stopAtChildNodes: boolean) => {
     obj.updateWorldMatrix(true, true);
-    obj.traverse((child) => {
-      const m = child as THREE.Mesh;
-      if (!m.isMesh || m.userData.isHelperMesh || !m.geometry) return;
-      const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
-      const relMat = new THREE.Matrix4().multiplyMatrices(invPrimary, m.matrixWorld);
-      g.applyMatrix4(relMat);
-      const pos = g.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < pos.count; i++) {
-        collected.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+    const walk = (cur: THREE.Object3D, isRoot: boolean) => {
+      if (!isRoot && stopAtChildNodes && cur.userData?.nodeId) return;
+      const m = cur as THREE.Mesh;
+      if (m.isMesh && !m.userData?.isHelperMesh && m.geometry && !visitedMeshes.has(m)) {
+        visitedMeshes.add(m);
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+        const relMat = new THREE.Matrix4().multiplyMatrices(invTarget, m.matrixWorld);
+        g.applyMatrix4(relMat);
+        const pos = g.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          collected.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+        }
+        g.dispose();
       }
-      g.dispose();
-    });
+      for (const ch of cur.children) {
+        walk(ch, false);
+      }
+    };
+    walk(obj, true);
   };
 
-  appendObject(primaryObj);
-  otherObjs.forEach(appendObject);
+  appendSubtree(primaryObj, true);
+  otherObjs.forEach((o) => appendSubtree(o, false));
 
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(collected), 3));
