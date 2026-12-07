@@ -5,6 +5,7 @@ import {
 } from '../types/studio';
 import { StoryboardSceneRecord } from './projectStorage';
 import { BUILTIN_ASSET_CATALOG } from './realisticModels';
+import { BUILTIN_ASSET_METRICS, formatBuiltinAssetDimensionsSummary } from './assetMetrics';
 
 export type ExternalAiPromptMode = 'full_project' | 'script';
 
@@ -55,21 +56,16 @@ function buildAssetCatalogSection(): string {
 }
 
 function buildCoordinateAndDimensionsSection(): string {
-  return `## 2. Konvensi Koordinat & Dimensi Primitif
+  return `## 2. Konvensi Koordinat & Dimensi Primitif / Aset Bawaan
 - Sistem koordinat Three.js Right-Handed: \`Y+\` ke atas (lantai berada di \`Y = 0\`), \`X+\` ke kanan, \`Z+\` ke depan (menuju penonton).
 - Semua sudut \`rotation\` memakai satuan **radian** (misal \`90° = 1.5708\`, \`180° = 3.1416\`, \`45° = 0.7854\`). Di Scripting Editor tersedia helper \`kx.deg(derajat)\`.
-- Dimensi asli aset primitif bawaan sebelum di-\`scale\`:
-  - \`box\`: ukuran \`1.2 x 1.2 x 1.2\`, dasar tepat di \`y = 0\` (\`y: 0 .. 1.2\`, X & Z terpusat di \`[-0.6 .. +0.6]\`).
-  - \`sphere\`: diameter \`1.5\` (radius \`0.75\`), dasar di \`y = 0\` (\`y: 0 .. 1.5\`, pusat bola di \`y = 0.75\`). Untuk memutar bola dari titik tengahnya, set \`pivotOffset: [0, 0.75, 0]\`.
-  - \`cylinder\`: radius \`0.6\`, tinggi \`1.4\`, dasar di \`y = 0\` (\`y: 0 .. 1.4\`).
-  - \`cone\`: radius \`0.6\`, tinggi \`1.4\`, dasar di \`y = 0\` (\`y: 0 .. 1.4\`).
-  - \`capsule\`: radius \`0.45\`, tinggi total \`1.6\`, dasar di \`y = 0\` (\`y: 0 .. 1.6\`).
-  - \`torus\`: radius utama \`0.65\`, tebal \`0.22\`.
+- **Dimensi asli SEMUA aset bawaan sebelum di-\`scale\`** (meter, dasar menapak \`minY = 0\` kecuali disebut lain):
+  - ${formatBuiltinAssetDimensionsSummary()}
 - **Aturan Rigging & Engsel**:
-  - Gunakan induk \`kind: "group"\` (\`assetKey: "group"\`, \`scale: [1, 1, 1]\`) untuk menggabungkan bagian karakter/mesin; hindari menempelkan anak yang berotasi ke induk dengan \`scale\` non-seragam agar anak tidak terdistorsi.
-  - Untuk engsel satu sisi (lengan di bahu, pintu di kusen), gunakan \`pivotOffset: [0, 1.38, 0]\` pada kapsul agar pangkal atas menjadi titik putar.
+  - Gunakan induk \`kind: "group"\` (\`assetKey: "group"\`, \`scale: [1, 1, 1]\`) atau \`kx.addJoint(nama, parent, [jx, jy, jz])\` untuk menggabungkan bagian karakter/mesin; hindari menempelkan anak yang berotasi ke induk dengan \`scale\` non-seragam agar anak tidak terdistorsi.
+  - Untuk engsel satu sisi (lengan di bahu, pintu di kusen), gunakan \`pivotAnchor: 'top' | 'bottom' | 'left' | 'right' | 'front' | 'back'\` atau \`shiftPivot(...)\` / \`pivotOffset\`.
   - \`lookAtTargetId\` (atau \`setLookAt(target)\` di script) selalu mengarahkan sumbu lokal \`+Z\` objek menatap \`target\` selama animasi dan export video — letakkan mata/visor/lensa di sisi \`+Z\`.
-  - Khusus \`kx.addCustomMesh(geo, opts)\`: titik origin geometri mengikuti koordinat vertex \`THREE.BufferGeometry\` buatan Anda sendiri (tidak otomatis digeser ke \`y = 0\` seperti primitif bawaan), jadi atur vertex/profil \`LatheGeometry\`/\`ExtrudeGeometry\` agar simetris atau menapak rapi di \`y = 0\`.`;
+  - Khusus \`kx.addCustomMesh(geo, opts)\`: titik origin geometri mengikuti koordinat vertex \`THREE.BufferGeometry\` buatan Anda sendiri (tidak otomatis digeser ke \`y = 0\` seperti primitif bawaan), jadi gunakan \`groundToFloor: true\`, \`placeOnFloor()\`, atau \`pivotAnchor\`.`;
 }
 
 function buildCompactProjectJsonForPrompt(opts: ExternalPromptBuildOptions): string {
@@ -157,11 +153,20 @@ function buildCurrentSceneSummaryForScript(
   const items = nodes.map((n, idx) => {
     const parentName = n.parentId ? byId.get(n.parentId)?.name ?? n.parentId : null;
     const lookAtName = n.lookAtTargetId ? byId.get(n.lookAtTargetId)?.name ?? n.lookAtTargetId : null;
+    const metric = BUILTIN_ASSET_METRICS[n.assetKey];
+    const estSize: [number, number, number] | null = metric
+      ? [
+          Number((metric.size[0] * Math.abs(n.scale[0])).toFixed(2)),
+          Number((metric.size[1] * Math.abs(n.scale[1])).toFixed(2)),
+          Number((metric.size[2] * Math.abs(n.scale[2])).toFixed(2)),
+        ]
+      : null;
     const parts = [
       `assetKey=\`${n.assetKey}\``,
       `pos=${formatVec3(n.position)}`,
       `rot=${formatVec3(n.rotation)}`,
       `scale=${formatVec3(n.scale)}`,
+      ...(estSize ? [`estSize=${formatVec3(estSize)}`] : []),
       `keyframes=${n.keyframes.length}`,
     ];
     if (parentName) parts.push(`parent="${parentName}"`);

@@ -7,8 +7,10 @@ export interface HumanRigRefs {
   head: THREE.Group;
   armL: THREE.Group;
   forearmL: THREE.Group;
+  handL?: THREE.Group;
   armR: THREE.Group;
   forearmR: THREE.Group;
+  handR?: THREE.Group;
   legL: THREE.Group;
   kneeL: THREE.Group;
   footL: THREE.Group;
@@ -67,8 +69,10 @@ export function applyCharacterRigAnimation(
 
   rig.armL.rotation.set(0, 0, -0.14);
   rig.forearmL.rotation.set(-0.18, 0, 0);
+  rig.handL?.rotation.set(0, 0, 0);
   rig.armR.rotation.set(0, 0, 0.14);
   rig.forearmR.rotation.set(-0.18, 0, 0);
+  rig.handR?.rotation.set(0, 0, 0);
 
   rig.legL.rotation.set(0, 0, 0);
   rig.kneeL.rotation.set(0, 0, 0);
@@ -111,6 +115,7 @@ export function applyCharacterRigAnimation(
     // Right arm raised & waving enthusiastically
     rig.armR.rotation.set(-0.35, 0.15, 2.45 + wave * 0.14);
     rig.forearmR.rotation.set(-0.2, 0, -0.35 + wave * 0.42);
+    rig.handR?.rotation.set(0, 0, wave * 0.25);
 
     // Left arm relaxed
     rig.armL.rotation.set(0.06, 0, -0.18);
@@ -125,9 +130,9 @@ export function applyCharacterRigAnimation(
     const sL = Math.sin(phase);
     const sR = Math.sin(phase + Math.PI);
 
-    // Vertical double-frequency bob (highest at passing pose, lowest at contact)
-    const bob = (1 - Math.abs(Math.sin(phase))) * 0.042;
-    rig.bodyRoot.position.y = rig.baseBodyY + bob - 0.015;
+    // Keep vertical passing stance foot planted at baseBodyY and drop slightly on wide stride
+    const strideDrop = Math.abs(sL) * 0.048;
+    rig.bodyRoot.position.y = rig.baseBodyY + (1 - Math.abs(sL)) * 0.014 - strideDrop;
     // Slight forward lean & gentle pelvic roll
     rig.bodyRoot.rotation.z = sL * 0.032;
     rig.bodyRoot.rotation.y = sL * 0.055;
@@ -216,8 +221,10 @@ export function applyCharacterRigAnimation(
     // Alternating expressive open-hand presenter gestures
     rig.armR.rotation.set(-0.62 + gestA * 0.24, -0.15, 0.36 + Math.abs(gestA) * 0.16);
     rig.forearmR.rotation.set(-0.95 - gestA * 0.28, 0, -0.18 + gestB * 0.16);
+    rig.handR?.rotation.set(gestA * 0.18, 0, -0.15);
     rig.armL.rotation.set(-0.54 + gestB * 0.22, 0.15, -0.34 - Math.abs(gestB) * 0.14);
     rig.forearmL.rotation.set(-0.88 - gestB * 0.26, 0, 0.18 - gestA * 0.14);
+    rig.handL?.rotation.set(gestB * 0.18, 0, 0.15);
     applyLipSyncOverlay(rig, time, lipSyncAmp);
     return;
   }
@@ -234,6 +241,7 @@ export function applyCharacterRigAnimation(
     // Right arm extended forward & slightly up pointing at a subject/chart
     rig.armR.rotation.set(-1.38 + pulse * 0.07, -0.22, 0.58 + pulse * 0.04);
     rig.forearmR.rotation.set(-0.14 + pulse * 0.05, 0, -0.08);
+    rig.handR?.rotation.set(-0.08 + pulse * 0.04, 0, 0);
 
     // Left arm balanced casually
     rig.armL.rotation.set(0.12, 0, -0.24);
@@ -255,8 +263,10 @@ export function applyCharacterRigAnimation(
     // Both arms raised high pumping in excitement
     rig.armR.rotation.set(-0.25, 0.1, 2.55 + pump * 0.22);
     rig.forearmR.rotation.set(-0.25 - Math.max(0, pump) * 0.35, 0, -0.2);
+    rig.handR?.rotation.set(0, 0, pump * 0.2);
     rig.armL.rotation.set(-0.25, -0.1, -2.55 - pump * 0.22);
     rig.forearmL.rotation.set(-0.25 - Math.max(0, pump) * 0.35, 0, 0.2);
+    rig.handL?.rotation.set(0, 0, -pump * 0.2);
 
     // Subtle knee spring
     const knee = Math.max(0, -pump) * 0.28;
@@ -281,6 +291,7 @@ export function applyCharacterRigAnimation(
     // Right hand raised thoughtfully near chin
     rig.armR.rotation.set(-1.18, -0.35, 0.26);
     rig.forearmR.rotation.set(-1.68, 0.15, -0.38);
+    rig.handR?.rotation.set(-0.22, 0, 0);
 
     // Left arm folded across waist
     rig.armL.rotation.set(-0.42, 0.45, -0.18);

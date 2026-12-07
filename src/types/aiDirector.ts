@@ -184,11 +184,14 @@ export interface AiRelativePlacementSpec {
   align?: 'center' | 'min' | 'max' | 'floor';
 }
 
+export type PivotAnchorMode = 'top' | 'bottom' | 'center' | 'left' | 'right' | 'front' | 'back';
+
 export interface AiSpawnObjectSpec {
   name: string;
   assetKey?: string;
   parentName?: string;
   pivotOffset?: Vec3Tuple;
+  pivotAnchor?: PivotAnchorMode;
   lookAtTargetName?: string;
   smoothPath?: boolean;
   customParts?: AiCompositePartSpec[];
@@ -234,6 +237,7 @@ export interface AiUpdateObjectSpec {
   name?: string;
   parentName?: string;
   pivotOffset?: Vec3Tuple;
+  pivotAnchor?: PivotAnchorMode;
   lookAtTargetName?: string;
   smoothPath?: boolean;
   visible?: boolean;
@@ -376,6 +380,27 @@ export interface AiScenePlan {
   focusSelected?: boolean;
 }
 
+export interface AiSpatialBoundsSummary {
+  min: Vec3Tuple;
+  max: Vec3Tuple;
+  center: Vec3Tuple;
+  size: Vec3Tuple;
+}
+
+export interface AiSceneContextSubPart {
+  name: string;
+  localPosition: Vec3Tuple;
+  worldPosition: Vec3Tuple;
+  size: Vec3Tuple;
+}
+
+export interface AiSceneContextKeyframeSummary {
+  time: number;
+  position?: Vec3Tuple;
+  rotation?: Vec3Tuple;
+  scale?: Vec3Tuple;
+}
+
 export interface AiSceneContextNode {
   id: string;
   name: string;
@@ -383,21 +408,53 @@ export interface AiSceneContextNode {
   assetKey: string;
   parentId?: string;
   parentName?: string;
+  childrenNames?: string[];
+  lookAtTargetId?: string;
+  lookAtTargetName?: string;
   visible: boolean;
+  locked?: boolean;
   position: Vec3Tuple;
   worldPosition?: Vec3Tuple;
-  worldBounds?: {
-    min: Vec3Tuple;
-    max: Vec3Tuple;
-    center: Vec3Tuple;
-    size: Vec3Tuple;
-  };
+  localBounds?: AiSpatialBoundsSummary;
+  worldBounds?: AiSpatialBoundsSummary;
+  pivotOffset?: Vec3Tuple;
   rotation: Vec3Tuple;
+  worldRotation?: Vec3Tuple;
   scale: Vec3Tuple;
+  worldScale?: Vec3Tuple;
   color: string;
   keyframeCount: number;
+  keyframes?: AiSceneContextKeyframeSummary[];
+  subParts?: AiSceneContextSubPart[];
+  cameraTarget?: Vec3Tuple;
+  cameraFov?: number;
   characterAction?: CharacterActionId;
   characterSpeed?: number;
+}
+
+export interface AiStoryboardSceneObjectSummary {
+  id: string;
+  name: string;
+  kind: string;
+  assetKey: string;
+  parentName?: string;
+  position: Vec3Tuple;
+  worldPosition: Vec3Tuple;
+  rotation: Vec3Tuple;
+  scale: Vec3Tuple;
+  worldBounds?: AiSpatialBoundsSummary;
+  keyframeCount: number;
+}
+
+export interface AiStoryboardSceneSummary {
+  id: string;
+  title: string;
+  isActive: boolean;
+  duration: number;
+  environmentPreset: EnvironmentPreset;
+  nodeCount: number;
+  sceneBounds?: AiSpatialBoundsSummary;
+  nodes: AiStoryboardSceneObjectSummary[];
 }
 
 export interface AiSceneContext {
@@ -415,7 +472,10 @@ export interface AiSceneContext {
   cursor3D: Vec3Tuple;
   selectedId: string | null;
   selectedIds?: string[];
+  totalNodesCount?: number;
+  sceneBounds?: AiSpatialBoundsSummary;
   nodes: AiSceneContextNode[];
+  storyboardScenes?: AiStoryboardSceneSummary[];
 }
 
 export interface AiChatMessage {

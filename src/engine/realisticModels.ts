@@ -17,6 +17,7 @@ import {
 import { tryBuildWorldAsset } from './worldModels';
 import { buildRealisticTreeHD } from './realisticTree';
 import { HumanRigRefs } from './characterAnimation';
+import { PivotAnchorMode } from '../types/aiDirector';
 
 export const DEFAULT_MATERIAL_CONFIG: StudioMaterialConfig = {
   color: '#d4d8e1',
@@ -523,49 +524,67 @@ export function buildBuiltinObject(
     base.position.set(0, 0.12, 0);
     group.add(base);
 
+    // Nested kinematic joints: Base -> TurretYaw -> ShoulderPitch -> ElbowPitch -> WristRoll
+    const turretPivot = new THREE.Group();
+    turretPivot.name = 'mech_turret_pivot';
+    turretPivot.position.set(0, 0.24, 0);
+    group.add(turretPivot);
+
     const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.58, 0.42, 28), paintMat);
-    turret.position.set(0, 0.45, 0);
-    group.add(turret);
+    turret.position.set(0, 0.21, 0);
+    turretPivot.add(turret);
+
+    const shoulderPivot = new THREE.Group();
+    shoulderPivot.name = 'mech_shoulder_pivot';
+    shoulderPivot.position.set(0, 0.51, 0);
+    turretPivot.add(shoulderPivot);
 
     const shoulderJoint = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.56, 24), steelMat);
     shoulderJoint.rotation.z = Math.PI / 2;
-    shoulderJoint.position.set(0, 0.75, 0);
-    group.add(shoulderJoint);
+    shoulderPivot.add(shoulderJoint);
 
     const lowerArm = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.25, 0.34), paintMat);
-    lowerArm.position.set(0, 1.32, -0.15);
+    lowerArm.position.set(0, 0.57, -0.15);
     lowerArm.rotation.x = -0.25;
-    group.add(lowerArm);
+    shoulderPivot.add(lowerArm);
 
     const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.9, 16), chromeMat);
-    piston.position.set(0, 1.15, 0.18);
+    piston.position.set(0, 0.4, 0.18);
     piston.rotation.x = -0.35;
-    group.add(piston);
+    shoulderPivot.add(piston);
+
+    const elbowPivot = new THREE.Group();
+    elbowPivot.name = 'mech_elbow_pivot';
+    elbowPivot.position.set(0, 1.15, -0.32);
+    shoulderPivot.add(elbowPivot);
 
     const elbow = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.48, 24), steelMat);
     elbow.rotation.z = Math.PI / 2;
-    elbow.position.set(0, 1.9, -0.32);
-    group.add(elbow);
+    elbowPivot.add(elbow);
 
     const upperArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.26, 1.15), paintMat);
-    upperArm.position.set(0, 2.02, 0.25);
+    upperArm.position.set(0, 0.12, 0.57);
     upperArm.rotation.x = 0.2;
-    group.add(upperArm);
+    elbowPivot.add(upperArm);
+
+    const wristPivot = new THREE.Group();
+    wristPivot.name = 'mech_wrist_pivot';
+    wristPivot.position.set(0, 0, 1.17);
+    elbowPivot.add(wristPivot);
 
     const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.22, 20), chromeMat);
     wrist.rotation.x = Math.PI / 2;
-    wrist.position.set(0, 1.9, 0.85);
-    group.add(wrist);
+    wristPivot.add(wrist);
 
     const clawL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.36), steelMat);
-    clawL.position.set(-0.14, 1.9, 1.08);
+    clawL.position.set(-0.14, 0, 0.23);
     clawL.rotation.y = -0.2;
-    group.add(clawL);
+    wristPivot.add(clawL);
 
     const clawR = clawL.clone();
     clawR.position.x = 0.14;
     clawR.rotation.y = 0.2;
-    group.add(clawR);
+    wristPivot.add(clawR);
 
     groundGroupAtOrigin(group);
     markShadows(group);
@@ -996,50 +1015,52 @@ export function buildBuiltinObject(
     neck.position.set(0, 0.56, 0.01);
     upperBody.add(neck);
 
-    // 4. Anatomically Contoured Head Group
+    // 4. Anatomically Contoured Head Group (hinged at skull base / top of neck y = 0.685)
     const headGroup = new THREE.Group();
-    headGroup.position.set(0, 0.8, 0.015);
+    headGroup.position.set(0, 0.685, 0.014);
     upperBody.add(headGroup);
 
     const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.118, 32, 24), skinMat);
     cranium.scale.set(0.92, 1.08, 1.02);
+    cranium.position.set(0, 0.115, 0);
     headGroup.add(cranium);
 
     const jaw = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.048, 0.11, 20), skinMat);
     jaw.scale.set(0.9, 1, 0.95);
-    jaw.position.set(0, -0.075, 0.018);
+    jaw.position.set(0, 0.04, 0.018);
     headGroup.add(jaw);
 
     const chin = new THREE.Mesh(new THREE.SphereGeometry(0.044, 20, 16), skinMat);
     chin.scale.set(0.95, 0.72, 0.9);
-    chin.position.set(0, -0.122, 0.054);
+    chin.position.set(0, -0.007, 0.054);
     headGroup.add(chin);
 
     // Nose bridge + tip
     const noseBridge = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.055, 0.032), skinMat);
-    noseBridge.position.set(0, -0.005, 0.112);
+    noseBridge.position.set(0, 0.11, 0.112);
     noseBridge.rotation.x = -0.22;
     headGroup.add(noseBridge);
 
     const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.018, 14, 14), skinMat);
-    noseTip.position.set(0, -0.03, 0.125);
+    noseTip.position.set(0, 0.085, 0.125);
     headGroup.add(noseTip);
 
     // Lips
     const upperLip = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.03, 4, 10), lipMat);
     upperLip.rotation.z = Math.PI / 2;
-    upperLip.position.set(0, -0.068, 0.105);
+    upperLip.position.set(0, 0.047, 0.105);
     headGroup.add(upperLip);
 
     const lowerLip = new THREE.Mesh(new THREE.CapsuleGeometry(0.01, 0.024, 4, 10), lipMat);
+    lowerLip.name = 'human_mouth';
     lowerLip.rotation.z = Math.PI / 2;
-    lowerLip.position.set(0, -0.08, 0.102);
+    lowerLip.position.set(0, 0.035, 0.102);
     headGroup.add(lowerLip);
 
     // Eyes with Iris Disc + Eyelids + Brows
     [-0.042, 0.042].forEach((ex) => {
       const eyeSphere = new THREE.Mesh(new THREE.CircleGeometry(0.018, 24), eyeMat);
-      eyeSphere.position.set(ex, 0.012, 0.108);
+      eyeSphere.position.set(ex, 0.127, 0.108);
       eyeSphere.rotation.y = ex > 0 ? 0.14 : -0.14;
       headGroup.add(eyeSphere);
 
@@ -1047,14 +1068,14 @@ export function buildBuiltinObject(
         new THREE.TorusGeometry(0.019, 0.004, 8, 16, Math.PI),
         skinMat
       );
-      eyelid.position.set(ex, 0.013, 0.106);
+      eyelid.position.set(ex, 0.128, 0.106);
       eyelid.rotation.y = ex > 0 ? 0.14 : -0.14;
       headGroup.add(eyelid);
 
       const browCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(ex - 0.02, 0.038, 0.105),
-        new THREE.Vector3(ex, 0.045, 0.112),
-        new THREE.Vector3(ex + 0.02, 0.038, 0.105),
+        new THREE.Vector3(ex - 0.02, 0.153, 0.105),
+        new THREE.Vector3(ex, 0.16, 0.112),
+        new THREE.Vector3(ex + 0.02, 0.153, 0.105),
       ]);
       const brow = new THREE.Mesh(new THREE.TubeGeometry(browCurve, 10, 0.0045, 6, false), hairMat);
       headGroup.add(brow);
@@ -1064,7 +1085,7 @@ export function buildBuiltinObject(
     [-0.108, 0.108].forEach((earX) => {
       const ear = new THREE.Mesh(new THREE.SphereGeometry(0.028, 14, 14), skinMat);
       ear.scale.set(0.38, 0.95, 0.65);
-      ear.position.set(earX, -0.005, -0.005);
+      ear.position.set(earX, 0.11, -0.005);
       headGroup.add(ear);
     });
 
@@ -1075,20 +1096,20 @@ export function buildBuiltinObject(
     );
     hairCap.scale.set(0.94, 1.08, 1.05);
     hairCap.rotation.x = -0.32;
-    hairCap.position.set(0, 0.012, -0.008);
+    hairCap.position.set(0, 0.127, -0.008);
     headGroup.add(hairCap);
 
     for (let s = -2; s <= 2; s++) {
       const strandCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * 0.026, 0.135, -0.01),
-        new THREE.Vector3(s * 0.028 + 0.01, 0.115, 0.075),
-        new THREE.Vector3(s * 0.024 + 0.015, 0.068, 0.112 - Math.abs(s) * 0.008),
+        new THREE.Vector3(s * 0.026, 0.25, -0.01),
+        new THREE.Vector3(s * 0.028 + 0.01, 0.23, 0.075),
+        new THREE.Vector3(s * 0.024 + 0.015, 0.183, 0.112 - Math.abs(s) * 0.008),
       ]);
       const strand = new THREE.Mesh(new THREE.TubeGeometry(strandCurve, 12, 0.017, 8, false), hairMat);
       headGroup.add(strand);
     }
 
-    // 5. Articulated Arms & Sculpted Hands (Left & Right)
+    // 5. Articulated Arms & Sculpted Hands (Shoulder -> Elbow -> Wrist -> Hand)
     const buildArm = (side: -1 | 1) => {
       const armGroup = new THREE.Group();
       armGroup.position.set(side * 0.225, 0.5, 0);
@@ -1118,24 +1139,29 @@ export function buildBuiltinObject(
       forearm.position.set(0, -0.12, 0);
       forearmGroup.add(forearm);
 
+      // Wrist pivot at exact distal end of forearm
+      const handGroup = new THREE.Group();
+      handGroup.position.set(0, -0.245, 0);
+      forearmGroup.add(handGroup);
+
       const palm = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.082, 0.066), skinMat);
-      palm.position.set(0, -0.275, 0.005);
-      forearmGroup.add(palm);
+      palm.position.set(0, -0.03, 0.005);
+      handGroup.add(palm);
 
       const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.032, 4, 8), skinMat);
-      thumb.position.set(-side * 0.022, -0.265, 0.035);
+      thumb.position.set(-side * 0.022, -0.02, 0.035);
       thumb.rotation.x = 0.45;
       thumb.rotation.z = side * 0.35;
-      forearmGroup.add(thumb);
+      handGroup.add(thumb);
 
       for (let f = 0; f < 4; f++) {
         const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.007, 0.036, 4, 8), skinMat);
-        finger.position.set(0, -0.328, -0.018 + f * 0.014);
+        finger.position.set(0, -0.083, -0.018 + f * 0.014);
         finger.rotation.z = -side * 0.16;
-        forearmGroup.add(finger);
+        handGroup.add(finger);
       }
 
-      return { armGroup, forearmGroup };
+      return { armGroup, forearmGroup, handGroup };
     };
 
     const leftArm = buildArm(-1);
@@ -1221,8 +1247,10 @@ export function buildBuiltinObject(
       head: headGroup,
       armL: leftArm.armGroup,
       forearmL: leftArm.forearmGroup,
+      handL: leftArm.handGroup,
       armR: rightArm.armGroup,
       forearmR: rightArm.forearmGroup,
+      handR: rightArm.handGroup,
       legL: leftLeg.hipPivot,
       kneeL: leftLeg.kneePivot,
       footL: leftLeg.footPivot,
@@ -2143,4 +2171,44 @@ export function getObjectLocalBounds(obj: THREE.Object3D): {
     center: [c.x, c.y, c.z],
   };
 }
+
+export function computePivotAnchorLocalDelta(
+  obj: THREE.Object3D,
+  anchor: PivotAnchorMode
+): [number, number, number] | null {
+  const b = getObjectLocalBounds(obj);
+  if (!b) return null;
+  switch (anchor) {
+    case 'top':
+      return [b.center[0], b.max[1], b.center[2]];
+    case 'bottom':
+      return [b.center[0], b.min[1], b.center[2]];
+    case 'left':
+      return [b.min[0], b.center[1], b.center[2]];
+    case 'right':
+      return [b.max[0], b.center[1], b.center[2]];
+    case 'front':
+      return [b.center[0], b.center[1], b.max[2]];
+    case 'back':
+      return [b.center[0], b.center[1], b.min[2]];
+    case 'center':
+    default:
+      return [b.center[0], b.center[1], b.center[2]];
+  }
+}
+
+export function applyPivotAnchorToObject(
+  obj: THREE.Object3D,
+  anchor: PivotAnchorMode
+): [number, number, number] | null {
+  const delta = computePivotAnchorLocalDelta(obj, anchor);
+  if (!delta) return null;
+  applyPivotDeltaToObject(obj, delta);
+  return [
+    Number(delta[0].toFixed(4)),
+    Number(delta[1].toFixed(4)),
+    Number(delta[2].toFixed(4)),
+  ];
+}
+
 

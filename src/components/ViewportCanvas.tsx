@@ -41,6 +41,10 @@ import {
   applyPivotDeltaToObject,
   getObjectLocalBounds,
 } from '../engine/realisticModels';
+import {
+  computeObjectLookAtWorldPoint,
+  orientObjectLookAt,
+} from '../engine/spatialPlacement';
 import { updateRealisticTreeWind } from '../engine/realisticTree';
 import { computeVoiceoverAmplitudeAtTime } from '../engine/proceduralSfx';
 import {
@@ -1205,10 +1209,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               const o = eng.objectMap.get(n.id);
               const tObj = eng.objectMap.get(n.lookAtTargetId);
               if (!o || !tObj) return;
-              tObj.getWorldPosition(_vec3A);
+              computeObjectLookAtWorldPoint(tObj, _vec3A);
               o.getWorldPosition(_vec3B);
               if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
-              o.lookAt(_vec3A);
+              orientObjectLookAt(o, _vec3A, n.assetKey);
               o.updateMatrixWorld(true);
             });
           }
@@ -1262,10 +1266,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               const o = eng.objectMap.get(n.id);
               const tObj = eng.objectMap.get(n.lookAtTargetId);
               if (!o || !tObj) return;
-              tObj.getWorldPosition(_vec3A);
+              computeObjectLookAtWorldPoint(tObj, _vec3A);
               o.getWorldPosition(_vec3B);
               if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
-              o.lookAt(_vec3A);
+              orientObjectLookAt(o, _vec3A, n.assetKey);
               o.updateMatrixWorld(true);
             });
           }
@@ -2118,10 +2122,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         const obj = eng.objectMap.get(node.id);
         const targetObj = eng.objectMap.get(node.lookAtTargetId);
         if (!obj || !targetObj) return;
-        targetObj.getWorldPosition(_vec3A);
+        computeObjectLookAtWorldPoint(targetObj, _vec3A);
         obj.getWorldPosition(_vec3B);
         if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
-        obj.lookAt(_vec3A);
+        orientObjectLookAt(obj, _vec3A, node.assetKey);
         obj.updateMatrixWorld(true);
         if (
           node.kind === 'camera' &&
@@ -3001,10 +3005,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               const obj = eng.objectMap.get(node.id);
               const targetObj = eng.objectMap.get(node.lookAtTargetId);
               if (!obj || !targetObj) return;
-              targetObj.getWorldPosition(_vec3A);
+              computeObjectLookAtWorldPoint(targetObj, _vec3A);
               obj.getWorldPosition(_vec3B);
               if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
-              obj.lookAt(_vec3A);
+              orientObjectLookAt(obj, _vec3A, node.assetKey);
               obj.updateMatrixWorld(true);
               if (
                 node.kind === 'camera' &&

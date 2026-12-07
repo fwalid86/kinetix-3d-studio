@@ -204,15 +204,20 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
    - \`+Y\` = atas (vertikal/tinggi; **lantai = \`Y = 0\`**), \`-Y\` = bawah
    - \`+Z\` = depan (menuju kamera), \`-Z\` = belakang (menjauh dari kamera)
    - Skala dunia: \`1 unit = 1 meter\`. Semua sudut \`rotation\` memakai **radian** (atau \`kx.deg(derajat)\` di \`scriptCode\`).
-3. **WAJIB BACA \`worldPosition\` & \`worldBounds\` DI \`KONTEKS SCENE SAAT INI\`**:
-   - Setiap node di \`KONTEKS SCENE SAAT INI -> nodes[]\` sudah menyertakan \`worldPosition\` dan \`worldBounds: { min: [x,y,z], max: [x,y,z], center: [x,y,z], size: [w,h,d] }\`.
-   - **JANGAN PERNAH MENEBAK** posisi atau ukuran objek yang sudah ada! Baca \`worldBounds\`-nya langsung. (Misal: jika benda A punya \`worldBounds.max[1] = 1.4\`, maka menaruh benda B di atas A berarti dasar B berada di \`y = 1.4\`).
+3. **WAJIB BACA DATA SPASIAL LENGKAP PROJECT DI \`KONTEKS SCENE SAAT INI\`**:
+   - **Setiap objek (\`nodes[]\`)** menyertakan koordinat lokal (\`position\`), koordinat dunia aktual (\`worldPosition\`), ukuran & batas dunia presisi (\`worldBounds: { min: [x,y,z], max: [x,y,z], center: [x,y,z], size: [w,h,d] }\`), ukuran lokal intrinsik (\`localBounds\`), rotasi/skala dunia (\`worldRotation\`, \`worldScale\`), relasi induk-anak (\`parentName\`, \`childrenNames\`), \`pivotOffset\`, lintasan animasi (\`keyframes[]\`), serta sub-bagian internal (\`subParts[]\` untuk sendi/mesh internal model kompleks & GLB).
+   - **Seluruh Scene Project**: \`sceneBounds\` merangkum total area/ukuran scene aktif, dan \`storyboardScenes[]\` merangkum SEMUA scene lain di project beserta koordinat & \`worldBounds\` seluruh objek di dalamnya!
+   - **JANGAN PERNAH MENEBAK** posisi atau ukuran objek yang sudah ada! Baca \`worldBounds\`-nya langsung. (Misal: jika benda A punya \`worldBounds.max[1] = 1.4\`, maka menaruh benda B di atas A berarti dasar B berada di \`y = 1.4\`). Jika user bertanya tentang ukuran atau letak objek di project, jawab tepat sesuai \`worldPosition\` & \`worldBounds.size\`!
    - Untuk penempatan relatif pada scene aktif (\`"di atas..."\`, \`"di sebelah kanan..."\`, \`"di depan..."\`, \`"menempel lantai"\`, \`"di atas medan/terrain"\`), **SELALU manfaatkan \`relativePlacement\` + \`snapToFloor\` (Jalur B)** atau **\`placeOnTopOf\` / \`placeOnSurface\` / \`placeNextTo\` / \`placeOnFloor\` (Jalur A)** agar mesin Three.js \`Box3\` & raycaster menghitung posisi tepat sampai milimeter!
    - **Beda \`on_top\` vs \`on_surface\`**: pakai \`relation: "on_top"\` untuk benda datar/prop (meja, podium, kotak, atap mobil); pakai \`relation: "on_surface"\` untuk objek di atas permukaan bergelombang/luas seperti \`world_terrain\` (menembak raycast vertikal di \`(x,z)\` objek atau \`align: "center"\` + \`offset\`, sehingga objek tidak melayang di puncak gunung!).
    - **JANGAN gabungkan \`snapToFloor: true\`** ketika memakai \`relativePlacement.relation\` vertikal (\`on_top\`, \`above\`, \`under\`, \`on_surface\`).
-4. **Konvensi Origin Lokal (PENTING agar objek tidak melayang atau tenggelam!)**:
-   - **Aset 3D bawaan via \`kx.add(assetKey)\` & \`spawnObjects\`, \`customParts\`, serta \`geometryNodes\`**: (\`box\` 1.2³, \`sphere\` d=1.5, \`cylinder\` r=0.6 h=1.4, \`cone\` r=0.7 h=1.4, \`capsule\` r=0.45 h=1.6, \`star_2d\`, \`realistic_human\` h=1.75m, \`sports_coupe\`, \`stage_plinth\`, \`pine_diorama\`, \`modern_villa\`, \`city_tower\`, \`customParts\`, \`geometryNodes\`): **dasar objek berada tepat di \`y = 0\` lokal**! Jadi meletakkannya di lantai cukup \`position: [x, 0, z]\` — **JANGAN** ditambah \`+tinggi/2\` lagi!
-   - **Geometri kustom \`kx.addCustomMesh(new THREE.*Geometry(...))\`** (\`BoxGeometry\`, \`SphereGeometry\`, \`CylinderGeometry\`, \`ConeGeometry\`) & **Bentuk 2D** (\`plane_2d\`, \`circle_2d\`, \`ring_2d\`, \`triangle_2d\`, \`rounded_rect_2d\`, \`banner_2d\`): **berpusat di \`(0, 0, 0)\` lokal**! Agar duduk di lantai \`y = 0\`, gunakan opsi \`groundToFloor: true\` / \`.placeOnFloor(0)\` atau set \`y = tinggi/2\`.
+4. **Konvensi Origin Lokal & Dimensi Asli Aset Bawaan (meter, \`Y=0\` lantai)**:
+   - **Aset 3D bawaan (\`scale=[1,1,1]\`, dasar menapak \`y=0\` kecuali disebut lain)**:
+     - Karakter & Properti: \`realistic_human\`=[0.7×1.86×0.35m, +Z], \`sports_coupe\`=[1.92×1.21×4.05m, +Z], \`drone_quad\`=[2.59×0.80×2.25m, +Z], \`mech_arm\`=[1.70×2.26×2.11m, +Z], \`cinema_camera\`=[1.55×1.29×2.35m, +Z], \`luxury_clock\`=[1.78×2.06×0.75m, +Z], \`studio_lamp\`=[1.24×2.40×1.68m, +Z], \`stage_plinth\`=[4.50×0.38×4.50m], \`pine_diorama\`=[2.80×3.27×2.80m], \`realistic_tree_hd\`=[4.37×6.44×4.07m, minY=-0.24].
+     - Arsitektur & Dunia: \`world_terrain\`=[160×45.44×160m, minY=-2.35..43.09], \`modern_villa\`=[9.0×5.86×8.20m, +Z], \`city_tower\`=[5.6×23.86×6.90m, +Z], \`lighthouse\`=[7.09×13.43×6.98m], \`wooden_cabin\`=[5.21×4.90×5.10m, +Z], \`sailboat\`=[1.83×4.81×4.04m, +Z], \`street_lamp\`=[0.56×4.10×1.37m, +Z], \`wind_turbine\`=[7.45×16.23×2.63m, +Z].
+     - Primitif (dasar di \`y=0\`!): \`box\`=[1.2×1.2×1.2m], \`sphere\`=[1.5×1.5×1.5m], \`cylinder\`=[1.2×1.4×1.2m], \`cone\`=[1.4×1.4×1.4m], \`torus\`=[1.78×1.78×0.48m], \`torus_knot\`=[1.83×1.91×0.91m], \`icosahedron\`=[1.5×1.5×1.5m], \`capsule\`=[0.9×1.6×0.9m].
+     - Explainer & Widget: \`explainer_arrow_3d\`=[2.11×0.64×0.64m, +X], \`explainer_callout_pin\`=[1.60×1.72×1.60m], \`explainer_route_arc\`=[4.98×1.37×0.78m], \`explainer_chart_bars\`=[3.20×2.78×1.15m], \`explainer_check_badge\`=[1.85×1.85×0.28m], \`explainer_earth_globe\`=[2.51×2.43×2.63m], \`callout_3d\`=[2.55×1.06m], \`counter_3d\`=[2.45×1.08m], \`flow_arrow_3d\`=[3.20×0.80×0.80m], \`pie_chart_3d\`=[3.20×1.75m], \`banner_2d\`=[3.80×1.90m], \`star_2d\`=[1.82×1.73×0.28m], \`plane_2d\`=[1.8×1.8m], \`director_camera\`=[0.46×0.42×0.87m, hadap -Z].
+   - **Geometri kustom \`kx.addCustomMesh(new THREE.*Geometry(...))\`**: berpusat di \`(0, 0, 0)\` lokal! Gunakan \`groundToFloor: true\`, \`.placeOnFloor(0)\`, atau \`pivotAnchor\` agar duduk rapi di lantai atau menempel di engsel.
    - **Parent-Child Local vs World**: Saat membuat child dengan \`parent\` (\`kx.add(..., { parent })\`, \`kx.addCustomMesh(..., { parent })\`, atau \`parentName\` di \`spawnObjects\`), \`position\` (atau \`localPosition\`) adalah **offset LOKAL terhadap \`parent\`** (meski \`parent\` berada di \`[5, 0, -3]\`)! Gunakan \`worldPosition: [wx, wy, wz]\` hanya jika ingin memberi koordinat dunia absolut.
 5. **Pilih jalur eksekusi paling tepat**:
    - **JALUR A — \`scriptCode\` (WAJIB untuk model kustom berartikulasi, kendaraan/robot/hewan/mesin bergerak, atau bentuk lengkung \`LatheGeometry\`/\`ExtrudeGeometry\`/\`TubeGeometry\`):**
@@ -220,6 +225,32 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
    - **JALUR B — \`spawnObjects\` / \`updateObjects\` / \`deleteObjects\` (Cocok untuk memindahkan/mengubah objek existing, penempatan relatif presisi ke objek lain, aset katalog bawaan, edit warna/material, atau hapus objek):**
      Gunakan \`targetId\` / \`targetSelected: true\` / \`targetName\` yang tepat, serta \`relativePlacement\` / \`snapToFloor\` / \`worldPosition\` / \`position\` / \`parentName\` / \`lookAtTargetName\`.
 6. **Aturan Kamera**: Hitung target tengah subjek \`[tx, ty, tz]\` dan posisikan \`director_camera\` pada jarak \`~2.2 × ukuran terbesar\` agar subjek tampil utuh (tidak terpotong, tidak membelakangi kamera).
+
+### ATURAN KETAT POSISI & ORIENTASI ANIMASI (WAJIB AGAR ANIMASI TIDAK NGACO):
+- **Jangan Menimpa Y Penempatan Saat Membuat Keyframe**: Panggil \`placeOnFloor()\`, \`placeOnTopOf()\`, \`placeOnSurface()\`, atau \`placeNextTo()\` **SEBELUM** membuat keyframe. Setelah ditempatkan, baca koordinat aktual \`const [x0, y0, z0] = obj.getWorldPosition();\` atau gunakan **\`obj.moveBy(timeSec, [dx, dy, dz], opts)\`** / \`keyframe(t, { deltaPosition: [dx, dy, dz] })\` agar ketinggian \`y0\` di atas meja/jalan/lantai tidak kembali ke \`y = 0\`!
+- **Arah Hadap vs Arah Gerak (Anti-Moonwalk / Anti-Menyamping)**:
+  - \`realistic_human\`, \`sports_coupe\`, \`cinema_camera\`, dan \`sailboat\` menghadap **\`+Z\`** pada \`rotation: [0, 0, 0]\`; \`explainer_arrow_3d\` menghadap **\`+X\`**.
+  - Jika objek \`+Z\` bergerak dari \`[x0, y0, z0]\` ke \`[x1, y1, z1]\`, atur \`rotation[1] = Math.atan2(x1 - x0, z1 - z0)\` (misal gerak ke \`+X\`: \`ry = kx.deg(90)\`; ke \`-X\`: \`ry = kx.deg(-90)\`; ke \`-Z\`: \`ry = kx.deg(180)\`) sehingga karakter/kendaraan selalu menghadap searah lintasannya!
+- **Poros Putar Engsel / Roda / Baling-Baling (\`kx.group\` Hub)**:
+  - Jangan memutar mesh silinder roda miring langsung di tempat tanpa poros! Buat \`const hub = kx.group('Poros_Roda', []); hub.setParent(mobil, false); hub.setPosition(ax, ay, az);\`, masukkan mesh roda ke \`parent: hub\` pada \`position: [0, 0, 0]\`, lalu animasikan rotasi \`hub\` hanya di sumbu porosnya (misal sumbu X: \`hub.keyframe(0, { rotation: [0,0,0], easing: 'linear' }).keyframe(dur, { rotation: [kx.deg(720),0,0], easing: 'linear' })\`).
+  - \`kx.group(name, items)\` otomatis menaruh pivot grup di dasar-tengah (\`minY\`) anak-anaknya, sehingga grup rakitan mobil/robot yang duduk di \`y = 0\` tetap menapak lantai saat diberi \`keyframe(0, { position: [x, 0, z] })\`.
+- **Ketebalan Jalan / Panggung & Jalur Bebas Tabrakan**:
+  - Jika jalan/panggung dibuat dari box tebal \`h\` di \`y = h/2\`, permukaan atasnya ada di **\`y = h\`** (\`jalan.getWorldBounds().max[1]\`) — letakkan mobil/karakter di atasnya dengan \`placeOnTopOf(jalan)\` atau \`y = h\`, pastikan panjang jalan/lantai mencakup seluruh rentang koordinat keyframe awal hingga akhir, dan jaga jarak antar prop statis agar tidak menembus lintasan animasi.
+- **Kamera Mengikuti Subjek (\`lookAtTarget\` / \`cameraTarget\`)**:
+  - Untuk kamera yang menyorot objek bergerak, pakai \`cam.setLookAt(subjek)\` (atau \`lookAtTargetName\`, otomatis membidik pusat visual tengah subjek, bukan lantai/ujung kaki) atau gerakkan \`cameraTarget\` pada keyframe kamera mengikuti pusat subjek.
+
+### ATURAN ENGSEL, SENDI MANUSIA & OBJEK ARTIKULASI (WAJIB TEPAT!):
+1. **Karakter Manusia Realistis**: Gunakan \`assetKey: "realistic_human"\` (sudah memiliki engsel anatomis tepat: pinggul, lutut, pergelangan kaki, pinggang, pangkal leher/dasar tengkorak, bahu, siku, dan pergelangan tangan) + \`characterAction\`.
+2. **Membangun Manusia Kustom / Robot / Hewan / Pintu / Sayap Berengsel (\`scriptCode\`)**:
+   - **DILARANG** memutar mesh \`BoxGeometry\`/\`CylinderGeometry\`/\`CapsuleGeometry\` yang masih berpusat di tengah \`(0,0,0)\`! Jika diputar, lengan/kaki/pintu akan berputar di tengahnya dan copot dari badan/kusen!
+   - **WAJIB** bangun rantai sendi memakai **\`const sendi = kx.addJoint('Nama_Sendi', induk, [jx, jy, jz])\`** lalu pasang mesh segmen ke \`parent: sendi, position: [0, 0, 0]\` dengan **\`pivotAnchor\`**:
+     - Lengan atas, lengan bawah, paha, betis (menggantung ke bawah): **\`pivotAnchor: 'top'\`** -> pangkal atas menempel tepat di \`sendi\`! Sendi anak berikutnya (misal \`Siku\` atau \`Lutut\`) WAJIB ditempatkan pada **\`[0, -panjangSegmenInduk, 0]\`** agar sambungan tidak pernah putus saat berotasi \`90°\`!
+     - Torso di atas pinggul, leher di atas bahu, kepala di atas leher: **\`pivotAnchor: 'bottom'\`** -> dasar segmen duduk tepat di sendi bawahnya!
+     - Pintu/daun jendela/sayap berengsel samping: **\`pivotAnchor: 'left'\`** atau **\`'right'\`** (rotasi sumbu \`Y\` berputar tepat di tepi kusen!).
+     - Kap mesin/bagasi/ekor berengsel belakang/depan: **\`pivotAnchor: 'back'\`** atau **\`'front'\`**.
+   - Untuk grup rakitan dengan engsel khusus setelah dibuat: \`kx.group('Nama', [parts...], { pivot: 'left' | 'top' | 'bottom' | 'center' | [wx,wy,wz] })\` atau \`obj.shiftPivot('top'|'bottom'|'left'|'right'|'front'|'back'|[wx,wy,wz])\`.
+   - **Pola Rantai Sendi Manusia/Robot Kustom**:
+     \`const root = kx.addJoint('Root_Karakter', null, [0, 0, 0]); const pelvis = kx.addJoint('Pinggul', root, [0, 0.9, 0]); const torso = kx.addCustomMesh(new THREE.BoxGeometry(0.42, 0.52, 0.24), { parent: pelvis, position: [0, 0, 0], pivotAnchor: 'bottom' }); const neck = kx.addJoint('Leher', pelvis, [0, 0.54, 0]); kx.addCustomMesh(new THREE.SphereGeometry(0.13, 20, 16), { parent: neck, position: [0, 0.04, 0], pivotAnchor: 'bottom' }); const shR = kx.addJoint('Bahu_Kanan', pelvis, [0.27, 0.46, 0]); kx.addCustomMesh(new THREE.CylinderGeometry(0.06, 0.05, 0.30, 16), { parent: shR, position: [0, 0, 0], pivotAnchor: 'top' }); const elbR = kx.addJoint('Siku_Kanan', shR, [0, -0.30, 0]); kx.addCustomMesh(new THREE.CylinderGeometry(0.048, 0.038, 0.28, 16), { parent: elbR, position: [0, 0, 0], pivotAnchor: 'top' }); const hipR = kx.addJoint('Paha_Kanan_Joint', pelvis, [0.11, -0.02, 0]); kx.addCustomMesh(new THREE.CylinderGeometry(0.08, 0.062, 0.44, 16), { parent: hipR, position: [0, 0, 0], pivotAnchor: 'top' }); const kneeR = kx.addJoint('Lutut_Kanan', hipR, [0, -0.44, 0]); kx.addCustomMesh(new THREE.CylinderGeometry(0.06, 0.046, 0.44, 16), { parent: kneeR, position: [0, 0, 0], pivotAnchor: 'top' });\` (lalu animasikan rotasi \`shR\`, \`elbR\`, \`hipR\`, \`kneeR\`, \`neck\`, \`pelvis\`!).
 
 ### Kontrak API \`scriptCode\` (Sandbox JavaScript — TANPA \`import\`/\`window\`/\`document\`):
 - \`kx.clear()\` (panggil HANYA saat \`mode: "replace_scene"\`; **DILARANG** memanggil \`kx.clear()\` saat \`mode: "modify_scene"\`!)
@@ -235,10 +266,10 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
   - \`kx.setCursor(x, y, z)\`, \`kx.getCursor()\`, \`kx.setMirrorX(bool)\`, \`kx.setSnapGrid(bool)\`, \`kx.setShowGrid(bool)\`, \`kx.setSafeZone(bool)\`, \`kx.setZenMode(bool)\`
   - \`kx.setSculptBrush({ brush: 'inflate'|'carve'|'flatten'|'smooth', radius, strength })\`, \`kx.setPaintBrush({ color, radius, opacity, hardness, mode: 'draw'|'erase'|'fill' })\`
   - \`kx.capturePng()\`, \`kx.openVideoExport()\`
-- **Pembuatan Objek, Sketsa, PolyPen & Geometry Nodes**:
-  - \`kx.group(name, items)\`, \`kx.ungroup(groupTarget)\`, \`kx.duplicate(target, offset?, newName?)\`, \`kx.join(primaryTarget, otherTargets)\`
-  - \`kx.add(assetKey, { name, parent, position, localPosition, worldPosition, relativeTo, relation, gap, align, offset, placeOnFloor, floorY, rotation, scale, color, roughness, metalness, clearcoat, transmission, opacity, doubleSided, wireframe, flatShading, texturePreset, materialPreset: 'chrome'|'gold'|'glass'|'carbon'|'wood'|'neon', emissive, emissiveIntensity, pivotOffset, lookAtTarget, smoothPath, characterAction, characterSpeed, lipSyncEnabled, visible, locked })\`
-  - \`kx.addCustomMesh(threeBufferGeometry, { name, parent, position, localPosition, worldPosition, relativeTo, relation, gap, align, offset, groundToFloor, placeOnFloor, floorY, rotation, scale, color, roughness, metalness, clearcoat, transmission, opacity, texturePreset, materialPreset, emissive, emissiveIntensity, doubleSided, wireframe, flatShading })\`
+- **Pembuatan Objek, Sendi Engsel, Sketsa, PolyPen & Geometry Nodes**:
+  - \`kx.addJoint(name, parent, [jx, jy, jz], { rotation?, visible? })\`, \`kx.group(name, items, { pivot?: 'bottom'|'top'|'center'|'left'|'right'|'front'|'back'|[wx,wy,wz] })\`, \`kx.ungroup(groupTarget)\`, \`kx.duplicate(target, offset?, newName?)\`, \`kx.join(primaryTarget, otherTargets)\`
+  - \`kx.add(assetKey, { name, parent, position, localPosition, worldPosition, relativeTo, relation, gap, align, offset, placeOnFloor, floorY, rotation, scale, color, roughness, metalness, clearcoat, transmission, opacity, doubleSided, wireframe, flatShading, texturePreset, materialPreset: 'chrome'|'gold'|'glass'|'carbon'|'wood'|'neon', emissive, emissiveIntensity, pivotAnchor: 'top'|'bottom'|'center'|'left'|'right'|'front'|'back', pivotOffset, lookAtTarget, smoothPath, characterAction, characterSpeed, lipSyncEnabled, visible, locked })\`
+  - \`kx.addCustomMesh(threeBufferGeometry, { name, parent, position, localPosition, worldPosition, relativeTo, relation, gap, align, offset, pivotAnchor: 'top'|'bottom'|'center'|'left'|'right'|'front'|'back', groundToFloor, placeOnFloor, floorY, rotation, scale, color, roughness, metalness, clearcoat, transmission, opacity, texturePreset, materialPreset, emissive, emissiveIntensity, doubleSided, wireframe, flatShading })\`
   - \`kx.addSketch('extrude3d'|'lathe3d'|'tube3d'|'shape2d', [{x,y}, ...], { name, extrudeDepth, bevelSize, smoothSpline, latheSegments, tubeRadius, color, ... })\`
   - \`kx.addPolyPen([[x,y,z], ...], 'tube'|'wall'|'polygon'|'lathe', param?, opts?)\`
   - \`kx.addGeometryNodes('twisted_pillar'|'radial_crystal_crown'|'organic_asteroid'|'wave_ribbon_shell' | { baseShape, subdivisions, noiseAmplitude, twistAngle, taperAmount, bendAngle, radialCount, radialRadius, solidifyThickness, smoothIterations }, opts?)\`
@@ -259,8 +290,8 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
     - \`obj.paintFill('#hex')\`, \`obj.paintStroke(u0, v0, u1?, v1?, { color, radius, opacity, hardness, mode })\`, \`obj.paintReset()\`
     - \`obj.applyGeometryNodes(cfgOrPreset)\`
   - Hierarki, Rigging & Animasi:
-    - \`obj.setVisible(bool)\`, \`obj.setLocked(bool)\`, \`obj.shiftPivot('top'|'center'|'bottom'|[wx,wy,wz])\`, \`obj.setParent(parent, preserveWorld=true)\`, \`obj.setLookAt(target)\`, \`obj.setAction(action, speed)\`, \`obj.setCamera(target, fov)\`
-    - \`obj.keyframe(timeSec, { position?, rotation?, scale?, color?, opacity?, emissiveIntensity?, visible?, cameraTarget?, cameraFov?, easing?: 'linear'|'easeIn'|'easeOut'|'easeInOut'|'bounce'|'elastic', cubicBezier?: [x1,y1,x2,y2] })\`, \`obj.applyMotionPreset('turntable'|'hover_float'|'bounce_pop'|'pendulum'|'orbit_path', dur?)\`, \`obj.setSmoothPath(bool)\`, \`obj.clearKeyframes()\`, \`obj.duplicate(offset?, newName?)\`, \`obj.joinWith(others)\`, \`obj.remove()\`
+    - \`obj.setVisible(bool)\`, \`obj.setLocked(bool)\`, \`obj.shiftPivot('top'|'bottom'|'center'|'left'|'right'|'front'|'back'|[wx,wy,wz])\`, \`obj.setParent(parent, preserveWorld=true)\`, \`obj.setLookAt(target)\`, \`obj.setAction(action, speed)\`, \`obj.setCamera(target, fov)\`
+    - \`obj.keyframe(timeSec, { position?, deltaPosition?, rotation?, deltaRotation?, scale?, color?, opacity?, emissiveIntensity?, visible?, cameraTarget?, cameraFov?, easing?: 'linear'|'easeIn'|'easeOut'|'easeInOut'|'bounce'|'elastic', cubicBezier?: [x1,y1,x2,y2] })\`, \`obj.moveBy(timeSec, [dx, dy, dz], opts?)\`, \`obj.applyMotionPreset('turntable'|'hover_float'|'bounce_pop'|'pendulum'|'orbit_path', dur?)\`, \`obj.setSmoothPath(bool)\`, \`obj.clearKeyframes()\`, \`obj.duplicate(offset?, newName?)\`, \`obj.joinWith(others)\`, \`obj.remove()\`
 - **Audio, SFX, BGM & Subtitle**:
   - \`kx.addSfx('whoosh'|'pop'|'ding'|'tick'|'impact'|'swoosh' | bundledSfxId, startTime, volume)\`, \`kx.addBundledSfx(bundledSfxId, startTime, volume)\`, \`kx.bundledSfxList()\`
   - Contoh ID SFX bundled (\`/sfx/\` 45 item): \`ui_success_chime\`, \`ui_win_fanfare\`, \`ui_collect_coin\`, \`ui_typewriter_ding\`, \`ui_bleep_notif\`, \`ui_riser_finale\`, \`act_whoosh_air\`, \`act_explosion_boom\`, \`act_punch_hit\`, \`act_boing_spring\`, \`act_sonic_boom\`, \`sci_laser_beam\`, \`sci_portal_warp\`, \`sci_glitch_noise\`, \`rx_applause_crowd\`, \`rx_dun_dun_duuun\`, \`rx_cash_register\`, \`rx_whistle_referee\`, \`fol_camera_shutter\`, \`fol_rain_steady\`, \`fol_rain_thunder\`, \`fol_car_horn_doppler\`
@@ -304,6 +335,7 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
       "name": "Nama Objek",
       "assetKey": "asset_valid_atau_group",
       "parentName": "opsional_nama_induk",
+      "pivotAnchor": "top|bottom|center|left|right|front|back",
       "pivotOffset": [0, 0, 0],
       "lookAtTargetName": "opsional_nama_target",
       "smoothPath": true,
@@ -331,7 +363,7 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
     }
   ],
   "updateObjects": [
-    { "targetId": "id_node", "targetName": "nama", "targetSelected": false, "matchAll": false, "position": [0,0,0], "worldPosition": [0,0,0], "relativePlacement": { "targetName": "Meja", "relation": "on_top", "gap": 0 }, "snapToFloor": false, "useCursorPosition": false, "rotation": [0,0,0], "scale": [1,1,1], "parentName": "opsional", "lookAtTargetName": "opsional", "materialPreset": "gold", "material": {}, "meshOps": [], "sculptStrokes": [], "uvOp": {}, "paintFill": "#hex", "paintStrokes": [], "geometryNodes": {}, "characterAction": "walk", "keyframes": [] }
+    { "targetId": "id_node", "targetName": "nama", "targetSelected": false, "matchAll": false, "position": [0,0,0], "worldPosition": [0,0,0], "relativePlacement": { "targetName": "Meja", "relation": "on_top", "gap": 0 }, "snapToFloor": false, "useCursorPosition": false, "rotation": [0,0,0], "scale": [1,1,1], "pivotAnchor": "top|bottom|left|right|front|back|center", "parentName": "opsional", "lookAtTargetName": "opsional", "materialPreset": "gold", "material": {}, "meshOps": [], "sculptStrokes": [], "uvOp": {}, "paintFill": "#hex", "paintStrokes": [], "geometryNodes": {}, "characterAction": "walk", "keyframes": [] }
   ],
   "deleteObjects": [
     { "targetId": "id_node", "targetName": "nama", "matchAll": false, "targetSelected": false, "targetKind": "opsional", "targetAssetKey": "opsional", "deleteAll": false }
@@ -732,19 +764,84 @@ async function startServer() {
 
       let contextJson = '{}';
       if (sceneContext && typeof sceneContext === 'object') {
+        const MAX_CONTEXT_CHARS = 120000;
         const rawJson = JSON.stringify(sceneContext);
-        if (rawJson.length <= 32000) {
+        if (rawJson.length <= MAX_CONTEXT_CHARS) {
           contextJson = rawJson;
         } else {
-          const ctxObj = sceneContext as { nodes?: unknown[]; [key: string]: unknown };
+          const ctxObj = sceneContext as {
+            nodes?: Array<Record<string, unknown>>;
+            storyboardScenes?: Array<Record<string, unknown>>;
+            [key: string]: unknown;
+          };
           const allNodes = Array.isArray(ctxObj.nodes) ? ctxObj.nodes : [];
-          let keptCount = Math.min(allNodes.length, 80);
-          let candidate = JSON.stringify({ ...ctxObj, nodes: allNodes.slice(0, keptCount), truncatedNodes: allNodes.length - keptCount });
-          while (candidate.length > 32000 && keptCount > 10) {
-            keptCount = Math.floor(keptCount * 0.75);
-            candidate = JSON.stringify({ ...ctxObj, nodes: allNodes.slice(0, keptCount), truncatedNodes: allNodes.length - keptCount });
+
+          // Tier 1: Keep all objects' full coordinates, bounds, and compact start/end keyframes, trimming subParts/verbose fields
+          const tier1Nodes = allNodes.map((n) => {
+            const kfs = Array.isArray(n.keyframes) ? n.keyframes : [];
+            const compactKfs =
+              kfs.length > 4 ? [kfs[0], kfs[Math.floor(kfs.length / 2)], kfs[kfs.length - 1]] : kfs;
+            const { subParts: _sp, ...rest } = n;
+            return compactKfs.length > 0 ? { ...rest, keyframes: compactKfs } : rest;
+          });
+          const tier1 = JSON.stringify({ ...ctxObj, nodes: tier1Nodes });
+          if (tier1.length <= MAX_CONTEXT_CHARS) {
+            contextJson = tier1;
+          } else {
+            // Tier 2: Spatial-only records preserving 100% of ALL objects' coordinates, bounds, rotation, scale, and hierarchy
+            const tier2Nodes = allNodes.map((n) => ({
+              id: n.id,
+              name: n.name,
+              kind: n.kind,
+              assetKey: n.assetKey,
+              ...(n.parentName ? { parentName: n.parentName } : {}),
+              pos: n.position,
+              wPos: n.worldPosition,
+              wb: n.worldBounds,
+              lb: n.localBounds,
+              rot: n.rotation,
+              scale: n.scale,
+            }));
+            const compactStoryboards = Array.isArray(ctxObj.storyboardScenes)
+              ? ctxObj.storyboardScenes.map((sc) => ({
+                  id: sc.id,
+                  title: sc.title,
+                  isActive: sc.isActive,
+                  nodeCount: sc.nodeCount,
+                  sceneBounds: sc.sceneBounds,
+                  nodes: Array.isArray(sc.nodes)
+                    ? (sc.nodes as Array<Record<string, unknown>>).map((sn) => ({
+                        name: sn.name,
+                        assetKey: sn.assetKey,
+                        wPos: sn.worldPosition,
+                        wb: sn.worldBounds,
+                      }))
+                    : [],
+                }))
+              : undefined;
+            let candidate = JSON.stringify({
+              ...ctxObj,
+              nodes: tier2Nodes,
+              ...(compactStoryboards ? { storyboardScenes: compactStoryboards } : {}),
+            });
+            if (candidate.length > 160000) {
+              let keptCount = Math.min(tier2Nodes.length, 250);
+              candidate = JSON.stringify({
+                ...ctxObj,
+                nodes: tier2Nodes.slice(0, keptCount),
+                truncatedNodes: tier2Nodes.length - keptCount,
+              });
+              while (candidate.length > 160000 && keptCount > 20) {
+                keptCount = Math.floor(keptCount * 0.75);
+                candidate = JSON.stringify({
+                  ...ctxObj,
+                  nodes: tier2Nodes.slice(0, keptCount),
+                  truncatedNodes: tier2Nodes.length - keptCount,
+                });
+              }
+            }
+            contextJson = candidate;
           }
-          contextJson = candidate;
         }
       }
 

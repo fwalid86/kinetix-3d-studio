@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Vec3Tuple } from '../types/studio';
+import { Keyframe, SceneNodeMeta, Vec3Tuple } from '../types/studio';
 import { AiRelativeRelation } from '../types/aiDirector';
 
 export interface ObjectWorldBoundsResult {
@@ -332,3 +332,117 @@ export function placeObjectRelativeTo(
 
   return translateObjectByWorldDelta(obj, [dx + offX, dy + offY, dz + offZ]);
 }
+
+const _aimBox = new THREE.Box3();
+const _aimMeshBox = new THREE.Box3();
+
+/**
+ * Computes the world-space visual center of a target object for LookAt/camera framing
+ * so tracking cameras aim at the middle of the character/object instead of its floor origin (Y=0).
+ * Assumes world matrices under scene root are already up to date.
+ */
+export function computeObjectLookAtWorldPoint(
+  targetObj: THREE.Object3D,
+  out: THREE.Vector3 = new THREE.Vector3()
+): THREE.Vector3 {
+  _aimBox.makeEmpty();
+  let hasGeo = false;
+  traverseVisibleBoundsMeshes(targetObj, (m) => {
+    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+    if (!m.geometry.boundingBox) return;
+    _aimMeshBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
+    if (!_aimMeshBox.isEmpty()) {
+      _aimBox.union(_aimMeshBox);
+      hasGeo = true;
+    }
+  });
+  if (hasGeo && !_aimBox.isEmpty()) {
+    return _aimBox.getCenter(out);
+  }
+  return targetObj.getWorldPosition(out);
+}
+
+/**
+ * Orients `obj` toward `targetWorld` respecting asset forward/beam axis conventions
+ * (e.g., spot_light / directional_light shine along local -Y, while standard objects use +Z).
+ */
+export function orientObjectLookAt(
+  obj: THREE.Object3D,
+  targetWorld: THREE.Vector3,
+  assetKey?: string
+): void {
+  obj.lookAt(targetWorld);
+  if (assetKey === 'spot_light' || assetKey === 'directional_light') {
+    obj.rotateX(-Math.PI / 2);
+  }
+}
+
+export function remapLocalTransformBetweenParents(
+  pos: Vec3Tuple,
+  rot: Vec3Tuple,
+  scl: Vec3Tuple,
+  oldParentWorld: THREE.Matrix4,
+  newParentWorldInv: THREE.Matrix4
+): { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple } {
+  const localQuat = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(rot[0], rot[1], rot[2], 'XYZ')
+  );
+  const localMat = new THREE.Matrix4().compose(
+    new THREE.Vector3(pos[0], pos[1], pos[2]),
+    localQuat,
+    new THREE.Vector3(scl[0], scl[1], scl[2])
+  );
+  const worldMat = new THREE.Matrix4().multiplyMatrices(oldParentWorld, localMat);
+  const nextLocalMat = new THREE.Matrix4().multiplyMatrices(newParentWorldInv, worldMat);
+  const outPos = new THREE.Vector3();
+  const outQuat = new THREE.Quaternion();
+  const outScl = new THREE.Vector3();
+  nextLocalMat.decompose(outPos, outQuat, outScl);
+  const outEuler = new THREE.Euler().setFromQuaternion(outQuat, 'XYZ');
+  return {
+    position: [round3(outPos.x), round3(outPos.y), round3(outPos.z)],
+    rotation: [round3(outEuler.x), round3(outEuler.y), round3(outEuler.z)],
+    scale: [round3(outScl.x), round3(outScl.y), round3(outScl.z)],
+  };
+}
+
+export function remapNodeForParentChange(
+  node: SceneNodeMeta,
+  oldParentWorld: THREE.Matrix4,
+  newParentWorld: THREE.Matrix4
+): { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple; keyframes: Keyframe[] } {
+  if (Math.abs(newParentWorld.determinant()) < 1e-10) {
+    return {
+      position: [...node.position] as Vec3Tuple,
+      rotation: [...node.rotation] as Vec3Tuple,
+      scale: [...node.scale] as Vec3Tuple,
+      keyframes: node.keyframes,
+    };
+  }
+  const newParentWorldInv = new THREE.Matrix4().copy(newParentWorld).invert();
+  const baseTf = remapLocalTransformBetweenParents(
+    node.position,
+    node.rotation,
+    node.scale,
+    oldParentWorld,
+    newParentWorldInv
+  );
+  const remappedKeyframes = node.keyframes.map((kf) => {
+    if (!kf.position && !kf.rotation && !kf.scale) return kf;
+    const kfTf = remapLocalTransformBetweenParents(
+      kf.position ?? node.position,
+      kf.rotation ?? node.rotation,
+      kf.scale ?? node.scale,
+      oldParentWorld,
+      newParentWorldInv
+    );
+    return {
+      ...kf,
+      position: kf.position ? kfTf.position : undefined,
+      rotation: kf.rotation ? kfTf.rotation : undefined,
+      scale: kf.scale ? kfTf.scale : undefined,
+    };
+  });
+  return { ...baseTf, keyframes: remappedKeyframes };
+}
+

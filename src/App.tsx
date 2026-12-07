@@ -64,6 +64,7 @@ import {
   BUILTIN_ASSET_CATALOG,
   DEFAULT_MATERIAL_CONFIG,
   applyMaterialConfigToObject,
+  applyPivotAnchorToObject,
   applyPivotDeltaToObject,
   buildBuiltinObject,
   buildPluginAssetObject,
@@ -241,12 +242,11 @@ import {
   AiDeleteObjectSpec,
   AiGenerationStyle,
   AiRelativePlacementSpec,
-  AiSceneContext,
-  AiSceneContextNode,
   AiScenePlan,
   AiStudioActionId,
   AiTtsVoiceoverSpec,
   AiUpdateObjectSpec,
+  PivotAnchorMode,
 } from './types/aiDirector';
 import {
   applyAiMeshOpsToObject,
@@ -260,11 +260,14 @@ import {
   sanitizeVec3,
 } from './engine/aiDirectorClient';
 import {
+  computeObjectLookAtWorldPoint,
   computeObjectWorldBounds,
+  orientObjectLookAt,
   placeObjectOnFloor,
   placeObjectRelativeTo,
   setObjectWorldPosition,
 } from './engine/spatialPlacement';
+import { buildAiProjectSceneContext } from './engine/projectSpatialContext';
 
 function makeId(prefix = 'node') {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -2470,6 +2473,9 @@ export default function App() {
             const pv = sanitizeVec3(match.pivotOffset, [0, 0, 0]);
             applyPivotDeltaToObject(obj, pv);
             nextPivotOffset = pv;
+          } else if (match.pivotAnchor && obj) {
+            const pv = applyPivotAnchorToObject(obj, match.pivotAnchor as PivotAnchorMode);
+            if (pv) nextPivotOffset = pv;
           }
 
           const hasDirectLocalPos = Boolean(match.localPosition || match.position);
@@ -2638,6 +2644,9 @@ export default function App() {
         for (const spec of plan.spawnObjects.slice(0, 48)) {
           const built = buildObjectFromAiSpec(spec, webglCaps.isSoftwareGl, webglCaps.maxAniso);
           const id = makeId('ai');
+          const kfs = sanitizeKeyframes(spec.keyframes, nextDuration, makeId);
+          totalKeyframes += kfs.length;
+
           const hasExplicitSpawnPos =
             spec.useCursorPosition ||
             spec.localPosition !== undefined ||
@@ -2648,19 +2657,25 @@ export default function App() {
             Number(built.object.position.y.toFixed(3)),
             Number(built.object.position.z.toFixed(3)),
           ];
+          const firstKfPos = kfs.find((k) => Boolean(k.position))?.position;
           const pos: Vec3Tuple = spec.useCursorPosition
             ? [...cursor3D]
             : hasExplicitSpawnPos
             ? sanitizeVec3(spec.localPosition ?? spec.position ?? spec.worldPosition, [0, 0, 0])
+            : firstKfPos
+            ? ([...firstKfPos] as Vec3Tuple)
             : defaultObjPos;
           const rot: Vec3Tuple = sanitizeVec3(spec.rotation, [0, 0, 0]);
           const scl: Vec3Tuple = sanitizeVec3(spec.scale, [1, 1, 1]);
-          const pivotOffset = Array.isArray(spec.pivotOffset)
+          let pivotOffset = Array.isArray(spec.pivotOffset)
             ? sanitizeVec3(spec.pivotOffset, [0, 0, 0])
             : undefined;
 
           if (pivotOffset) {
             applyPivotDeltaToObject(built.object, pivotOffset);
+          } else if (spec.pivotAnchor) {
+            const pv = applyPivotAnchorToObject(built.object, spec.pivotAnchor as PivotAnchorMode);
+            if (pv) pivotOffset = pv;
           }
           built.object.position.set(pos[0], pos[1], pos[2]);
           built.object.rotation.set(rot[0], rot[1], rot[2]);
@@ -2670,9 +2685,6 @@ export default function App() {
           const isLight = built.kind === 'light';
           const isCam = built.kind === 'camera';
           const isHuman = built.assetKey === 'realistic_human';
-
-          const kfs = sanitizeKeyframes(spec.keyframes, nextDuration, makeId);
-          totalKeyframes += kfs.length;
 
           const newNode: SceneNodeMeta = {
             id,
@@ -2943,8 +2955,30 @@ export default function App() {
           }
 
           node.position = resolvedPos;
-          if (op.isUpdate && !op.hadExplicitKfs && !op.motionPreset && node.keyframes.length > 0) {
-            node.keyframes = shiftKeyframesDelta(node.keyframes, startPos, resolvedPos);
+          if (!op.motionPreset && node.keyframes.length > 0) {
+            let shouldShiftKfs = !op.hadExplicitKfs;
+            if (!shouldShiftKfs) {
+              const firstPosKf = [...node.keyframes]
+                .sort((a, b) => a.time - b.time)
+                .find((k) => Boolean(k.position));
+              if (firstPosKf?.position) {
+                const dStartSq =
+                  (firstPosKf.position[0] - startPos[0]) ** 2 +
+                  (firstPosKf.position[1] - startPos[1]) ** 2 +
+                  (firstPosKf.position[2] - startPos[2]) ** 2;
+                const dResolvedSq =
+                  (firstPosKf.position[0] - resolvedPos[0]) ** 2 +
+                  (firstPosKf.position[1] - resolvedPos[1]) ** 2 +
+                  (firstPosKf.position[2] - resolvedPos[2]) ** 2;
+                // Only shift explicit keyframes if they were authored at startPos rather than already at resolvedPos
+                if (dStartSq < 1e-3 && dResolvedSq > 1e-3) {
+                  shouldShiftKfs = true;
+                }
+              }
+            }
+            if (shouldShiftKfs) {
+              node.keyframes = shiftKeyframesDelta(node.keyframes, startPos, resolvedPos);
+            }
           }
         }
       }
@@ -3436,12 +3470,10 @@ export default function App() {
       setAiLoading(true);
 
       try {
-        const nodeNameById = new Map(nodes.map((n) => [n.id, n.name]));
-        viewportRef.current?.getAllSceneGroup()?.updateMatrixWorld(true);
-        const ctx: AiSceneContext = {
+        const ctx = buildAiProjectSceneContext({
           projectTitle: currentProjectTitle,
           duration,
-          currentTime: Number(currentTime.toFixed(2)),
+          currentTime,
           environmentPreset,
           screenPreview,
           cameraViewMode,
@@ -3453,39 +3485,12 @@ export default function App() {
           cursor3D,
           selectedId,
           selectedIds,
-          nodes: nodes.map((n): AiSceneContextNode => {
-            const obj = viewportRef.current?.getObject(n.id);
-            const wb = obj ? computeObjectWorldBounds(obj) : null;
-            return {
-              id: n.id,
-              name: n.name,
-              kind: n.kind,
-              assetKey: n.assetKey,
-              ...(n.parentId
-                ? { parentId: n.parentId, parentName: nodeNameById.get(n.parentId) }
-                : {}),
-              visible: n.visible,
-              position: n.position.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
-              ...(wb ? { worldPosition: wb.worldPosition } : {}),
-              ...(wb && wb.hasGeometry
-                ? {
-                    worldBounds: {
-                      min: wb.min,
-                      max: wb.max,
-                      center: wb.center,
-                      size: wb.size,
-                    },
-                  }
-                : {}),
-              rotation: n.rotation.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
-              scale: n.scale.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
-              color: n.material.color,
-              keyframeCount: n.keyframes.length,
-              characterAction: n.characterAction,
-              characterSpeed: n.characterSpeed,
-            };
-          }),
-        };
+          nodes,
+          getObject: (id) => viewportRef.current?.getObject(id),
+          sceneRoot: viewportRef.current?.getAllSceneGroup(),
+          storyboardScenes,
+          activeStoryboardSceneId,
+        });
 
         const plan = await requestAiScenePlan(
           prompt,
@@ -3920,7 +3925,7 @@ export default function App() {
       setStoryboardBusySceneId(id);
       setStoryboardBusyAction('ai_3d');
       try {
-        const ctx: AiSceneContext = {
+        const ctx = buildAiProjectSceneContext({
           projectTitle: target.title,
           duration: target.duration,
           currentTime: 0,
@@ -3930,7 +3935,9 @@ export default function App() {
           cursor3D: [0, 0, 0],
           selectedId: null,
           nodes: [],
-        };
+          storyboardScenes,
+          activeStoryboardSceneId: id,
+        });
         const fullPrompt = `${target.visualPrompt}\n\nDurasi target scene: ${target.duration} detik. Environment: ${target.environmentPreset}. Buat kamera dinamis (director_camera) dengan framing menarik.`;
         const plan = await requestAiScenePlan(fullPrompt, ctx, [], 'new_project');
         applyAiScenePlan(plan, 'new_project');
@@ -4904,10 +4911,10 @@ export default function App() {
         const obj = vp.getObject(n.id);
         const tObj = vp.getObject(n.lookAtTargetId);
         if (!obj || !tObj) continue;
-        tObj.getWorldPosition(tmpTarget);
+        computeObjectLookAtWorldPoint(tObj, tmpTarget);
         obj.getWorldPosition(tmpPos);
         if (tmpTarget.distanceToSquared(tmpPos) >= 1e-6) {
-          obj.lookAt(tmpTarget);
+          orientObjectLookAt(obj, tmpTarget, n.assetKey);
           obj.updateMatrixWorld(true);
         }
       }
@@ -5741,30 +5748,58 @@ export default function App() {
         res.position[2] - oldPos[2],
       ];
 
+      const childShift = res.pivotDelta;
+      const hasChildShift =
+        Math.abs(childShift[0]) > 1e-5 ||
+        Math.abs(childShift[1]) > 1e-5 ||
+        Math.abs(childShift[2]) > 1e-5;
+
       setNodes((prev) =>
         prev.map((n) => {
-          if (n.id !== nodeId) return n;
-          const prevPivot = n.pivotOffset ?? [0, 0, 0];
-          const nextPivot: Vec3Tuple = [
-            Number((prevPivot[0] + res.pivotDelta[0]).toFixed(4)),
-            Number((prevPivot[1] + res.pivotDelta[1]).toFixed(4)),
-            Number((prevPivot[2] + res.pivotDelta[2]).toFixed(4)),
-          ];
-          return {
-            ...n,
-            position: res.position,
-            pivotOffset: nextPivot,
-            keyframes: n.keyframes.map((k) => ({
-              ...k,
-              position: k.position
-                ? ([
-                    Number((k.position[0] + dPos[0]).toFixed(3)),
-                    Number((k.position[1] + dPos[1]).toFixed(3)),
-                    Number((k.position[2] + dPos[2]).toFixed(3)),
-                  ] as Vec3Tuple)
-                : undefined,
-            })),
-          };
+          if (n.id === nodeId) {
+            const prevPivot = n.pivotOffset ?? [0, 0, 0];
+            const nextPivot: Vec3Tuple = [
+              Number((prevPivot[0] + res.pivotDelta[0]).toFixed(4)),
+              Number((prevPivot[1] + res.pivotDelta[1]).toFixed(4)),
+              Number((prevPivot[2] + res.pivotDelta[2]).toFixed(4)),
+            ];
+            return {
+              ...n,
+              position: res.position,
+              pivotOffset: nextPivot,
+              keyframes: n.keyframes.map((k) => ({
+                ...k,
+                position: k.position
+                  ? ([
+                      Number((k.position[0] + dPos[0]).toFixed(3)),
+                      Number((k.position[1] + dPos[1]).toFixed(3)),
+                      Number((k.position[2] + dPos[2]).toFixed(3)),
+                    ] as Vec3Tuple)
+                  : undefined,
+              })),
+            };
+          }
+          if (hasChildShift && n.parentId === nodeId) {
+            return {
+              ...n,
+              position: [
+                Number((n.position[0] - childShift[0]).toFixed(3)),
+                Number((n.position[1] - childShift[1]).toFixed(3)),
+                Number((n.position[2] - childShift[2]).toFixed(3)),
+              ],
+              keyframes: n.keyframes.map((k) => ({
+                ...k,
+                position: k.position
+                  ? ([
+                      Number((k.position[0] - childShift[0]).toFixed(3)),
+                      Number((k.position[1] - childShift[1]).toFixed(3)),
+                      Number((k.position[2] - childShift[2]).toFixed(3)),
+                    ] as Vec3Tuple)
+                  : undefined,
+              })),
+            };
+          }
+          return n;
         })
       );
 

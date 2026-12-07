@@ -212,36 +212,45 @@ export function evaluateNodeAtTime(node: SceneNodeMeta, time: number): Evaluated
   let finalTarget = lerpTuple(tA, tB, alpha);
 
   if ((node.kind === 'camera' || node.smoothPath) && kfs.length >= 3) {
-    const posCurve = new THREE.CatmullRomCurve3(
-      kfs.map((k) => {
-        const p = k.position ?? node.position;
-        return new THREE.Vector3(p[0], p[1], p[2]);
-      }),
-      false,
-      'catmullrom',
-      0.5
-    );
+    // Map segment [prevIdx -> prevIdx+1] to CatmullRomCurve3's uniform index parameter i / (N - 1)
+    // so non-uniform keyframe timestamps hit exact keyframe coordinates at every keyframe time.
+    const u = Math.max(0, Math.min(1, (prevIdx + alpha) / (kfs.length - 1)));
 
-    const totalDur = Math.max(0.0001, last.time - kfs[0].time);
-    const segStartU = (prev.time - kfs[0].time) / totalDur;
-    const segEndU = (next.time - kfs[0].time) / totalDur;
-    const u = Math.max(0, Math.min(1, segStartU + (segEndU - segStartU) * alpha));
-
-    const sp = posCurve.getPoint(u);
-    finalPos = [sp.x, sp.y, sp.z];
+    const posSegSq =
+      (pB[0] - pA[0]) * (pB[0] - pA[0]) +
+      (pB[1] - pA[1]) * (pB[1] - pA[1]) +
+      (pB[2] - pA[2]) * (pB[2] - pA[2]);
+    if (posSegSq < 1e-8) {
+      // Hold segment: avoid Catmull-Rom overshoot loop out and back
+      finalPos = pA;
+    } else {
+      let runningPos = node.position;
+      const posPts = kfs.map((k) => {
+        if (k.position) runningPos = k.position;
+        return new THREE.Vector3(runningPos[0], runningPos[1], runningPos[2]);
+      });
+      const posCurve = new THREE.CatmullRomCurve3(posPts, false, 'catmullrom', 0.5);
+      const sp = posCurve.getPoint(u);
+      finalPos = [sp.x, sp.y, sp.z];
+    }
 
     if (node.kind === 'camera') {
-      const tgtCurve = new THREE.CatmullRomCurve3(
-        kfs.map((k) => {
-          const t = k.cameraTarget ?? defaultTarget;
-          return new THREE.Vector3(t[0], t[1], t[2]);
-        }),
-        false,
-        'catmullrom',
-        0.5
-      );
-      const st = tgtCurve.getPoint(u);
-      finalTarget = [st.x, st.y, st.z];
+      const tgtSegSq =
+        (tB[0] - tA[0]) * (tB[0] - tA[0]) +
+        (tB[1] - tA[1]) * (tB[1] - tA[1]) +
+        (tB[2] - tA[2]) * (tB[2] - tA[2]);
+      if (tgtSegSq < 1e-8) {
+        finalTarget = tA;
+      } else {
+        let runningTgt = defaultTarget;
+        const tgtPts = kfs.map((k) => {
+          if (k.cameraTarget) runningTgt = k.cameraTarget;
+          return new THREE.Vector3(runningTgt[0], runningTgt[1], runningTgt[2]);
+        });
+        const tgtCurve = new THREE.CatmullRomCurve3(tgtPts, false, 'catmullrom', 0.5);
+        const st = tgtCurve.getPoint(u);
+        finalTarget = [st.x, st.y, st.z];
+      }
     }
   }
 
@@ -278,32 +287,38 @@ export function generateMotionPresetKeyframes(
   const [rx, ry, rz] = node.rotation;
   const [sx, sy, sz] = node.scale;
   const tgt = node.cameraTarget ?? [0, 0.9, 0];
+  const [tx, ty, tz] = tgt;
   const mkId = (i: number) => `kf_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
 
   if (preset === 'cam_cinematic_orbit') {
-    const r = Math.max(4.5, Math.hypot(px, pz));
+    const r = Math.max(4.5, Math.hypot(px - tx, pz - tz));
     return [
-      { id: mkId(0), time: 0, position: [r, 1.3, 0], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: tgt, cameraFov: 48, easing: 'easeInOut' },
-      { id: mkId(1), time: Number((duration * 0.25).toFixed(2)), position: [0, 2.8, r * 0.85], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: tgt, cameraFov: 38, easing: 'easeInOut' },
-      { id: mkId(2), time: Number((duration * 0.5).toFixed(2)), position: [-r, 1.1, 0], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: tgt, cameraFov: 45, easing: 'easeInOut' },
-      { id: mkId(3), time: Number((duration * 0.75).toFixed(2)), position: [0, 3.6, -r * 0.9], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: tgt, cameraFov: 54, easing: 'easeInOut' },
-      { id: mkId(4), time: duration, position: [r, 1.3, 0], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: tgt, cameraFov: 48, easing: 'easeInOut' },
+      { id: mkId(0), time: 0, position: [tx + r, Math.max(0.6, ty + 0.4), tz], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 48, easing: 'easeInOut' },
+      { id: mkId(1), time: Number((duration * 0.25).toFixed(2)), position: [tx, Math.max(0.8, ty + 1.9), tz + r * 0.85], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 38, easing: 'easeInOut' },
+      { id: mkId(2), time: Number((duration * 0.5).toFixed(2)), position: [tx - r, Math.max(0.6, ty + 0.2), tz], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 45, easing: 'easeInOut' },
+      { id: mkId(3), time: Number((duration * 0.75).toFixed(2)), position: [tx, Math.max(0.8, ty + 2.7), tz - r * 0.9], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 54, easing: 'easeInOut' },
+      { id: mkId(4), time: duration, position: [tx + r, Math.max(0.6, ty + 0.4), tz], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 48, easing: 'easeInOut' },
     ];
   }
 
   if (preset === 'cam_dolly_zoom') {
+    const dx = px - tx;
+    const dz = pz - tz;
+    const len = Math.hypot(dx, dz);
+    const dirX = len > 0.2 ? dx / len : 0.56;
+    const dirZ = len > 0.2 ? dz / len : 0.82;
     return [
-      { id: mkId(0), time: 0, position: [2.2, 1.35, 3.2], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: tgt, cameraFov: 58, easing: 'easeInOut' },
-      { id: mkId(1), time: Number((duration * 0.5).toFixed(2)), position: [3.8, 1.65, 6.2], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: tgt, cameraFov: 28, easing: 'easeInOut' },
-      { id: mkId(2), time: duration, position: [2.2, 1.35, 3.2], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: tgt, cameraFov: 58, easing: 'easeInOut' },
+      { id: mkId(0), time: 0, position: [tx + dirX * 3.8, Math.max(0.7, ty + 0.45), tz + dirZ * 3.8], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 58, easing: 'easeInOut' },
+      { id: mkId(1), time: Number((duration * 0.5).toFixed(2)), position: [tx + dirX * 7.4, Math.max(0.9, ty + 0.75), tz + dirZ * 7.4], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 28, easing: 'easeInOut' },
+      { id: mkId(2), time: duration, position: [tx + dirX * 3.8, Math.max(0.7, ty + 0.45), tz + dirZ * 3.8], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 58, easing: 'easeInOut' },
     ];
   }
 
   if (preset === 'cam_crane_sweep') {
     return [
-      { id: mkId(0), time: 0, position: [-5.2, 0.9, 4.2], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [0, 0.7, 0], cameraFov: 46, easing: 'easeInOut' },
-      { id: mkId(1), time: Number((duration * 0.45).toFixed(2)), position: [0.4, 4.4, 1.5], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [0, 0.9, 0], cameraFov: 52, easing: 'easeInOut' },
-      { id: mkId(2), time: duration, position: [5.2, 1.2, -3.6], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [0, 0.8, 0], cameraFov: 40, easing: 'easeInOut' },
+      { id: mkId(0), time: 0, position: [tx - 5.2, Math.max(0.6, ty + 0.1), tz + 4.2], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 46, easing: 'easeInOut' },
+      { id: mkId(1), time: Number((duration * 0.45).toFixed(2)), position: [tx + 0.4, Math.max(1.5, ty + 3.5), tz + 1.5], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 52, easing: 'easeInOut' },
+      { id: mkId(2), time: duration, position: [tx + 5.2, Math.max(0.7, ty + 0.3), tz - 3.6], rotation: [0, 0, 0], scale: [1, 1, 1], cameraTarget: [tx, ty, tz], cameraFov: 40, easing: 'easeInOut' },
     ];
   }
 
@@ -338,15 +353,22 @@ export function generateMotionPresetKeyframes(
     ];
   }
 
-  // orbit_path
-  const r = Math.max(1.8, Math.hypot(px, pz));
-  return [
-    { id: mkId(0), time: 0, position: [r, py, 0], rotation: [rx, 0, rz], scale: [sx, sy, sz], easing: 'linear' },
-    { id: mkId(1), time: Number((duration * 0.25).toFixed(2)), position: [0, py + 0.35, r], rotation: [rx, -Math.PI / 2, rz], scale: [sx, sy, sz], easing: 'linear' },
-    { id: mkId(2), time: Number((duration * 0.5).toFixed(2)), position: [-r, py, 0], rotation: [rx, -Math.PI, rz], scale: [sx, sy, sz], easing: 'linear' },
-    { id: mkId(3), time: Number((duration * 0.75).toFixed(2)), position: [0, py + 0.35, -r], rotation: [rx, -Math.PI * 1.5, rz], scale: [sx, sy, sz], easing: 'linear' },
-    { id: mkId(4), time: duration, position: [r, py, 0], rotation: [rx, -Math.PI * 2, rz], scale: [sx, sy, sz], easing: 'linear' },
-  ];
+  // orbit_path: start from object's current polar angle so t=0 does not jump/teleport
+  const distXZ = Math.hypot(px, pz);
+  const r = Math.max(1.8, distXZ);
+  const theta0 = distXZ > 0.2 ? Math.atan2(pz, px) : 0;
+  const pt = (frac: number, yBoost: number): Keyframe => {
+    const a = theta0 + frac * Math.PI * 2;
+    return {
+      id: mkId(Math.round(frac * 4)),
+      time: Number((duration * frac).toFixed(2)),
+      position: [Number((r * Math.cos(a)).toFixed(3)), py + yBoost, Number((r * Math.sin(a)).toFixed(3))],
+      rotation: [rx, -a, rz],
+      scale: [sx, sy, sz],
+      easing: 'linear',
+    };
+  };
+  return [pt(0, 0), pt(0.25, 0.35), pt(0.5, 0), pt(0.75, 0.35), pt(1, 0)];
 }
 
 export function buildMotionPathLine(node: SceneNodeMeta): THREE.Line | null {
