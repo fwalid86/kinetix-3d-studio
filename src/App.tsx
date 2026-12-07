@@ -2410,6 +2410,8 @@ export default function App() {
         childId: string;
         parentName: string;
         preserveWorld: boolean;
+        isUpdate: boolean;
+        hasExplicitKfs: boolean;
       }
       interface PendingLookAtOp {
         nodeId: string;
@@ -2588,6 +2590,8 @@ export default function App() {
               childId: updated.id,
               parentName: match.parentName.trim(),
               preserveWorld: !hasDirectLocalPos,
+              isUpdate: true,
+              hasExplicitKfs,
             });
           }
           if (typeof match.lookAtTargetName === 'string' && match.lookAtTargetName.trim()) {
@@ -2634,9 +2638,21 @@ export default function App() {
         for (const spec of plan.spawnObjects.slice(0, 48)) {
           const built = buildObjectFromAiSpec(spec, webglCaps.isSoftwareGl, webglCaps.maxAniso);
           const id = makeId('ai');
+          const hasExplicitSpawnPos =
+            spec.useCursorPosition ||
+            spec.localPosition !== undefined ||
+            spec.position !== undefined ||
+            spec.worldPosition !== undefined;
+          const defaultObjPos: Vec3Tuple = [
+            Number(built.object.position.x.toFixed(3)),
+            Number(built.object.position.y.toFixed(3)),
+            Number(built.object.position.z.toFixed(3)),
+          ];
           const pos: Vec3Tuple = spec.useCursorPosition
             ? [...cursor3D]
-            : sanitizeVec3(spec.localPosition ?? spec.position ?? spec.worldPosition, [0, 0, 0]);
+            : hasExplicitSpawnPos
+            ? sanitizeVec3(spec.localPosition ?? spec.position ?? spec.worldPosition, [0, 0, 0])
+            : defaultObjPos;
           const rot: Vec3Tuple = sanitizeVec3(spec.rotation, [0, 0, 0]);
           const scl: Vec3Tuple = sanitizeVec3(spec.scale, [1, 1, 1]);
           const pivotOffset = Array.isArray(spec.pivotOffset)
@@ -2732,6 +2748,8 @@ export default function App() {
               childId: id,
               parentName: spec.parentName.trim(),
               preserveWorld: hasWorldOverride,
+              isUpdate: false,
+              hasExplicitKfs: kfs.length > 0,
             });
           }
           if (typeof spec.lookAtTargetName === 'string' && spec.lookAtTargetName.trim()) {
@@ -2772,47 +2790,123 @@ export default function App() {
         }
       }
 
-      // 3.5 Resolve hierarchical parents
+      // 3.5 Resolve hierarchical parents in topological order (ancestors before descendants)
       if (pendingParents.length > 0) {
-        for (const { childId, parentName, preserveWorld } of pendingParents) {
-          const childNode = workingNodes.find((n) => n.id === childId);
-          if (!childNode) continue;
-          if (!parentName || parentName.toLowerCase() === 'root' || parentName.toLowerCase() === 'scene') {
-            const tf = vp.setObjectParent(childId, null, true);
-            childNode.parentId = undefined;
-            if (tf) {
-              childNode.position = tf.position;
-              childNode.rotation = tf.rotation;
-              childNode.scale = tf.scale;
+        const resolvedParentOps = pendingParents.map((op) => {
+          const pn = op.parentName;
+          const isUnparent = !pn || pn.toLowerCase() === 'root' || pn.toLowerCase() === 'scene';
+          const parentNode = isUnparent ? undefined : findNodeBestMatch(workingNodes, undefined, pn);
+          return { ...op, isUnparent, parentNodeId: parentNode?.id };
+        });
+
+        // Sort so any op whose target parentNodeId is itself a child in pendingParents runs after its parent
+        const pendingByChild = new Map(resolvedParentOps.map((op) => [op.childId, op]));
+        const orderedParentOps: typeof resolvedParentOps = [];
+        const visitedParentOp = new Set<string>();
+        const visitingParentOp = new Set<string>();
+        const visitParentOp = (childId: string) => {
+          if (visitedParentOp.has(childId) || visitingParentOp.has(childId)) return;
+          visitingParentOp.add(childId);
+          const op = pendingByChild.get(childId);
+          if (op) {
+            if (op.parentNodeId && pendingByChild.has(op.parentNodeId)) {
+              visitParentOp(op.parentNodeId);
             }
-            continue;
+            orderedParentOps.push(op);
           }
-          const parentNode = findNodeBestMatch(workingNodes, undefined, parentName);
-          if (parentNode && parentNode.id !== childId) {
-            const tf = vp.setObjectParent(childId, parentNode.id, preserveWorld);
-            childNode.parentId = parentNode.id;
-            if (tf) {
-              childNode.position = tf.position;
-              childNode.rotation = tf.rotation;
-              childNode.scale = tf.scale;
-            }
+          visitingParentOp.delete(childId);
+          visitedParentOp.add(childId);
+        };
+        for (const op of resolvedParentOps) visitParentOp(op.childId);
+
+        const rootSceneGroup = vp.getAllSceneGroup();
+        for (const op of orderedParentOps) {
+          const childNode = workingNodes.find((n) => n.id === op.childId);
+          if (!childNode) continue;
+
+          const oldParentId = childNode.parentId ?? null;
+          const nextParentId = op.isUnparent ? null : op.parentNodeId ?? null;
+          if (!op.isUnparent && !nextParentId) continue;
+          if (nextParentId === op.childId) continue;
+
+          const oldParentObj = oldParentId ? vp.getObject(oldParentId) : rootSceneGroup;
+          oldParentObj?.updateWorldMatrix(true, true);
+          const oldParentWorld = oldParentObj ? oldParentObj.matrixWorld.clone() : new THREE.Matrix4();
+
+          const tf = vp.setObjectParent(op.childId, nextParentId, op.preserveWorld);
+          childNode.parentId = nextParentId ?? undefined;
+          if (tf) {
+            childNode.position = tf.position;
+            childNode.rotation = tf.rotation;
+            childNode.scale = tf.scale;
+          }
+
+          if (op.isUpdate && op.preserveWorld && !op.hasExplicitKfs && childNode.keyframes.length > 0) {
+            const newParentObj = nextParentId ? vp.getObject(nextParentId) : rootSceneGroup;
+            newParentObj?.updateWorldMatrix(true, true);
+            const newParentWorld = newParentObj ? newParentObj.matrixWorld.clone() : new THREE.Matrix4();
+            const remapped = remapNodeForParentChange(childNode, oldParentWorld, newParentWorld);
+            childNode.keyframes = remapped.keyframes;
           }
         }
       }
 
-      // 3.6 Resolve worldPosition, relativePlacement (Box3), snapToFloor, keyframe shifts, and motionPresets in order
+      // 3.6 Resolve worldPosition, relativePlacement (Box3/raycast), snapToFloor & keyframe shifts in topological dependency order
       if (pendingSpatialOps.length > 0) {
+        const spatialByNode = new Map<string, PendingSpatialOp>();
         for (const op of pendingSpatialOps) {
+          spatialByNode.set(op.nodeId, op);
+        }
+        const orderedSpatialOps: PendingSpatialOp[] = [];
+        const visitedSpatial = new Set<string>();
+        const visitingSpatial = new Set<string>();
+
+        const visitSpatialOp = (nodeId: string) => {
+          if (visitedSpatial.has(nodeId) || visitingSpatial.has(nodeId)) return;
+          visitingSpatial.add(nodeId);
+          const op = spatialByNode.get(nodeId);
+          if (op) {
+            // 1. Ancestor parent spatial ops must execute before child ops
+            let pId = workingNodes.find((n) => n.id === nodeId)?.parentId;
+            const seenAnc = new Set<string>();
+            while (pId && !seenAnc.has(pId)) {
+              seenAnc.add(pId);
+              if (spatialByNode.has(pId)) {
+                visitSpatialOp(pId);
+              }
+              pId = workingNodes.find((n) => n.id === pId)?.parentId;
+            }
+            // 2. relativePlacement target must execute before dependent op
+            if (op.relativePlacement) {
+              const tgtNode = findNodeBestMatch(
+                workingNodes,
+                op.relativePlacement.targetId,
+                op.relativePlacement.targetName
+              );
+              if (tgtNode && tgtNode.id !== nodeId && spatialByNode.has(tgtNode.id)) {
+                visitSpatialOp(tgtNode.id);
+              }
+            }
+            orderedSpatialOps.push(op);
+          }
+          visitingSpatial.delete(nodeId);
+          visitedSpatial.add(nodeId);
+        };
+
+        for (const op of pendingSpatialOps) {
+          visitSpatialOp(op.nodeId);
+        }
+
+        const VERTICAL_RELATIONS = new Set(['on_top', 'above', 'under', 'on_surface', 'center']);
+
+        for (const op of orderedSpatialOps) {
           const node = workingNodes.find((n) => n.id === op.nodeId);
           const obj = vp.getObject(op.nodeId);
           if (!node || !obj) continue;
 
           const startPos: Vec3Tuple = [...node.position];
           let resolvedPos: Vec3Tuple = [...node.position];
-
-          if (op.worldPosition && !op.relativePlacement) {
-            resolvedPos = setObjectWorldPosition(obj, op.worldPosition);
-          }
+          let placedRelative = false;
 
           if (op.relativePlacement) {
             const tgtNode = findNodeBestMatch(
@@ -2830,10 +2924,21 @@ export default function App() {
                   : undefined,
                 align: op.relativePlacement.align,
               });
+              placedRelative = true;
             }
           }
 
-          if (op.snapToFloor) {
+          if (!placedRelative && op.worldPosition) {
+            resolvedPos = setObjectWorldPosition(obj, op.worldPosition);
+          }
+
+          const shouldSnapToFloor =
+            Boolean(op.snapToFloor) &&
+            (!placedRelative ||
+              !op.relativePlacement ||
+              !VERTICAL_RELATIONS.has(op.relativePlacement.relation));
+
+          if (shouldSnapToFloor) {
             resolvedPos = placeObjectOnFloor(obj, op.floorY ?? 0);
           }
 
@@ -2841,18 +2946,10 @@ export default function App() {
           if (op.isUpdate && !op.hadExplicitKfs && !op.motionPreset && node.keyframes.length > 0) {
             node.keyframes = shiftKeyframesDelta(node.keyframes, startPos, resolvedPos);
           }
-
-          if (op.motionPreset && !op.hadExplicitKfs) {
-            const presetKfs = generateMotionPresetKeyframes(node, op.motionPreset, nextDuration);
-            if (presetKfs.length > 0) {
-              node.keyframes = presetKfs;
-              totalKeyframes += presetKfs.length;
-            }
-          }
         }
       }
 
-      // 3.7 Resolve lookAt targets
+      // 3.7 Resolve lookAt targets BEFORE generating motionPreset keyframes so cameras orbit around final target bounds
       if (pendingLookAts.length > 0) {
         for (const { nodeId, targetName, hadExplicitCamTarget } of pendingLookAts) {
           const targetNode = findNodeBestMatch(workingNodes, undefined, targetName);
@@ -2866,6 +2963,20 @@ export default function App() {
                 node.cameraTarget = wb.hasGeometry ? wb.center : wb.worldPosition;
               }
             }
+          }
+        }
+      }
+
+      // 3.75 Generate motionPreset keyframes after spatial placement & lookAt targets are finalized
+      if (pendingSpatialOps.length > 0) {
+        for (const op of pendingSpatialOps) {
+          if (!op.motionPreset || op.hadExplicitKfs) continue;
+          const node = workingNodes.find((n) => n.id === op.nodeId);
+          if (!node) continue;
+          const presetKfs = generateMotionPresetKeyframes(node, op.motionPreset, nextDuration);
+          if (presetKfs.length > 0) {
+            node.keyframes = presetKfs;
+            totalKeyframes += presetKfs.length;
           }
         }
       }
@@ -3325,6 +3436,8 @@ export default function App() {
       setAiLoading(true);
 
       try {
+        const nodeNameById = new Map(nodes.map((n) => [n.id, n.name]));
+        viewportRef.current?.getAllSceneGroup()?.updateMatrixWorld(true);
         const ctx: AiSceneContext = {
           projectTitle: currentProjectTitle,
           duration,
@@ -3348,7 +3461,9 @@ export default function App() {
               name: n.name,
               kind: n.kind,
               assetKey: n.assetKey,
-              ...(n.parentId ? { parentId: n.parentId } : {}),
+              ...(n.parentId
+                ? { parentId: n.parentId, parentName: nodeNameById.get(n.parentId) }
+                : {}),
               visible: n.visible,
               position: n.position.map((v) => Number(v.toFixed(2))) as Vec3Tuple,
               ...(wb ? { worldPosition: wb.worldPosition } : {}),

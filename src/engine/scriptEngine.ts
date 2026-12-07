@@ -66,8 +66,10 @@ import {
   MaterialPresetId,
 } from '../types/aiDirector';
 import {
+  alignObjectToTarget,
   computeObjectWorldBounds,
   placeObjectOnFloor,
+  placeObjectOnSurface,
   placeObjectRelativeTo,
   setObjectWorldPosition,
 } from './spatialPlacement';
@@ -155,6 +157,11 @@ export interface ScriptAddOptions {
   lightAngle?: number;
   lightCastShadow?: boolean;
   smoothPath?: boolean;
+  relativeTo?: string | ScriptNodeHandle | null;
+  relation?: AiRelativeRelation;
+  gap?: number;
+  align?: 'center' | 'min' | 'max' | 'floor';
+  offset?: Vec3Tuple;
   callout?: Partial<Callout3DConfig>;
   counter?: Partial<Counter3DConfig>;
   flowArrow?: Partial<FlowArrow3DConfig>;
@@ -216,11 +223,22 @@ export interface ScriptNodeHandle {
   getWorldBounds: () => { min: Vec3Tuple; max: Vec3Tuple; center: Vec3Tuple; size: Vec3Tuple } | null;
   placeOnFloor: (floorY?: number) => ScriptNodeHandle;
   placeOnTopOf: (target: string | ScriptNodeHandle, gap?: number, offset?: Vec3Tuple) => ScriptNodeHandle;
+  placeOnSurface: (
+    target: string | ScriptNodeHandle,
+    worldX?: number,
+    worldZ?: number,
+    gap?: number
+  ) => ScriptNodeHandle;
   placeNextTo: (
     target: string | ScriptNodeHandle,
     side?: AiRelativeRelation,
     gap?: number,
     align?: 'center' | 'min' | 'max' | 'floor'
+  ) => ScriptNodeHandle;
+  alignWith: (
+    target: string | ScriptNodeHandle,
+    axis?: 'x' | 'y' | 'z' | 'xz' | 'xyz',
+    mode?: 'center' | 'min' | 'max'
   ) => ScriptNodeHandle;
   setRotation: (x: number, y: number, z: number) => ScriptNodeHandle;
   setScale: (x: number, y?: number, z?: number) => ScriptNodeHandle;
@@ -1014,7 +1032,7 @@ export function executeStudioScript(
         const pos = toVec3([x, y, z], node?.position ?? [0, 0, 0]);
         if (obj) {
           obj.position.set(pos[0], pos[1], pos[2]);
-          obj.updateMatrixWorld(true);
+          obj.updateWorldMatrix(true, true);
         }
         applyPositionWithKeyframeShift(id, pos);
         return handle;
@@ -1036,7 +1054,7 @@ export function executeStudioScript(
         if (!obj) {
           return workingNodes.find((n) => n.id === id)?.position ?? [0, 0, 0];
         }
-        obj.updateMatrixWorld(true);
+        obj.updateWorldMatrix(true, false);
         const v = new THREE.Vector3();
         obj.getWorldPosition(v);
         return [
@@ -1078,6 +1096,20 @@ export function executeStudioScript(
         applyPositionWithKeyframeShift(id, nextLocal);
         return handle;
       },
+      placeOnSurface(target, worldX, worldZ, gap = 0) {
+        const obj = host.getObject(id);
+        const rawTid = resolveId(target);
+        const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
+        const tgtObj = tid ? host.getObject(tid) : undefined;
+        if (!obj || !tgtObj || tid === id) return handle;
+        const nextLocal = placeObjectOnSurface(obj, tgtObj, {
+          worldX: typeof worldX === 'number' && Number.isFinite(worldX) ? worldX : undefined,
+          worldZ: typeof worldZ === 'number' && Number.isFinite(worldZ) ? worldZ : undefined,
+          gap: Number.isFinite(gap) ? gap : 0,
+        });
+        applyPositionWithKeyframeShift(id, nextLocal);
+        return handle;
+      },
       placeNextTo(target, side = 'right', gap = 0.25, align = 'floor') {
         const obj = host.getObject(id);
         const rawTid = resolveId(target);
@@ -1092,6 +1124,16 @@ export function executeStudioScript(
         applyPositionWithKeyframeShift(id, nextLocal);
         return handle;
       },
+      alignWith(target, axis = 'xz', mode = 'center') {
+        const obj = host.getObject(id);
+        const rawTid = resolveId(target);
+        const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
+        const tgtObj = tid ? host.getObject(tid) : undefined;
+        if (!obj || !tgtObj || tid === id) return handle;
+        const nextLocal = alignObjectToTarget(obj, tgtObj, axis, mode);
+        applyPositionWithKeyframeShift(id, nextLocal);
+        return handle;
+      },
       setRotation(x, y, z) {
         const node = workingNodes.find((n) => n.id === id);
         const obj = host.getObject(id);
@@ -1099,7 +1141,7 @@ export function executeStudioScript(
         if (node) node.rotation = rot;
         if (obj) {
           obj.rotation.set(rot[0], rot[1], rot[2]);
-          obj.updateMatrixWorld(true);
+          obj.updateWorldMatrix(true, true);
         }
         return handle;
       },
@@ -1112,7 +1154,7 @@ export function executeStudioScript(
         if (node) node.scale = sc;
         if (obj) {
           obj.scale.set(sc[0], sc[1], sc[2]);
-          obj.updateMatrixWorld(true);
+          obj.updateWorldMatrix(true, true);
         }
         return handle;
       },
@@ -1185,7 +1227,7 @@ export function executeStudioScript(
               : mode === 'bottom'
               ? [localB.center[0], localB.min[1], localB.center[2]]
               : localB.center;
-          obj.updateMatrixWorld(true);
+          obj.updateWorldMatrix(true, true);
           const wp = new THREE.Vector3(localPt[0], localPt[1], localPt[2]).applyMatrix4(obj.matrixWorld);
           targetWorld = [wp.x, wp.y, wp.z];
         }
@@ -1390,7 +1432,18 @@ export function executeStudioScript(
     const built = buildBuiltinObject(assetKey, host.isSoftwareGl, host.maxAniso);
     const id = makeId('scr');
     const kind: SceneNodeMeta['kind'] = cat?.category ?? 'primitive';
-    const pos = toVec3(opts.localPosition ?? opts.position ?? opts.worldPosition, [0, 0, 0]);
+    const hasExplicitPos =
+      opts.localPosition !== undefined ||
+      opts.position !== undefined ||
+      opts.worldPosition !== undefined;
+    const defaultObjPos: Vec3Tuple = [
+      Number(built.object.position.x.toFixed(3)),
+      Number(built.object.position.y.toFixed(3)),
+      Number(built.object.position.z.toFixed(3)),
+    ];
+    const pos = hasExplicitPos
+      ? toVec3(opts.localPosition ?? opts.position ?? opts.worldPosition, [0, 0, 0])
+      : defaultObjPos;
     const rot = toVec3(opts.rotation, [0, 0, 0]);
     const scale = toVec3(opts.scale, [1, 1, 1]);
 
@@ -1526,7 +1579,29 @@ export function executeStudioScript(
       }
     }
 
-    if (opts.placeOnFloor || opts.groundToFloor) {
+    let placedVerticallyRelative = false;
+    if (opts.relativeTo) {
+      const rawRel = resolveId(opts.relativeTo);
+      const relId = rawRel ? (findNode(rawRel)?.id ?? rawRel) : null;
+      const relObj = relId ? host.getObject(relId) : undefined;
+      if (relObj && relId !== id) {
+        const rel = opts.relation ?? 'on_top';
+        node.position = placeObjectRelativeTo(built.object, relObj, {
+          relation: rel,
+          gap: opts.gap,
+          offset: opts.offset ? toVec3(opts.offset, [0, 0, 0]) : undefined,
+          align: opts.align,
+        });
+        placedVerticallyRelative =
+          rel === 'on_top' ||
+          rel === 'above' ||
+          rel === 'under' ||
+          rel === 'on_surface' ||
+          rel === 'center';
+      }
+    }
+
+    if ((opts.placeOnFloor || opts.groundToFloor) && !placedVerticallyRelative) {
       node.position = placeObjectOnFloor(built.object, opts.floorY ?? 0);
     }
 
@@ -1755,7 +1830,28 @@ export function executeStudioScript(
         }
       }
     }
-    if (opts.placeOnFloor) {
+    let placedVerticallyRelative = false;
+    if (opts.relativeTo) {
+      const rawRel = resolveId(opts.relativeTo);
+      const relId = rawRel ? (findNode(rawRel)?.id ?? rawRel) : null;
+      const relObj = relId ? host.getObject(relId) : undefined;
+      if (relObj && relId !== id) {
+        const rel = opts.relation ?? 'on_top';
+        node.position = placeObjectRelativeTo(mesh, relObj, {
+          relation: rel,
+          gap: opts.gap,
+          offset: opts.offset ? toVec3(opts.offset, [0, 0, 0]) : undefined,
+          align: opts.align,
+        });
+        placedVerticallyRelative =
+          rel === 'on_top' ||
+          rel === 'above' ||
+          rel === 'under' ||
+          rel === 'on_surface' ||
+          rel === 'center';
+      }
+    }
+    if (opts.placeOnFloor && !placedVerticallyRelative) {
       node.position = placeObjectOnFloor(mesh, opts.floorY ?? 0);
     }
     if (opts.lookAtTarget) {
@@ -2064,10 +2160,10 @@ export function executeStudioScript(
       const children = workingNodes.filter((n) => n.parentId === groupNode.id);
       const nextParentId = groupNode.parentId ?? null;
       const grpObj = host.getObject(groupNode.id);
-      grpObj?.updateMatrixWorld(true);
+      grpObj?.updateWorldMatrix(true, true);
       const oldGroupWorld = grpObj ? grpObj.matrixWorld.clone() : new THREE.Matrix4();
       const nextParentObj = nextParentId ? host.getObject(nextParentId) : null;
-      nextParentObj?.updateMatrixWorld(true);
+      nextParentObj?.updateWorldMatrix(true, true);
       const nextParentWorld = nextParentObj ? nextParentObj.matrixWorld.clone() : new THREE.Matrix4();
       const hasValidInv = Math.abs(nextParentWorld.determinant()) > 1e-10;
       const nextParentInv = hasValidInv ? nextParentWorld.clone().invert() : new THREE.Matrix4();
@@ -2137,6 +2233,20 @@ export function executeStudioScript(
     get(idOrName: string): ScriptNodeHandle | null {
       const found = findNode(idOrName);
       return found ? makeHandle(found.id) : null;
+    },
+    getBounds(target: string | ScriptNodeHandle) {
+      const raw = resolveId(target);
+      const found = raw ? findNode(raw) : undefined;
+      const obj = found ? host.getObject(found.id) : undefined;
+      if (!obj) return null;
+      const b = computeObjectWorldBounds(obj);
+      return {
+        min: b.min,
+        max: b.max,
+        center: b.center,
+        size: b.size,
+        worldPosition: b.worldPosition,
+      };
     },
     list(): ScriptNodeHandle[] {
       return workingNodes.map((n) => makeHandle(n.id));

@@ -172,7 +172,8 @@ export type AiRelativeRelation =
   | 'back'
   | 'above'
   | 'next_to'
-  | 'center';
+  | 'center'
+  | 'on_surface';
 
 export interface AiRelativePlacementSpec {
   targetId?: string;
@@ -381,6 +382,7 @@ export interface AiSceneContextNode {
   kind: string;
   assetKey: string;
   parentId?: string;
+  parentName?: string;
   visible: boolean;
   position: Vec3Tuple;
   worldPosition?: Vec3Tuple;
