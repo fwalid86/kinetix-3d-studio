@@ -745,7 +745,12 @@ export function connectObjectAnchors(
 
 export interface SpatialDiagnosticIssue {
   severity: 'warn' | 'info';
-  code: 'detached_child' | 'floating_root' | 'sunk_below_floor' | 'empty_scene';
+  code:
+    | 'detached_child'
+    | 'floating_root'
+    | 'sunk_below_floor'
+    | 'overlapping_objects'
+    | 'empty_scene';
   nodeId?: string;
   nodeName?: string;
   message: string;
@@ -755,12 +760,259 @@ const FLYING_OR_ELEVATED_RE =
   /awan|cloud|sun|matahari|moon|bulan|star|bintang|drone|pesawat|helikopter|heli|burung|bird|lamp|lampu|light|cam|kamera|callout|counter|banner|title|judul|text|teks|balon|roket|rocket|planet|ufo|butterfly|kupu|sign|papan/i;
 
 const GROUND_OR_TERRAIN_RE =
-  /terrain|tanah|ground|floor|lantai|water|air|sea|laut|ocean|river|sungai|oasis|pond|kolam|road|jalan|sand|pasir|grass|rumput|stage_plinth|world_terrain/i;
+  /terrain|tanah|ground|floor|lantai|water|air|sea|laut|ocean|river|sungai|oasis|pond|kolam|road|jalan|sand|pasir|grass|rumput|stage_plinth|world_terrain|panggung|helipad|plinth/i;
+
+const FLAT_PLATFORM_EXTRA_RE =
+  /alas|platform|podium|stage|deck|slab|pad|meja|table|desk|pedestal|base/i;
+
+function getAncestorChain(node: SceneNodeMeta, nodeById: Map<string, SceneNodeMeta>): Set<string> {
+  const set = new Set<string>();
+  let cur = node.parentId;
+  while (cur && !set.has(cur)) {
+    set.add(cur);
+    cur = nodeById.get(cur)?.parentId;
+  }
+  return set;
+}
+
+function areHierarchyRelated(
+  a: SceneNodeMeta,
+  b: SceneNodeMeta,
+  nodeById: Map<string, SceneNodeMeta>
+): boolean {
+  if (a.id === b.id) return true;
+  if (a.parentId && a.parentId === b.parentId) return true;
+  const ancA = getAncestorChain(a, nodeById);
+  if (ancA.has(b.id)) return true;
+  const ancB = getAncestorChain(b, nodeById);
+  if (ancB.has(a.id)) return true;
+  for (const id of ancA) {
+    if (ancB.has(id)) return true;
+  }
+  return false;
+}
+
+function isHugeTerrainBounds(node: SceneNodeMeta, b: ObjectWorldBoundsResult): boolean {
+  if (node.assetKey === 'world_terrain') return true;
+  return (
+    GROUND_OR_TERRAIN_RE.test(node.name) &&
+    b.size[0] >= 25 &&
+    b.size[2] >= 25
+  );
+}
+
+function isFlatBasePlatform(node: SceneNodeMeta, b: ObjectWorldBoundsResult): boolean {
+  if (node.assetKey === 'stage_plinth') return true;
+  const isBaseName =
+    GROUND_OR_TERRAIN_RE.test(node.name) ||
+    GROUND_OR_TERRAIN_RE.test(node.assetKey) ||
+    FLAT_PLATFORM_EXTRA_RE.test(node.name);
+  return isBaseName && b.size[1] <= 1.2 && b.size[0] >= 2.0 && b.size[2] >= 2.0;
+}
+
+function computeBoxOverlap(
+  a: ObjectWorldBoundsResult,
+  b: ObjectWorldBoundsResult
+): { ox: number; oy: number; oz: number } {
+  const ox = Math.min(a.max[0], b.max[0]) - Math.max(a.min[0], b.min[0]);
+  const oy = Math.min(a.max[1], b.max[1]) - Math.max(a.min[1], b.min[1]);
+  const oz = Math.min(a.max[2], b.max[2]) - Math.max(a.min[2], b.min[2]);
+  return { ox, oy, oz };
+}
+
+export interface ResolveOverlapsOptions {
+  minGap?: number;
+  maxIterations?: number;
+  movableNodeIds?: Set<string>;
+  shiftKeyframes?: boolean;
+}
+
+export interface ResolveOverlapsResult {
+  movedCount: number;
+  movedIds: string[];
+  movedNames: string[];
+}
+
+/**
+ * Automatically separates overlapping root 3D objects using real Box3 world bounds
+ * while preserving parent-child assemblies, vertical stacking on platforms, and terrain.
+ */
+export function resolveSceneOverlaps(
+  nodes: SceneNodeMeta[],
+  getObject: (id: string) => THREE.Object3D | undefined,
+  opts: ResolveOverlapsOptions = {}
+): ResolveOverlapsResult {
+  const minGap = typeof opts.minGap === 'number' && Number.isFinite(opts.minGap) ? Math.max(0.05, opts.minGap) : 0.35;
+  const maxIterations = Math.max(1, Math.min(8, opts.maxIterations ?? 4));
+  const shouldShiftKeyframes = opts.shiftKeyframes !== false;
+
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const candidates = nodes.filter(
+    (n) => !n.parentId && n.visible && n.kind !== 'camera' && n.kind !== 'light'
+  );
+  if (candidates.length < 2) {
+    return { movedCount: 0, movedIds: [], movedNames: [] };
+  }
+
+  const movedIdsSet = new Set<string>();
+
+  const applyDeltaToNode = (node: SceneNodeMeta, obj: THREE.Object3D, delta: Vec3Tuple) => {
+    const nextPos = translateObjectByWorldDelta(obj, delta);
+    node.position = nextPos;
+    if (shouldShiftKeyframes && node.keyframes.length > 0) {
+      node.keyframes = node.keyframes.map((kf) => ({
+        ...kf,
+        position: kf.position
+          ? [
+              round3(kf.position[0] + delta[0]),
+              round3(kf.position[1] + delta[1]),
+              round3(kf.position[2] + delta[2]),
+            ]
+          : undefined,
+      }));
+    }
+    movedIdsSet.add(node.id);
+  };
+
+  for (let iter = 0; iter < maxIterations; iter++) {
+    let anyMovedThisPass = false;
+
+    for (let i = 0; i < candidates.length; i++) {
+      for (let j = i + 1; j < candidates.length; j++) {
+        const a = candidates[i];
+        const b = candidates[j];
+        if (areHierarchyRelated(a, b, nodeById)) continue;
+
+        const objA = getObject(a.id);
+        const objB = getObject(b.id);
+        if (!objA || !objB) continue;
+
+        const ba = computeObjectWorldBounds(objA);
+        const bb = computeObjectWorldBounds(objB);
+        if (!ba.hasGeometry || !bb.hasGeometry) continue;
+        if (isHugeTerrainBounds(a, ba) || isHugeTerrainBounds(b, bb)) continue;
+        if (a.kind === 'shape2d' && b.kind === 'shape2d') continue;
+
+        const { ox, oy, oz } = computeBoxOverlap(ba, bb);
+        if (ox <= 0.14 || oy <= 0.14 || oz <= 0.14) continue;
+
+        const aCanMove = !a.locked && (!opts.movableNodeIds || opts.movableNodeIds.has(a.id));
+        const bCanMove = !b.locked && (!opts.movableNodeIds || opts.movableNodeIds.has(b.id));
+        if (!aCanMove && !bCanMove) continue;
+
+        // If one is a wide flat base/platform and the other sits inside its footprint, lift onto top surface
+        const aInsideBXZ =
+          ba.center[0] >= bb.min[0] &&
+          ba.center[0] <= bb.max[0] &&
+          ba.center[2] >= bb.min[2] &&
+          ba.center[2] <= bb.max[2];
+        const bInsideAXZ =
+          bb.center[0] >= ba.min[0] &&
+          bb.center[0] <= ba.max[0] &&
+          bb.center[2] >= ba.min[2] &&
+          bb.center[2] <= ba.max[2];
+
+        if (
+          aCanMove &&
+          a.kind !== 'shape2d' &&
+          isFlatBasePlatform(b, bb) &&
+          aInsideBXZ &&
+          ba.min[1] >= bb.max[1] - Math.min(0.45, bb.size[1] + 0.05) &&
+          ba.min[1] < bb.max[1]
+        ) {
+          const dy = round3(bb.max[1] - ba.min[1]);
+          if (Math.abs(dy) > 0.01) {
+            applyDeltaToNode(a, objA, [0, dy, 0]);
+            anyMovedThisPass = true;
+            continue;
+          }
+        }
+        if (
+          bCanMove &&
+          b.kind !== 'shape2d' &&
+          isFlatBasePlatform(a, ba) &&
+          bInsideAXZ &&
+          bb.min[1] >= ba.max[1] - Math.min(0.45, ba.size[1] + 0.05) &&
+          bb.min[1] < ba.max[1]
+        ) {
+          const dy = round3(ba.max[1] - bb.min[1]);
+          if (Math.abs(dy) > 0.01) {
+            applyDeltaToNode(b, objB, [0, dy, 0]);
+            anyMovedThisPass = true;
+            continue;
+          }
+        }
+
+        // Choose which object to move (prefer shape2d, smaller/non-platform, or later object)
+        let moveA = false;
+        if (aCanMove && !bCanMove) {
+          moveA = true;
+        } else if (!aCanMove && bCanMove) {
+          moveA = false;
+        } else if (a.kind === 'shape2d' && b.kind !== 'shape2d') {
+          moveA = true;
+        } else if (b.kind === 'shape2d' && a.kind !== 'shape2d') {
+          moveA = false;
+        } else if (isFlatBasePlatform(a, ba) && !isFlatBasePlatform(b, bb)) {
+          moveA = false;
+        } else if (isFlatBasePlatform(b, bb) && !isFlatBasePlatform(a, ba)) {
+          moveA = true;
+        } else {
+          const footprintA = ba.size[0] * ba.size[2];
+          const footprintB = bb.size[0] * bb.size[2];
+          moveA = footprintA < footprintB * 0.65;
+        }
+
+        const mover = moveA ? a : b;
+        const moverObj = moveA ? objA : objB;
+        const moverB = moveA ? ba : bb;
+        const anchorB = moveA ? bb : ba;
+
+        if (mover.kind === 'shape2d') {
+          // Pull label/callout out in front (+Z) or above shorter props so it stays readable
+          if (anchorB.size[1] <= 5.5) {
+            const dy = round3(anchorB.max[1] + 0.35 - moverB.min[1]);
+            applyDeltaToNode(mover, moverObj, [0, dy, 0]);
+          } else {
+            const dz = round3(anchorB.max[2] + minGap + 0.35 - moverB.min[2]);
+            applyDeltaToNode(mover, moverObj, [0, 0, dz]);
+          }
+          anyMovedThisPass = true;
+          continue;
+        }
+
+        // Horizontal separation along minimal penetration axis
+        let dx = 0;
+        let dz = 0;
+        if (ox <= oz) {
+          const dirX = moverB.center[0] >= anchorB.center[0] ? 1 : -1;
+          dx = round3(dirX * (ox + minGap));
+        } else {
+          const dirZ = moverB.center[2] >= anchorB.center[2] ? 1 : -1;
+          dz = round3(dirZ * (oz + minGap));
+        }
+        if (Math.abs(dx) > 0.01 || Math.abs(dz) > 0.01) {
+          applyDeltaToNode(mover, moverObj, [dx, 0, dz]);
+          anyMovedThisPass = true;
+        }
+      }
+    }
+
+    if (!anyMovedThisPass) break;
+  }
+
+  const movedIds = Array.from(movedIdsSet);
+  return {
+    movedCount: movedIds.length,
+    movedIds,
+    movedNames: movedIds.map((id) => nodeById.get(id)?.name ?? id),
+  };
+}
 
 /**
  * Inspects live Three.js bounding boxes & parent-child hierarchy across ALL object types
  * (vehicles, machines, architecture, furniture, robots, animals, props, AND humans)
- * to catch disconnected parts, floating roots, or floor-sinking objects right after build.
+ * to catch disconnected parts, floating roots, floor-sinking objects, or Box3 overlaps right after build.
  */
 export function runSpatialIntegrityDiagnostics(
   nodes: SceneNodeMeta[],
@@ -772,6 +1024,16 @@ export function runSpatialIntegrityDiagnostics(
 
   const issues: SpatialDiagnosticIssue[] = [];
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const boundsCache = new Map<string, ObjectWorldBoundsResult>();
+
+  const getCachedBounds = (id: string): ObjectWorldBoundsResult | null => {
+    if (boundsCache.has(id)) return boundsCache.get(id)!;
+    const obj = getObject(id);
+    if (!obj) return null;
+    const b = computeObjectWorldBounds(obj);
+    boundsCache.set(id, b);
+    return b;
+  };
 
   const boxDistance = (a: ObjectWorldBoundsResult, b: ObjectWorldBoundsResult): number => {
     const dx = Math.max(0, a.min[0] - b.max[0], b.min[0] - a.max[0]);
@@ -788,8 +1050,8 @@ export function runSpatialIntegrityDiagnostics(
     const obj = getObject(node.id);
     if (!obj) continue;
 
-    const b = computeObjectWorldBounds(obj);
-    if (!b.hasGeometry) continue;
+    const b = getCachedBounds(node.id);
+    if (!b || !b.hasGeometry) continue;
 
     // 1. Check parent-child attachment gap for ANY child object (meshes, sub-assemblies, child groups)
     if (node.parentId) {
@@ -806,10 +1068,8 @@ export function runSpatialIntegrityDiagnostics(
         );
         let minGap = Infinity;
         for (const sib of siblings) {
-          const sibObj = getObject(sib.id);
-          if (!sibObj) continue;
-          const sb = computeObjectWorldBounds(sibObj);
-          if (!sb.hasGeometry) continue;
+          const sb = getCachedBounds(sib.id);
+          if (!sb || !sb.hasGeometry) continue;
           minGap = Math.min(minGap, boxDistance(b, sb));
         }
         // Measure distance to target socket (if attached via socket) or parent world pivot origin
@@ -828,8 +1088,8 @@ export function runSpatialIntegrityDiagnostics(
         // If parent has intrinsic geometry of its own (e.g. a house/car/table), check direct parent bounds too
         let gapToParentSelf = Infinity;
         if (!socketTarget) {
-          const pb = computeObjectWorldBounds(parentObj);
-          if (pb.hasGeometry && siblings.length === 0) {
+          const pb = getCachedBounds(parentNode.id);
+          if (pb && pb.hasGeometry && siblings.length === 0) {
             gapToParentSelf = boxDistance(b, pb);
           }
         }
@@ -887,7 +1147,41 @@ export function runSpatialIntegrityDiagnostics(
     }
   }
 
-  return issues.slice(0, 12);
+  // 3. Check 3D Box3 intersections between independent root objects
+  const rootSolidCandidates = nodes.filter(
+    (n) => !n.parentId && n.visible && n.kind !== 'camera' && n.kind !== 'light'
+  );
+  for (let i = 0; i < rootSolidCandidates.length; i++) {
+    for (let j = i + 1; j < rootSolidCandidates.length; j++) {
+      const a = rootSolidCandidates[i];
+      const b = rootSolidCandidates[j];
+      if (areHierarchyRelated(a, b, nodeById)) continue;
+      if (a.kind === 'shape2d' && b.kind === 'shape2d') continue;
+      if (hasPositionKeyframes(a) && hasPositionKeyframes(b)) continue;
+
+      const ba = getCachedBounds(a.id);
+      const bb = getCachedBounds(b.id);
+      if (!ba || !bb || !ba.hasGeometry || !bb.hasGeometry) continue;
+      if (isHugeTerrainBounds(a, ba) || isHugeTerrainBounds(b, bb)) continue;
+
+      // Ignore labels above/beside unless genuinely trapped inside a large solid object
+      if (a.kind === 'shape2d' && (bb.size[0] < 1.2 || bb.size[1] < 1.2 || bb.size[2] < 1.2)) continue;
+      if (b.kind === 'shape2d' && (ba.size[0] < 1.2 || ba.size[1] < 1.2 || ba.size[2] < 1.2)) continue;
+
+      const { ox, oy, oz } = computeBoxOverlap(ba, bb);
+      if (ox > 0.14 && oy > 0.14 && oz > 0.14) {
+        issues.push({
+          severity: 'warn',
+          code: 'overlapping_objects',
+          nodeId: b.id,
+          nodeName: b.name,
+          message: `Objek "${a.name}" dan "${b.name}" saling tembus/berdempetan (${ox.toFixed(2)}m × ${oy.toFixed(2)}m × ${oz.toFixed(2)}m).`,
+        });
+      }
+    }
+  }
+
+  return issues.slice(0, 14);
 }
 
 

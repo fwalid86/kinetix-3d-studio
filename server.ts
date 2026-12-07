@@ -239,6 +239,17 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
 - **Kamera Mengikuti Subjek (\`lookAtTarget\` / \`cameraTarget\`)**:
   - Untuk kamera yang menyorot objek bergerak, pakai \`cam.setLookAt(subjek)\` (atau \`lookAtTargetName\`, otomatis membidik pusat visual tengah subjek, bukan lantai/ujung kaki) atau gerakkan \`cameraTarget\` pada keyframe kamera mengikuti pusat subjek.
 
+### ATURAN ZONA SPASIAL, ANTI-TEMBUS (\`Box3\`) & KORIDOR GERAK (WAJIB!):
+1. **Peta Zona & Jarak Aman \`Box3\` (Jangan Menebak Koordinat!)**:
+   - Di \`designBlueprint\`, bagi scene menjadi zona jelas (misal \`Zona Depan/Jalan\`, \`Zona Tengah/Fokus\`, \`Zona Kiri\`, \`Zona Kanan\`, \`Zona Latar\`).
+   - Untuk 2 objek solid bersebelahan \`A\` (lebar \`wA\`) dan \`B\` (lebar \`wB\`), jarak antar pusat **WAJIB \`>= (wA/2 + wB/2 + 0.5)\` meter** (atau pakai \`obj.placeNextTo(target, 'right'|'left'|'front'|'back', 0.5)\` / \`relativePlacement\`) agar sisi terluarnya tidak saling menembus!
+2. **Koridor Gerak Bebas Tabrakan**:
+   - Semua objek yang berpindah (\`keyframes\` / \`moveBy\`) WAJIB punya lintasan bersih di sepanjang jalur \`[minX..maxX, minZ..maxZ]\`. Dilarang menaruh pohon, batu, tiang, atau bangunan di tengah jalan/lintasan!
+3. **Label Callout & Kamera Bebas Halangan**:
+   - Tempatkan \`callout_3d\`, \`counter_3d\`, dan \`banner_2d\` di atas subjek (\`y >= maxY + 0.45\`) atau di ruang kosong depan-samping agar tidak tertelan objek 3D. Pastikan garis pandang \`director_camera\` ke \`cameraTarget\` tidak terhalang tembok/pohon besar.
+4. **Wajib Validasi Akhir di \`scriptCode\`**:
+   - Setelah seluruh objek selesai ditempatkan di \`scriptCode\`, panggil **\`kx.resolveOverlaps({ minGap: 0.35 });\`** sebelum \`kx.setTime(0); kx.play();\` untuk memastikan nol tumpang-tindih \`Box3\`!
+
 ### ATURAN ENGSEL, SOCKET UNIVERSAL, IK & PERAKITAN SEMUA OBJEK 3D (WAJIB TEPAT!):
 1. **Berlaku untuk SEMUA Jenis Objek (Kendaraan, Mesin/Crane/Robot, Furnitur, Bangunan, Hewan, Properti, MAUPUN Manusia)**:
    - **DILARANG** merakit bagian objek dengan menebak koordinat mengambang atau menempelkannya ke bagian yang salah! Semua komponen rakitan (roda ke as, atap ke dinding, kepala robot ke leher, cangkir ke meja, keranjang ke drone, alat ke tangan, turret ke bodi, pintu ke kusen) WAJIB menyatu presisi tanpa celah.
@@ -311,7 +322,7 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
   - Contoh ID SFX bundled (\`/sfx/\` 45 item): \`ui_success_chime\`, \`ui_win_fanfare\`, \`ui_collect_coin\`, \`ui_typewriter_ding\`, \`ui_bleep_notif\`, \`ui_riser_finale\`, \`act_whoosh_air\`, \`act_explosion_boom\`, \`act_punch_hit\`, \`act_boing_spring\`, \`act_sonic_boom\`, \`sci_laser_beam\`, \`sci_portal_warp\`, \`sci_glitch_noise\`, \`rx_applause_crowd\`, \`rx_dun_dun_duuun\`, \`rx_cash_register\`, \`rx_whistle_referee\`, \`fol_camera_shutter\`, \`fol_rain_steady\`, \`fol_rain_thunder\`, \`fol_car_horn_doppler\`
   - \`kx.addBgm('uplifting_ambient'|'tech_pulse', { startTime, duration, volume, autoDuck, duckLevel })\`
   - \`kx.setSubtitleConfig({ enabled, style: 'karaoke_bold'|'box_modern'|'classic_outline', fontSize, yPercent, accentColor, textColor })\`, \`kx.addSubtitle(s, e, text)\`, \`kx.setSubtitles(cues)\`, \`kx.clearSubtitles()\`
-- \`kx.get(idOrName)\`, \`kx.getBounds(target)\`, \`kx.list()\`, \`kx.selected()\`, \`kx.select(items)\`, \`kx.remove(idOrName)\`, \`kx.removeAll(name)\`, \`kx.assets()\`, \`kx.deg(derajat)\`.
+- \`kx.get(idOrName)\`, \`kx.getBounds(target)\`, \`kx.resolveOverlaps({ minGap? })\`, \`kx.checkSpatialIssues()\`, \`kx.list()\`, \`kx.selected()\`, \`kx.select(items)\`, \`kx.remove(idOrName)\`, \`kx.removeAll(name)\`, \`kx.assets()\`, \`kx.deg(derajat)\`.
 - Alias Blender: \`bpy.ops.mesh.primitive_*_add\`, \`bpy.ops.object.delete/select_all/duplicate/join/mode_set\`, \`bpy.ops.transform.translate({ value })\`.
 
 ### Format JSON Output (Jalur A & Jalur B — semua field studio opsional didukung penuh!):
@@ -954,9 +965,9 @@ async function startServer() {
         const repairPrompt = `${basePrompt}
 
 PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa geometri/rigging/animasi valid. Kembalikan ulang JSON LENGKAP dengan:
-1. "designBlueprint" yang jelas (ukuran meter, lantai Y=0, hierarki bagian bergerak, posisi kamera).
-2. Jika memakai "scriptCode": pastikan kode JavaScript lengkap (tanpa import/window) memakai kx.group(), kx.add()/kx.addCustomMesh(), connectTo/attachToSocket/solveIK untuk memastikan semua bagian & prop menyatu tanpa celah, keyframe(), dan kx.addCamera().
-3. Jika memakai "spawnObjects": setiap objek wajib punya assetKey valid dari katalog atau customParts lengkap (>= 6 bagian) + keyframes animasi + director_camera.`;
+1. "designBlueprint" yang jelas (pembagian zona area, ukuran meter, lantai Y=0, hierarki bagian bergerak, jarak aman antar-Box3, posisi kamera).
+2. Jika memakai "scriptCode": pastikan kode JavaScript lengkap (tanpa import/window) memakai kx.group(), kx.add()/kx.addCustomMesh(), connectTo/attachToSocket/solveIK agar semua bagian & prop menyatu tanpa celah, keyframe(), kx.addCamera(), dan akhiri dengan kx.resolveOverlaps({ minGap: 0.35 }) sebelum kx.play().
+3. Jika memakai "spawnObjects": setiap objek wajib punya assetKey valid dari katalog atau customParts lengkap (>= 6 bagian) + koordinat berjarak aman (tidak berdempetan/menembus) + keyframes animasi + director_camera.`;
         try {
           const repairedPass = await generatePlan(repairPrompt);
           if (repairedPass.plan && typeof repairedPass.plan === 'object') {
@@ -1025,10 +1036,11 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa
         'Evaluasi apakah terdapat CACAT NYATA yang perlu segera diperbaiki:',
         '1. Bagian/komponen objek (roda, atap, pintu, kepala robot, lengan mesin, prop/alat, anggota tubuh) melayang, bergeser, atau terpisah dari induk/pasangannya.',
         '2. Objek terperosok di bawah lantai atau melayang tidak wajar di atas lantai/permukaan (meja, atap, medan terrain) yang seharusnya menopangnya.',
-        '3. Penempatan relatif atau orientasi hadap meleset jauh dari target yang diminta pengguna.',
-        '4. Jika hasil SUDAH menyatu rapi dan sesuai permintaan (jangan mengada-ada perbaikan kosmetik minor), balas: { "ok": true }.',
-        '5. Jika ADA cacat nyata, balas JSON: { "ok": false, "issueSummary": "ringkasan 1 kalimat Bahasa Indonesia", "fixPlan": { "mode": "modify_scene", "reply": "...", ... } }.',
-        'CATATAN PENTING fixPlan: WAJIB pakai "mode": "modify_scene" (JANGAN panggil kx.clear() atau menghapus objek lain yang sudah benar!). Gunakan "updateObjects" (dengan targetName/targetId/parentSocket/relativePlacement/snapToFloor/position) atau "scriptCode" yang hanya memperbaiki objek bermasalah lewat kx.get(...), obj.connectTo(...), obj.attachToSocket(...), obj.attachToHand(...), kx.solveIK(...), obj.placeOnFloor(...), obj.placeOnTopOf(...), obj.placeOnSurface(...), atau obj.placeNextTo(...).',
+        '3. Penempatan relatif atau orientasi hadap meleset jauh dari target yang diminta pengguna (termasuk karakter/kendaraan berjalan mundur/menyamping).',
+        '4. Objek mandiri saling menembus/berdempetan (overlapping_objects), label callout/banner tertelan di dalam objek 3D, atau sudut pandang kamera terhalang objek lain.',
+        '5. Jika hasil SUDAH menyatu rapi, bebas tumpang-tindih, dan sesuai permintaan (jangan mengada-ada perbaikan kosmetik minor), balas: { "ok": true }.',
+        '6. Jika ADA cacat nyata, balas JSON: { "ok": false, "issueSummary": "ringkasan 1 kalimat Bahasa Indonesia", "fixPlan": { "mode": "modify_scene", "reply": "...", ... } }.',
+        'CATATAN PENTING fixPlan: WAJIB pakai "mode": "modify_scene" (JANGAN panggil kx.clear() atau menghapus objek lain yang sudah benar!). Gunakan "updateObjects" (dengan targetName/targetId/parentSocket/relativePlacement/snapToFloor/position) atau "scriptCode" yang hanya memperbaiki objek bermasalah lewat kx.get(...), obj.connectTo(...), obj.attachToSocket(...), obj.attachToHand(...), kx.solveIK(...), obj.placeOnFloor(...), obj.placeOnTopOf(...), obj.placeOnSurface(...), obj.placeNextTo(...), dan kx.resolveOverlaps({ minGap: 0.35 }).',
         `PERMINTAAN ASLI PENGGUNA:\n${prompt.trim()}`,
         safeDiagnostics.length > 0
           ? `DIAGNOSTIK SPASIAL OTOMATIS:\n${JSON.stringify(safeDiagnostics)}`

@@ -79,6 +79,8 @@ import {
   placeObjectRelativeTo,
   registerObjectSocket,
   remapNodeForParentChange,
+  resolveSceneOverlaps,
+  runSpatialIntegrityDiagnostics,
   setObjectWorldPosition,
 } from './spatialPlacement';
 import {
@@ -909,6 +911,7 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'kx.duplicate(target, offset?, newName?) / obj.duplicate(offset?, newName?)', desc: 'Duplikat objek beserta child & keyframe-nya' },
   { sig: 'obj.setPosition(x,y,z) / setWorldPosition(x,y,z) / setRotation / setScale', desc: 'Ubah transform lokal atau dunia secara fluent (chaining)' },
   { sig: 'obj.placeOnFloor(y?) / obj.placeOnTopOf(target, gap?) / obj.placeOnSurface(target, x?, z?, gap?) / obj.placeNextTo(target, side?, gap?) / obj.alignWith(target, axis?, mode?)', desc: 'Tempelkan posisi objek presisi berdasar bounding box 3D & raycast permukaan' },
+  { sig: 'kx.resolveOverlaps({ minGap?, maxIterations? }) / kx.checkSpatialIssues()', desc: 'Pisahkan otomatis objek root yang saling tembus (Box3) & cek anomali posisi/engsel' },
   { sig: 'obj.getWorldBounds() / obj.getWorldPosition()', desc: 'Baca koordinat dunia & ukuran Box3 aktual objek' },
   { sig: "obj.setMaterial({ ... }) / obj.applyMaterialPreset('chrome'|'gold'|'glass'|'carbon'|'wood'|'neon')", desc: 'Atur shader PBR, tekstur prosedural, atau preset cepat' },
   { sig: "obj.meshOp('extrude_face'|'inset_face'|'poke_face'|'bevel'|'solidify'|'twist'|..., opts?)", desc: 'Operasi pemodelan Edit Mesh & Modifier langsung via script' },
@@ -3019,6 +3022,21 @@ export function executeStudioScript(
           text: String(c.text).trim(),
         });
       }
+    },
+    resolveOverlaps(opts: { minGap?: number; maxIterations?: number } = {}) {
+      const res = resolveSceneOverlaps(workingNodes, (id) => host.getObject(id), {
+        minGap: opts.minGap ?? 0.35,
+        maxIterations: opts.maxIterations ?? 4,
+      });
+      if (res.movedCount > 0) {
+        pushLog('info', [
+          `resolveOverlaps: ${res.movedCount} objek dirapikan (${res.movedNames.join(', ')})`,
+        ]);
+      }
+      return res;
+    },
+    checkSpatialIssues() {
+      return runSpatialIntegrityDiagnostics(workingNodes, (id) => host.getObject(id));
     },
     deg(degrees: number) {
       return (degrees * Math.PI) / 180;

@@ -122,7 +122,11 @@ import {
   saveStoredPlugins,
 } from './engine/pluginSystem';
 import { exportAnimationVideo } from './engine/videoExporter';
-import { SAMPLE_PROJECTS, SampleProjectId } from './engine/sampleProjects';
+import {
+  SAMPLE_PROJECTS,
+  SampleProjectAudioPreset,
+  SampleProjectId,
+} from './engine/sampleProjects';
 import {
   UvProjectionMode,
   applyUvProjection,
@@ -172,6 +176,7 @@ import {
 import {
   ActiveSessionState,
   KinetixProjectData,
+  SerializedProjectNode,
   StoryboardSceneRecord,
   clearAutosaveDraft,
   deleteProjectFromBrowserStorage,
@@ -272,6 +277,7 @@ import {
   orientObjectLookAt,
   placeObjectOnFloor,
   placeObjectRelativeTo,
+  resolveSceneOverlaps,
   runSpatialIntegrityDiagnostics,
   setObjectWorldPosition,
 } from './engine/spatialPlacement';
@@ -1150,6 +1156,8 @@ export default function App() {
         if (item.pivotOffset) {
           applyPivotDeltaToObject(built.object, item.pivotOffset);
         }
+        const itemVisible = item.visible ?? true;
+        built.object.visible = itemVisible;
         built.object.position.set(item.position[0], item.position[1], item.position[2]);
         if (item.rotation) built.object.rotation.set(item.rotation[0], item.rotation[1], item.rotation[2]);
         if (item.scale) built.object.scale.set(item.scale[0], item.scale[1], item.scale[2]);
@@ -1273,7 +1281,7 @@ export default function App() {
           kind: item.kind,
           assetKey: item.assetKey,
           assetMaxDim: item.targetMaxDim,
-          visible: true,
+          visible: itemVisible,
           locked: item.locked ?? false,
           position: item.position,
           rotation: item.rotation ?? [0, 0, 0],
@@ -1410,16 +1418,16 @@ export default function App() {
           });
       }
 
-      if (bp.subtitles && bp.subtitles.length > 0) {
-        setSubtitles(
-          bp.subtitles.map((cue, idx) => ({
-            ...cue,
-            id: makeId(`sub${idx}`),
-          }))
-        );
+      const builtSubtitles: SubtitleCue[] =
+        bp.subtitles && bp.subtitles.length > 0
+          ? bp.subtitles.map((cue, idx) => ({
+              ...cue,
+              id: makeId(`sub${idx}`),
+            }))
+          : [];
+      setSubtitles(builtSubtitles);
+      if (builtSubtitles.length > 0) {
         setSubtitleConfig((prev) => ({ ...prev, enabled: true }));
-      } else {
-        setSubtitles([]);
       }
       setEffectsConfig({ ...DEFAULT_EFFECTS_CONFIG });
       setCompositingConfig(
@@ -1458,9 +1466,170 @@ export default function App() {
         setRightCollapsed(false);
         setTimelineCollapsed(false);
       }
-      setStoryboardScenes([]);
-      setActiveStoryboardSceneId(null);
-      setStoryboardPlayingAll(false);
+      if (bp.storyboardScenes && bp.storyboardScenes.length > 0) {
+        const buildSceneAudio = (
+          audioSpec: SampleProjectAudioPreset | undefined,
+          sceneDuration: number
+        ): AudioClip[] => {
+          const clips: AudioClip[] = [];
+          if (audioSpec?.bgm) {
+            const bgmAsset = generateProceduralBgm(audioSpec.bgm.style, sceneDuration);
+            clips.push({
+              id: makeId('bgm'),
+              name: audioSpec.bgm.name ?? bgmAsset.name,
+              kind: 'bgm',
+              dataUrl: bgmAsset.dataUrl,
+              startTime: 0,
+              duration: bgmAsset.duration,
+              volume: audioSpec.bgm.volume ?? 0.5,
+              muted: false,
+              autoDuck: true,
+              duckLevel: audioSpec.bgm.duckLevel ?? 0.24,
+              provider: 'sfx_builtin',
+            });
+          }
+          if (audioSpec?.sfx && audioSpec.sfx.length > 0) {
+            audioSpec.sfx.forEach((sfxSpec, sIdx) => {
+              const sfxAsset = generateProceduralSfx(sfxSpec.id);
+              clips.push({
+                id: makeId(`sfx${sIdx}`),
+                name: sfxSpec.name ?? sfxAsset.name,
+                kind: 'sfx',
+                dataUrl: sfxAsset.dataUrl,
+                startTime: sfxSpec.startTime,
+                duration: sfxAsset.duration,
+                volume: sfxSpec.volume ?? 0.85,
+                muted: false,
+                provider: 'sfx_builtin',
+              });
+            });
+          }
+          return clips;
+        };
+
+        const nowIso = new Date().toISOString();
+        const scene1Serialized: SerializedProjectNode[] = builtNodes.map((meta) => {
+          const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
+          const isBundledGlb =
+            meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry;
+          const needsParts =
+            !isBanner &&
+            !isBundledGlb &&
+            (meta.hasCustomGeometry ||
+              meta.kind === 'custom_mesh' ||
+              meta.kind === 'shape2d' ||
+              meta.kind === 'imported');
+          const obj = vp.getObject(meta.id);
+          return {
+            meta,
+            serializedParts: needsParts && obj ? serializeObjectParts(obj) : undefined,
+          };
+        });
+
+        const builtStoryboardScenes: StoryboardSceneRecord[] = bp.storyboardScenes.map(
+          (sbSpec, sIdx) => {
+            const sbId = makeId(`sb${sIdx}`);
+            if (sIdx === 0 && !sbSpec.items) {
+              return {
+                id: sbId,
+                title: sbSpec.title,
+                duration: sbSpec.duration ?? bp.duration,
+                narrationScript: sbSpec.narrationScript ?? '',
+                visualPrompt: sbSpec.visualPrompt ?? '',
+                cameraViewMode: sbSpec.cameraViewMode ?? (camNodeId ? 'director' : 'orbit'),
+                environmentPreset: nextEnv,
+                lightingConfig: {
+                  ...LIGHTING_PRESETS[nextEnv],
+                  ...(is2DProject ? { fogEnabled: false } : {}),
+                },
+                effectsConfig: { ...DEFAULT_EFFECTS_CONFIG },
+                showGrid: (nextEnv === 'studio_dark' || nextEnv === 'studio_light') && !is2DProject,
+                nodes: scene1Serialized,
+                audioClips: immediateAudio,
+                subtitles: builtSubtitles,
+                subtitleConfig: {
+                  ...DEFAULT_SUBTITLE_CONFIG,
+                  enabled: builtSubtitles.length > 0,
+                },
+                updatedAt: nowIso,
+              };
+            }
+
+            const sbEnv: EnvironmentPreset = sbSpec.environment ?? nextEnv;
+            const sbDur = sbSpec.duration ?? 6;
+            const sbItems = sbSpec.items ?? [];
+            let sbHasCamera = false;
+            const sbNodes: SerializedProjectNode[] = sbItems.map((it) => {
+              if (it.kind === 'camera') sbHasCamera = true;
+              const nodeMeta: SceneNodeMeta = {
+                id: makeId('obj'),
+                name: it.name,
+                kind: it.kind,
+                assetKey: it.assetKey,
+                assetMaxDim: it.targetMaxDim,
+                visible: it.visible ?? true,
+                locked: it.locked ?? false,
+                position: it.position,
+                rotation: it.rotation ?? [0, 0, 0],
+                scale: it.scale ?? [1, 1, 1],
+                pivotOffset: it.pivotOffset ? ([...it.pivotOffset] as Vec3Tuple) : undefined,
+                material: it.materialOverride
+                  ? { ...DEFAULT_MATERIAL_CONFIG, ...it.materialOverride }
+                  : { ...DEFAULT_MATERIAL_CONFIG },
+                cameraTarget: it.cameraTarget,
+                cameraFov: it.cameraFov,
+                characterAction: it.characterAction,
+                characterSpeed: it.characterSpeed,
+                lipSyncEnabled: it.lipSyncEnabled,
+                customCallout: it.customCallout ? { ...it.customCallout } : undefined,
+                customCounter: it.customCounter ? { ...it.customCounter } : undefined,
+                keyframes: it.keyframes.map((k, kIdx) => ({
+                  ...k,
+                  id: makeId(`kf${kIdx}`),
+                })),
+              };
+              return { meta: nodeMeta };
+            });
+
+            const sbSubtitles: SubtitleCue[] =
+              sbSpec.subtitles && sbSpec.subtitles.length > 0
+                ? sbSpec.subtitles.map((cue, cIdx) => ({
+                    ...cue,
+                    id: makeId(`sub${cIdx}`),
+                  }))
+                : [];
+
+            return {
+              id: sbId,
+              title: sbSpec.title,
+              duration: sbDur,
+              narrationScript: sbSpec.narrationScript ?? '',
+              visualPrompt: sbSpec.visualPrompt ?? '',
+              cameraViewMode: sbSpec.cameraViewMode ?? (sbHasCamera ? 'director' : 'orbit'),
+              environmentPreset: sbEnv,
+              lightingConfig: { ...LIGHTING_PRESETS[sbEnv] },
+              effectsConfig: { ...DEFAULT_EFFECTS_CONFIG },
+              showGrid: sbEnv === 'studio_dark' || sbEnv === 'studio_light',
+              nodes: sbNodes,
+              audioClips: buildSceneAudio(sbSpec.audioPresets, sbDur),
+              subtitles: sbSubtitles,
+              subtitleConfig: {
+                ...DEFAULT_SUBTITLE_CONFIG,
+                enabled: sbSubtitles.length > 0,
+              },
+              updatedAt: nowIso,
+            };
+          }
+        );
+
+        setStoryboardScenes(builtStoryboardScenes);
+        setActiveStoryboardSceneId(builtStoryboardScenes[0]?.id ?? null);
+        setStoryboardPlayingAll(false);
+      } else {
+        setStoryboardScenes([]);
+        setActiveStoryboardSceneId(null);
+        setStoryboardPlayingAll(false);
+      }
       if (bp.screenPreview) {
         setScreenPreview(bp.screenPreview);
       }
@@ -1472,7 +1641,13 @@ export default function App() {
         setIsPlaying(true);
       }
       runProjectLoadProgress(loadSeq, bp.title, builtNodes.length, bp.duration, pendingGlbTasks);
-      showToast(`Memuat proyek "${bp.title}"`);
+      if (bp.storyboardScenes && bp.storyboardScenes.length >= 2) {
+        showToast(
+          `Demo "${bp.title}" siap (${bp.storyboardScenes.length} scene). Buka panel Storyboard untuk Putar Semua!`
+        );
+      } else {
+        showToast(`Memuat proyek "${bp.title}"`);
+      }
     },
     [webglCaps, showToast, runProjectLoadProgress]
   );
@@ -2235,6 +2410,29 @@ export default function App() {
             }
           }
 
+          // Auto-separate overlapping newly created root objects using Box3 bounds
+          const baseRootIdSet = new Set(baseNodesAfterDelete.map((n) => n.id));
+          const movableScriptRootIds = isReplace
+            ? undefined
+            : new Set(
+                scriptNodes
+                  .filter((n) => !n.parentId && !n.locked && !baseRootIdSet.has(n.id))
+                  .map((n) => n.id)
+              );
+          let scriptOverlapFixed = 0;
+          if (isReplace || (movableScriptRootIds && movableScriptRootIds.size > 0)) {
+            vp.getAllSceneGroup()?.updateMatrixWorld(true);
+            const overlapRes = resolveSceneOverlaps(scriptNodes, (id) => vp.getObject(id), {
+              minGap: 0.35,
+              movableNodeIds: movableScriptRootIds,
+            });
+            scriptOverlapFixed = overlapRes.movedCount;
+            if (scriptOverlapFixed > 0) {
+              nodesRef.current = scriptNodes;
+              setNodes(scriptNodes);
+            }
+          }
+
           const explicitPreview = sanitizeScreenPreview(plan.screenPreview);
           if (explicitPreview) {
             scriptPreview = explicitPreview;
@@ -2332,6 +2530,7 @@ export default function App() {
           parts.push(isReplace ? 'Scene baru (Rigging 3D)' : 'Rigging 3D');
           if (totalRemovedInScript > 0) parts.push(`-${totalRemovedInScript} dihapus`);
           parts.push(`${scriptNodes.length} objek`);
+          if (scriptOverlapFixed > 0) parts.push(`${scriptOverlapFixed} tumpang-tindih dirapikan`);
           if (autoSaved) parts.push('tersimpan otomatis');
           return parts.join(' · ');
         }
@@ -2360,6 +2559,7 @@ export default function App() {
       let totalKeyframes = 0;
       let camNodeId: string | null = null;
       let lastSpawnedId: string | null = null;
+      const touchedNodeIds = new Set<string>();
 
       const findNodeBestMatch = (
         list: SceneNodeMeta[],
@@ -2474,6 +2674,7 @@ export default function App() {
           const targets = resolveUpdateRuleTargets(u, workingNodes);
           for (const t of targets) {
             updateTrack.set(t.id, u);
+            touchedNodeIds.add(t.id);
           }
         }
 
@@ -2907,6 +3108,7 @@ export default function App() {
 
           spawnedCount++;
           lastSpawnedId = id;
+          touchedNodeIds.add(id);
           if (isCam) camNodeId = id;
         }
       }
@@ -3127,6 +3329,17 @@ export default function App() {
             }
           }
         }
+      }
+
+      // 3.65 Auto-separate overlapping root objects (Box3) before lookAt & motionPreset generation
+      let overlapAdjustedCount = 0;
+      if (isReplace || touchedNodeIds.size > 0) {
+        vp.getAllSceneGroup()?.updateMatrixWorld(true);
+        const overlapRes = resolveSceneOverlaps(workingNodes, (id) => vp.getObject(id), {
+          minGap: 0.35,
+          movableNodeIds: isReplace ? undefined : touchedNodeIds,
+        });
+        overlapAdjustedCount = overlapRes.movedCount;
       }
 
       // 3.7 Resolve lookAt targets BEFORE generating motionPreset keyframes so cameras orbit around final target bounds
@@ -3542,6 +3755,7 @@ export default function App() {
       if (spawnedCount > 0) parts.push(`+${spawnedCount} objek`);
       if (updatedCount > 0) parts.push(`${updatedCount} diubah`);
       if (deletedCount > 0) parts.push(`-${deletedCount} dihapus`);
+      if (overlapAdjustedCount > 0) parts.push(`${overlapAdjustedCount} tumpang-tindih dirapikan`);
       if (totalKeyframes > 0) parts.push(`${totalKeyframes} keyframe`);
       if (plan.workspace) parts.push(`workspace ${plan.workspace}`);
       if (nextEnv) parts.push(nextEnv.replace('_', ' '));

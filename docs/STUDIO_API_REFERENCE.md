@@ -99,6 +99,8 @@ Kinetix 3D Studio mengeksekusi otomasi studio melalui dua jalur yang sama-sama t
 - `kx.addBgm(style: 'uplifting_ambient' | 'tech_pulse', opts?)` — Tambah BGM prosedural (`startTime`, `duration`, `volume`, `autoDuck`, `duckLevel`).
 - `kx.setSubtitleConfig(patch)` — Atur gaya (`karaoke_bold`, `box_modern`, `classic_outline`), ukuran font, warna, posisi Y.
 - `kx.addSubtitle(startTime, endTime, text)` / `kx.setSubtitles(cues)` / `kx.clearSubtitles()`.
+- `kx.resolveOverlaps({ minGap?, maxIterations? })` — Pisahkan otomatis objek root yang saling menembus memakai `Box3`.
+- `kx.checkSpatialIssues()` — Audit anomali spasial (`detached_child`, `floating_root`, `sunk_below_floor`, `overlapping_objects`).
 - `kx.deg(degrees)` — Konversi derajat ke radian.
 - `kx.assets()` — Daftar seluruh `key` di `BUILTIN_ASSET_CATALOG`.
 

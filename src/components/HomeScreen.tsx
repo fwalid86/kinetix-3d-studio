@@ -47,7 +47,7 @@ const TEMPLATE_IMAGES: Partial<Record<SampleProjectId, string>> = {
 
 function classifyTemplate(id: SampleProjectId): Exclude<TemplateCategory, 'all'> {
   if (id.startsWith('reels_')) return 'reels';
-  if (id.includes('explainer')) return 'explainer';
+  if (id.includes('explainer') || id === 'demo_pergantian_scene') return 'explainer';
   if (id.includes('human') || id.includes('2d') || id.includes('parallax') || id.includes('rig')) {
     return 'character_2d';
   }

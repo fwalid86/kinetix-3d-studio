@@ -1,6 +1,7 @@
 import {
   BlenderWorkspaceId,
   Callout3DConfig,
+  CameraViewMode,
   CharacterActionId,
   CompositingConfig,
   Counter3DConfig,
@@ -40,6 +41,7 @@ export type SampleProjectId =
   | 'macro_watch_dolly'
   | 'mech_crane_flythrough'
   | 'rig_boneka_pengamat'
+  | 'demo_pergantian_scene'
   | 'custom_project';
 
 export interface SampleProjectUvEditSpec {
@@ -81,6 +83,7 @@ export interface SampleProjectItemSpec {
   position: Vec3Tuple;
   rotation?: Vec3Tuple;
   scale?: Vec3Tuple;
+  visible?: boolean;
   locked?: boolean;
   cameraTarget?: Vec3Tuple;
   cameraFov?: number;
@@ -117,6 +120,18 @@ export interface SampleProjectAudioPreset {
   };
 }
 
+export interface SampleProjectStoryboardSceneSpec {
+  title: string;
+  duration: number;
+  narrationScript?: string;
+  visualPrompt?: string;
+  environment?: EnvironmentPreset;
+  cameraViewMode?: CameraViewMode;
+  audioPresets?: SampleProjectAudioPreset;
+  subtitles?: Array<Omit<SubtitleCue, 'id'>>;
+  items?: SampleProjectItemSpec[];
+}
+
 export interface SampleProjectBlueprint {
   id: SampleProjectId;
   title: string;
@@ -128,6 +143,7 @@ export interface SampleProjectBlueprint {
   compositingConfig?: CompositingConfig;
   audioPresets?: SampleProjectAudioPreset;
   subtitles?: Array<Omit<SubtitleCue, 'id'>>;
+  storyboardScenes?: SampleProjectStoryboardSceneSpec[];
   items: SampleProjectItemSpec[];
 }
 
@@ -3817,6 +3833,447 @@ export const SAMPLE_PROJECTS: SampleProjectBlueprint[] = [
           { time: 0, position: [1.1, 2.65, 6.4], cameraTarget: [0, 1.75, 0.5], cameraFov: 44, easing: 'easeInOut' },
           { time: 4, position: [-1.15, 2.55, 6.1], cameraTarget: [0, 1.75, 0.5], cameraFov: 42, easing: 'easeInOut' },
           { time: 8, position: [1.1, 2.65, 6.4], cameraTarget: [0, 1.75, 0.5], cameraFov: 44, easing: 'easeInOut' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'demo_pergantian_scene',
+    title: 'Demo Pergantian Scene: Timeline Cut & Multi-Scene Storyboard (3 Scene)',
+    subtitle: 'Proyek contoh 2 metode pergantian scene sekaligus: (1) Dalam 1 Scene lewat Kamera Sinema + keyframe Visibilitas objek (0–4.8d Babak 1 → 4.85–10d Babak 2), dan (2) Multi-Scene via panel Storyboard (3 scene beda dunia siap Putar Semua & Export Transisi).',
+    duration: 10,
+    environment: 'studio_dark',
+    recommendedWorkspace: 'animation',
+    audioPresets: {
+      bgm: {
+        style: 'tech_pulse',
+        name: 'BGM Scene 1: Studio Tech',
+        volume: 0.45,
+      },
+      sfx: [
+        { id: 'whoosh', startTime: 0.15, name: 'SFX: Masuk Shot A', volume: 0.75 },
+        { id: 'impact', startTime: 4.85, name: 'SFX: Cut Babak 2', volume: 0.88 },
+        { id: 'ding', startTime: 5.2, name: 'SFX: Muncul Robot & Drone', volume: 0.72 },
+      ],
+    },
+    subtitles: [
+      {
+        startTime: 0.2,
+        endTime: 4.7,
+        text: 'Cara 1 (Dalam 1 Scene): Kamera Shot A menyorot Mobil Sport, sedangkan objek Babak 2 disembunyikan.',
+      },
+      {
+        startTime: 4.8,
+        endTime: 9.8,
+        text: 'Detik 4.8: Kamera Sinema pindah ke Shot B, Mobil disembunyikan & Robot + Drone muncul lewat keyframe Visibilitas!',
+      },
+    ],
+    items: [
+      // Panggung & Lampu Permanen (Selalu Tampil sepanjang Scene 1)
+      {
+        assetKey: 'stage_plinth',
+        name: 'Panggung Studio Utama',
+        kind: 'realistic',
+        position: [0, 0, 0],
+        scale: [1.9, 1, 1.9],
+        materialOverride: {
+          color: '#1e293b',
+          roughness: 0.28,
+          metalness: 0.75,
+          texturePreset: 'grid_tech',
+        },
+        locked: true,
+        keyframes: [],
+      },
+      {
+        assetKey: 'studio_lamp',
+        name: 'Lampu Studio Kiri',
+        kind: 'realistic',
+        position: [-5.2, 0, 2.6],
+        rotation: [0, 0.85, 0],
+        scale: [1.05, 1.05, 1.05],
+        keyframes: [],
+      },
+      {
+        assetKey: 'point_light',
+        name: 'Lampu Sorot Atas',
+        kind: 'light',
+        position: [0, 4.8, 3.2],
+        keyframes: [],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Header Info: Cara Timeline',
+        kind: 'shape2d',
+        position: [0, 3.9, -2.5],
+        scale: [0.64, 0.64, 0.64],
+        customCallout: {
+          title: '1 SCENE: TIMELINE CUT & VISIBILITAS',
+          subtitle: 'Shot A (0–4.8d) → Cut Kamera + Tampil/Sembunyi (4.8–10d)',
+          accentColor: '#f59e0b',
+          bgColor: '#161b26',
+          textColor: '#fef3c7',
+          billboard: true,
+          pointerEnabled: false,
+        },
+        keyframes: [],
+      },
+
+      // === BABAK 1 (Tampil 0s -> 4.8s, Disembunyikan 4.85s -> 10s) ===
+      {
+        assetKey: 'sports_coupe',
+        name: '[Babak 1] Mobil Sport Konsep',
+        kind: 'realistic',
+        position: [-0.95, 0.38, 0.35],
+        rotation: [0, 0.55, 0],
+        scale: [0.95, 0.95, 0.95],
+        visible: true,
+        keyframes: [
+          { time: 0, position: [-1.75, 0.38, 0.35], rotation: [0, 0.35, 0], visible: true, easing: 'easeOut' },
+          { time: 2.2, position: [-0.95, 0.38, 0.35], rotation: [0, 0.72, 0], visible: true, easing: 'easeInOut' },
+          { time: 4.8, position: [-0.85, 0.38, 0.35], rotation: [0, 0.9, 0], visible: true, easing: 'easeInOut' },
+          { time: 4.85, position: [-0.85, 0.38, 0.35], rotation: [0, 0.9, 0], visible: false, easing: 'linear' },
+          { time: 10, position: [-0.85, 0.38, 0.35], rotation: [0, 0.9, 0], visible: false, easing: 'linear' },
+        ],
+      },
+      {
+        assetKey: 'explainer_arrow_3d',
+        name: '[Babak 1] Panah Sorot Mobil',
+        kind: 'realistic',
+        position: [-0.95, 2.6, 0.35],
+        rotation: [Math.PI, 0, 0],
+        scale: [0.68, 0.68, 0.68],
+        visible: true,
+        keyframes: [
+          { time: 0, position: [-0.95, 2.65, 0.35], rotation: [Math.PI, 0, 0], visible: true, easing: 'easeInOut' },
+          { time: 2.4, position: [-0.95, 2.45, 0.35], rotation: [Math.PI, Math.PI, 0], visible: true, easing: 'easeInOut' },
+          { time: 4.8, position: [-0.95, 2.65, 0.35], rotation: [Math.PI, Math.PI * 2, 0], visible: true, easing: 'easeInOut' },
+          { time: 4.85, position: [-0.95, 2.65, 0.35], rotation: [Math.PI, Math.PI * 2, 0], visible: false, easing: 'linear' },
+          { time: 10, position: [-0.95, 2.65, 0.35], rotation: [Math.PI, Math.PI * 2, 0], visible: false, easing: 'linear' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: '[Babak 1] Label Shot A',
+        kind: 'shape2d',
+        position: [-0.95, 2.85, 0.35],
+        scale: [0.56, 0.56, 0.56],
+        visible: true,
+        customCallout: {
+          title: 'SHOT A (0–4.8d): BABAK 1 AKTIF',
+          subtitle: 'visible = true · Babak 2 masih false',
+          accentColor: '#38bdf8',
+          bgColor: '#0c1f33',
+          textColor: '#e0f2fe',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [
+          { time: 0, position: [-0.95, 2.85, 0.35], visible: true, easing: 'linear' },
+          { time: 4.8, position: [-0.95, 2.85, 0.35], visible: true, easing: 'linear' },
+          { time: 4.85, position: [-0.95, 2.85, 0.35], visible: false, easing: 'linear' },
+          { time: 10, position: [-0.95, 2.85, 0.35], visible: false, easing: 'linear' },
+        ],
+      },
+
+      // === BABAK 2 (Disembunyikan 0s -> 4.8s, Tampil 4.85s -> 10s) ===
+      {
+        assetKey: 'mech_arm',
+        name: '[Babak 2] Robot Lengan Artikulasi',
+        kind: 'realistic',
+        position: [1.15, 0.38, -0.15],
+        rotation: [0, -0.45, 0],
+        scale: [0.95, 0.95, 0.95],
+        visible: false,
+        keyframes: [
+          { time: 0, position: [1.15, 0.38, -0.15], rotation: [0, -0.45, 0], scale: [0.45, 0.45, 0.45], visible: false, easing: 'linear' },
+          { time: 4.8, position: [1.15, 0.38, -0.15], rotation: [0, -0.45, 0], scale: [0.45, 0.45, 0.45], visible: false, easing: 'linear' },
+          { time: 4.85, position: [1.15, 0.38, -0.15], rotation: [0, -0.45, 0], scale: [0.55, 0.55, 0.55], visible: true, easing: 'easeOut' },
+          { time: 5.5, position: [1.15, 0.38, -0.15], rotation: [0, 0.35, 0], scale: [0.95, 0.95, 0.95], visible: true, easing: 'easeInOut' },
+          { time: 10, position: [1.15, 0.38, -0.15], rotation: [0, Math.PI * 1.15, 0], scale: [0.95, 0.95, 0.95], visible: true, easing: 'easeInOut' },
+        ],
+      },
+      {
+        assetKey: 'drone_quad',
+        name: '[Babak 2] Drone Patroli',
+        kind: 'realistic',
+        position: [2.4, 2.9, 0.6],
+        scale: [0.8, 0.8, 0.8],
+        visible: false,
+        keyframes: [
+          { time: 0, position: [2.4, 2.9, 0.6], rotation: [0, 0, 0], visible: false, easing: 'linear' },
+          { time: 4.8, position: [2.4, 2.9, 0.6], rotation: [0, 0, 0], visible: false, easing: 'linear' },
+          { time: 4.85, position: [2.5, 2.95, 0.65], rotation: [0.1, -0.7, -0.1], visible: true, easing: 'easeOut' },
+          { time: 7.4, position: [0.35, 2.85, 0.45], rotation: [-0.08, 0.4, 0.08], visible: true, easing: 'easeInOut' },
+          { time: 10, position: [1.9, 3.0, -0.45], rotation: [0.06, -0.9, -0.05], visible: true, easing: 'easeInOut' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: '[Babak 2] Label Shot B',
+        kind: 'shape2d',
+        position: [1.15, 3.85, -0.15],
+        scale: [0.58, 0.58, 0.58],
+        visible: false,
+        customCallout: {
+          title: 'SHOT B (4.8–10d): BABAK 2 MUNCUL',
+          subtitle: 'Mobil visible = false · Robot & Drone = true',
+          accentColor: '#10b981',
+          bgColor: '#0b221a',
+          textColor: '#d1fae5',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [
+          { time: 0, position: [1.15, 3.85, -0.15], visible: false, easing: 'linear' },
+          { time: 4.8, position: [1.15, 3.85, -0.15], visible: false, easing: 'linear' },
+          { time: 4.85, position: [1.15, 3.85, -0.15], visible: true, easing: 'linear' },
+          { time: 10, position: [1.15, 3.85, -0.15], visible: true, easing: 'linear' },
+        ],
+      },
+
+      // Kamera Sinema: Cut dari Shot A (kiri) ke Shot B (kanan)
+      {
+        assetKey: 'director_camera',
+        name: 'Kamera Sinema (Shot A → Shot B)',
+        kind: 'camera',
+        position: [-2.8, 2.15, 5.4],
+        cameraTarget: [-0.95, 1.05, 0.35],
+        cameraFov: 44,
+        keyframes: [
+          { time: 0, position: [-2.8, 2.15, 5.4], cameraTarget: [-0.95, 1.05, 0.35], cameraFov: 44, easing: 'easeInOut' },
+          { time: 4.45, position: [-0.7, 1.9, 4.9], cameraTarget: [-0.95, 1.1, 0.35], cameraFov: 40, easing: 'easeInOut' },
+          { time: 5.15, position: [3.45, 2.35, 4.85], cameraTarget: [1.15, 1.5, -0.15], cameraFov: 40, easing: 'easeInOut' },
+          { time: 10, position: [1.65, 2.65, 5.65], cameraTarget: [1.15, 1.45, -0.15], cameraFov: 46, easing: 'easeInOut' },
+        ],
+      },
+    ],
+    storyboardScenes: [
+      {
+        title: 'Scene 1: Cara Timeline (Cut Kamera & Visibilitas)',
+        duration: 10,
+        narrationScript:
+          'Cara 1 (di dalam 1 Scene): Kamera Sinema bergeser dari Shot A ke Shot B sementara keyframe Visibilitas menukar Mobil Sport dengan Robot & Drone.',
+        visualPrompt:
+          'Studio panggung gelap dengan dua babak objek di satu timeline yang bergantian tampil melalui keyframe visible.',
+      },
+      {
+        title: 'Scene 2: Storyboard — Kota Malam Futuristik',
+        duration: 6,
+        narrationScript:
+          'Cara 2 (Multi-Scene Storyboard): Scene 2 memakai lingkungan malam, menara kaca & lampu jalan yang terpisah total dari Scene 1.',
+        visualPrompt:
+          'Kota futuristik malam hari dengan menara kaca bercahaya, lampu jalan klasik & drone patroli.',
+        environment: 'night_world',
+        cameraViewMode: 'director',
+        audioPresets: {
+          bgm: {
+            style: 'tech_pulse',
+            name: 'BGM Scene 2: Night Cyber',
+            volume: 0.45,
+          },
+          sfx: [
+            { id: 'swoosh', startTime: 0.2, name: 'SFX: Masuk Scene 2', volume: 0.8 },
+            { id: 'pop', startTime: 2.2, name: 'SFX: Sorot Menara', volume: 0.72 },
+          ],
+        },
+        subtitles: [
+          {
+            startTime: 0.2,
+            endTime: 5.8,
+            text: 'Cara 2 (Multi-Scene Storyboard): Scene 2 mengganti seluruh lingkungan ke Kota Malam & aset berbeda!',
+          },
+        ],
+        items: [
+          {
+            assetKey: 'city_tower',
+            name: 'Menara Kaca Utama',
+            kind: 'realistic',
+            position: [0, 0, -3.5],
+            scale: [1.0, 1.0, 1.0],
+            keyframes: [],
+          },
+          {
+            assetKey: 'city_tower',
+            name: 'Menara Kaca Kiri',
+            kind: 'realistic',
+            position: [-5.8, 0, -4.2],
+            rotation: [0, 0.25, 0],
+            scale: [0.72, 0.78, 0.72],
+            keyframes: [],
+          },
+          {
+            assetKey: 'street_lamp',
+            name: 'Lampu Jalan Kiri',
+            kind: 'realistic',
+            position: [-2.3, 0, 2.4],
+            keyframes: [],
+          },
+          {
+            assetKey: 'street_lamp',
+            name: 'Lampu Jalan Kanan',
+            kind: 'realistic',
+            position: [2.3, 0, 2.4],
+            keyframes: [],
+          },
+          {
+            assetKey: 'drone_quad',
+            name: 'Drone Patroli Kota',
+            kind: 'realistic',
+            position: [2.5, 4.5, 2.2],
+            scale: [0.9, 0.9, 0.9],
+            keyframes: [
+              { time: 0, position: [2.5, 4.5, 2.2], rotation: [0.08, -0.7, -0.1], easing: 'easeInOut' },
+              { time: 3, position: [-2.2, 5.2, 1.8], rotation: [-0.05, 0.6, 0.1], easing: 'easeInOut' },
+              { time: 6, position: [0.8, 4.8, 1.5], rotation: [0.05, -0.9, -0.05], easing: 'easeInOut' },
+            ],
+          },
+          {
+            assetKey: 'callout_3d',
+            name: 'Info Scene 2 Storyboard',
+            kind: 'shape2d',
+            position: [0, 3.2, 1.4],
+            scale: [0.68, 0.68, 0.68],
+            customCallout: {
+              title: 'SCENE 2: MULTI-SCENE STORYBOARD',
+              subtitle: 'Lingkungan & scene terpisah penuh · Klik Putar Semua!',
+              accentColor: '#38bdf8',
+              bgColor: '#0c1f33',
+              textColor: '#e0f2fe',
+              billboard: true,
+              pointerEnabled: true,
+            },
+            keyframes: [],
+          },
+          {
+            assetKey: 'director_camera',
+            name: 'Kamera Kota Malam',
+            kind: 'camera',
+            position: [4.8, 2.2, 7.6],
+            cameraTarget: [0, 2.6, 0],
+            cameraFov: 46,
+            keyframes: [
+              { time: 0, position: [4.8, 2.2, 7.6], cameraTarget: [0, 2.6, 0], cameraFov: 46, easing: 'easeInOut' },
+              { time: 3, position: [0.2, 3.1, 7.2], cameraTarget: [0, 2.8, 0], cameraFov: 43, easing: 'easeInOut' },
+              { time: 6, position: [-4.4, 3.5, 6.8], cameraTarget: [0, 2.7, 0], cameraFov: 45, easing: 'easeInOut' },
+            ],
+          },
+        ],
+      },
+      {
+        title: 'Scene 3: Storyboard — Lembah Senja & Export Transisi',
+        duration: 6,
+        narrationScript:
+          'Scene 3 (Penutup): Sekarang buka Export → pilih Full Storyboard & atur Transisi Antar-Scene seperti Fade Hitam atau Geser Kiri!',
+        visualPrompt:
+          'Lembah alam terbuka saat matahari terbenam dengan kabin kayu, pohon ek realistis dan karakter menyapa kamera.',
+        environment: 'sunset_world',
+        cameraViewMode: 'director',
+        audioPresets: {
+          bgm: {
+            style: 'uplifting_ambient',
+            name: 'BGM Scene 3: Sunset Finale',
+            volume: 0.48,
+          },
+          sfx: [
+            { id: 'ding', startTime: 3.5, name: 'SFX: Selesai Hitung', volume: 0.78 },
+          ],
+        },
+        subtitles: [
+          {
+            startTime: 0.2,
+            endTime: 5.8,
+            text: 'Scene 3: Coba tombol Putar Semua di Storyboard atau Export → Full Storyboard + Transisi Antar-Scene!',
+          },
+        ],
+        items: [
+          {
+            assetKey: 'wooden_cabin',
+            name: 'Kabin Kayu Senja',
+            kind: 'realistic',
+            position: [-2.8, 0, -2.2],
+            rotation: [0, 0.35, 0],
+            keyframes: [],
+          },
+          {
+            assetKey: 'realistic_tree_hd',
+            name: 'Pohon Ek Senja',
+            kind: 'realistic',
+            position: [3.6, 0.22, -2.0],
+            scale: [0.9, 0.9, 0.9],
+            keyframes: [],
+          },
+          {
+            assetKey: 'pine_diorama',
+            name: 'Pinus Latar Belakang',
+            kind: 'realistic',
+            position: [-7.9, 0, -3.5],
+            scale: [1.1, 1.1, 1.1],
+            keyframes: [],
+          },
+          {
+            assetKey: 'realistic_human',
+            name: 'Karakter Penjelajah',
+            kind: 'realistic',
+            position: [0.4, 0, 2.1],
+            characterAction: 'wave',
+            characterSpeed: 1.0,
+            keyframes: [
+              { time: 0, position: [0.4, 0, 2.1], rotation: [0, -0.15, 0], easing: 'easeInOut' },
+              { time: 6, position: [0.4, 0, 2.1], rotation: [0, 0.15, 0], easing: 'easeInOut' },
+            ],
+          },
+          {
+            assetKey: 'counter_3d',
+            name: 'Counter Total Scene Storyboard',
+            kind: 'shape2d',
+            position: [2.5, 2.0, 1.8],
+            scale: [0.62, 0.62, 0.62],
+            customCounter: {
+              label: 'TOTAL SCENE STORYBOARD',
+              startValue: 1,
+              endValue: 3,
+              prefix: '',
+              suffix: ' Scene',
+              decimals: 0,
+              startTime: 0.4,
+              endTime: 3.4,
+              accentColor: '#f59e0b',
+              bgColor: '#1a1412',
+              textColor: '#fef3c7',
+              billboard: true,
+            },
+            keyframes: [],
+          },
+          {
+            assetKey: 'callout_3d',
+            name: 'Info Scene 3 Export Storyboard',
+            kind: 'shape2d',
+            position: [-0.2, 2.55, 2.1],
+            scale: [0.64, 0.64, 0.64],
+            customCallout: {
+              title: 'SCENE 3: EXPORT FULL STORYBOARD',
+              subtitle: 'Pilih Transisi Antar-Scene (Fade / Flash / Geser)',
+              accentColor: '#fb923c',
+              bgColor: '#26140c',
+              textColor: '#ffedd5',
+              billboard: true,
+              pointerEnabled: true,
+            },
+            keyframes: [],
+          },
+          {
+            assetKey: 'director_camera',
+            name: 'Kamera Lembah Senja',
+            kind: 'camera',
+            position: [-0.8, 2.35, 8.2],
+            cameraTarget: [0.3, 1.5, 0.2],
+            cameraFov: 44,
+            keyframes: [
+              { time: 0, position: [-0.8, 2.35, 8.2], cameraTarget: [0.3, 1.5, 0.2], cameraFov: 44, easing: 'easeInOut' },
+              { time: 6, position: [0.85, 1.95, 6.0], cameraTarget: [0.3, 1.55, 0.4], cameraFov: 40, easing: 'easeInOut' },
+            ],
+          },
         ],
       },
     ],

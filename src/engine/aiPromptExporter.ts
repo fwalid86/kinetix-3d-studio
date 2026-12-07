@@ -655,22 +655,27 @@ function buildAntiNgacoRulesSection(
 
   const modeSpecificBlock =
     mode === 'script'
-      ? `### Checklist Kualitas Script (\`kx.*\` + \`THREE.*\`)
-1. **Wajib awali kode dengan komentar singkat \`// BLUEPRINT SPASIAL:\`** (3–5 baris) yang menetapkan: ukuran total subjek (meter), titik sentuh lantai (\`Y = 0\`), arah depan (\`+Z\`), daftar part yang dipisah untuk bergerak & sumbu engselnya, serta koordinat kamera (\`~2.2x\` ukuran terbesar).
-2. **Bentuk Halus & Custom**: Untuk benda melengkung, botol, bodi mobil, pesawat, sayap, kabel, atau furnitur, **prioritaskan \`kx.addCustomMesh(new THREE.LatheGeometry / ExtrudeGeometry / TubeGeometry(...))\`** daripada menumpuk kubus kasar.
-3. **Artikulasi & Pivot**: Gabungkan satu entitas ke \`const root = kx.group('Nama_Root', [])\` berskala \`[1, 1, 1]\`. Setiap part yang berputar (roda, baling-baling, pintu, lengan) WAJIB jadi node anak tersendiri dengan \`shiftPivot('center'|'top'|'bottom')\` agar tidak berputar melenceng.
-4. **Animasi & Kamera**: Semua objek bergerak wajib punya \`.keyframe(0, ...)\`. Gunakan \`easing: 'linear'\` untuk putaran roda/baling-baling/orbit terus-menerus, \`easing: 'easeInOut'\` untuk gerak perpindahan & kamera, serta \`smoothPath: true\` jika ada 3+ titik lintasan.`
-      : `### Checklist Kualitas JSON Project (\`.kinetix3d.json\`)
-1. **Rencanakan Blueprint Spasial secara internal lebih dulu sebelum menulis JSON**: tentukan ukuran total objek (meter), pastikan dasar objek menapak \`Y = 0\` (tidak melayang/tenggelam), arah depan ke \`+Z\`, posisi relatif anak terhadap induk (\`parentId\` + \`pivotOffset\`), dan jarak kamera \`~2.2x\` ukuran subjek.
-2. **Bentuk Halus di JSON (\`proceduralGeometry\`)**: Untuk objek melengkung atau siluet khusus (botol, vas, roket, bodi mobil/pesawat, sayap, pipa, gagang), **gunakan \`kind: "custom_mesh"\` + \`proceduralGeometry\` (\`lathe\` / \`extrude\` / \`tube\`)** daripada menumpuk banyak \`box\` kasar!
-3. **Hierarki & Rigging**: Buat node induk \`kind: "group", assetKey: "group", scale: [1, 1, 1]\` lalu tempelkan sub-bagian via \`parentId\`. Atur \`pivotOffset\` pada bola (\`[0, 0.75, 0]\`), kubus (\`[0, 0.6, 0]\`), atau engsel atas kapsul (\`[0, 1.38, 0]\`) sebelum memutarnya.
-4. **Animasi, Kamera & Validitas JSON**: Setiap node beranimasi wajib punya keyframe di \`time: 0\`. Gunakan \`easing: "linear"\` untuk rotasi kontinu (roda/rotor/planet) dan \`smoothPath: true\` untuk jalur lengkung 3+ keyframe. Sertakan \`director_camera\` dengan \`cameraTarget\` tepat ke pusat objek utama. **Output akhir WAJIB 1 blok \`\`\`json ... \`\`\` valid tanpa kode JavaScript atau komentar \`//\`.**`;
+      ? `### Checklist Kualitas Script (\`kx.*\` + \`THREE.*\`) — 7 Aturan Wajib Anti-Asal-Asalan
+1. **Wajib awali kode dengan komentar \`// BLUEPRINT SPASIAL:\`** (4–6 baris) berisi: pembagian **zona area** (kiri/tengah/kanan/belakang/jalur gerak), ukuran total subjek (meter), lantai \`Y = 0\`, arah depan (\`+Z\`), daftar part & engselnya, serta posisi kamera (\`~2.2x\` ukuran terbesar).
+2. **Jarak Aman \`Box3\` & Penempatan Relatif**: Untuk dua objek solid bersebelahan \`A\` (lebar \`wA\`) dan \`B\` (lebar \`wB\`), jarak antar pusat **WAJIB \`>= wA/2 + wB/2 + 0.5\` meter** (atau pakai \`obj.placeNextTo(target, 'right'|'left'|'front'|'back', 0.5)\`, \`placeOnTopOf\`, \`placeOnSurface\`). Jangan menebak koordinat berdempetan!
+3. **Koridor Gerak & Label Bebas Halangan**: Jalur gerak \`keyframes\` (\`moveBy\`) wajib bebas pohon/tiang/bangunan. Taruh \`callout_3d\`/\`counter_3d\`/\`banner_2d\` di atas (\`y >= maxY + 0.45\`) atau di ruang kosong depan-samping agar tidak tertelan objek 3D.
+4. **Bentuk Halus & Custom**: Untuk benda melengkung, botol, bodi mobil, pesawat, sayap, kabel, atau furnitur, **prioritaskan \`kx.addCustomMesh(new THREE.LatheGeometry / ExtrudeGeometry / TubeGeometry(...))\`** daripada menumpuk kubus kasar.
+5. **Artikulasi & Pivot Sendi Tanpa Celah**: Gabungkan satu entitas ke \`const root = kx.group('Nama_Root', [])\` berskala \`[1, 1, 1]\`. Rakit lengan/kaki/pintu/alat memakai \`kx.addJoint(...)\` + \`pivotAnchor\` + \`connectTo\` / \`attachToSocket\` / \`kx.solveIK(...)\` sehingga bagian bergerak tidak pernah copot dari engsel.
+6. **Penempatan Dulu, Baru Keyframe + Hadap Searah Gerak**: Panggil \`placeOnFloor\`/\`placeOnTopOf\`/\`placeNextTo\` **SEBELUM** menulis \`keyframe()\`, lalu pakai \`moveBy(...)\` atau baca \`getWorldPosition()\`. Pastikan \`rotation[1] = Math.atan2(dx, dz)\` agar objek \`+Z\` menghadap searah lintasan (tidak jalan mundur/menyamping).
+7. **Validasi Akhir \`Box3\` Wajib**: Sebelum \`kx.setTime(0); kx.play();\`, panggil **\`kx.resolveOverlaps({ minGap: 0.35 });\`** dan bila perlu cek \`kx.checkSpatialIssues()\`.`
+      : `### Checklist Kualitas JSON Project (\`.kinetix3d.json\`) — 7 Aturan Wajib Anti-Asal-Asalan
+1. **Rencanakan Peta Zona & Blueprint Spasial lebih dulu sebelum menulis JSON**: bagi area menjadi zona jelas, pastikan dasar objek menapak \`Y = 0\`, arah depan ke \`+Z\`, jarak antar pusat objek solid \`>= wA/2 + wB/2 + 0.5\` meter (atau pakai \`relativePlacement\`), dan jarak kamera \`~2.2x\` ukuran subjek.
+2. **Koridor Gerak & Label Bebas Tumpang-Tindih**: Pastikan rentang lintasan animasi bebas dari prop statis, dan tempatkan \`callout_3d\`/\`banner_2d\` di atas/depan ruang kosong agar tidak tersembunyi di dalam bangunan/pohon.
+3. **Bentuk Halus di JSON (\`proceduralGeometry\`)**: Untuk objek melengkung atau siluet khusus (botol, vas, roket, bodi mobil/pesawat, sayap, pipa, gagang), **gunakan \`kind: "custom_mesh"\` + \`proceduralGeometry\` (\`lathe\` / \`extrude\` / \`tube\`)** daripada menumpuk banyak \`box\` kasar!
+4. **Hierarki, Socket & Rigging Tanpa Celah**: Buat node induk \`kind: "group", assetKey: "group", scale: [1, 1, 1]\` lalu tempelkan sub-bagian via \`parentId\` + \`parentSocket\` (\`"top"|"front"|"back"|"handR"|...\`) serta \`pivotOffset\` pada engselnya.
+5. **Animasi Searah Lintas & Kamera Terbuka**: Setiap node beranimasi wajib punya keyframe di \`time: 0\`. Gunakan \`easing: "linear"\` untuk rotasi kontinu (roda/rotor/planet) dan \`smoothPath: true\` untuk jalur lengkung 3+ keyframe. Pastikan kamera \`director_camera\` mengarah tepat ke \`cameraTarget\` tanpa terhalang objek.
+6. **Validitas JSON Murni**: Output akhir **WAJIB 1 blok \`\`\`json ... \`\`\` valid tanpa kode JavaScript atau komentar \`//\`.**`;
 
   return `## 7. Aturan Wajib Anti-Ngaco & Blueprint Spasial (Baca Sebelum Menjawab!)
 ${shortPromptBlock}
 ${getFocusPresetDirective(focusPreset, mode)}
 ${modeSpecificBlock}
-- **Validasi Akhir**: Pastikan tidak ada dua objek solid bertabrakan secara tidak sengaja, tidak ada objek yang keluar dari pandangan \`director_camera\`, dan semua rotasi memakai satuan **radian** (atau \`kx.deg(...)\` di script).`.trim();
+- **Validasi Akhir**: Pastikan nol \`overlapping_objects\`, nol bagian sendi terlepas, tidak ada objek penting keluar dari pandangan \`director_camera\`, dan semua rotasi memakai **radian** (atau \`kx.deg(...)\` di script).`.trim();
 }
 
 function buildScriptPrompt(opts: ExternalPromptBuildOptions): string {
@@ -725,13 +730,14 @@ Tugas Anda adalah menerjemahkan ide animasi pengguna menjadi **script JavaScript
 - \`kx.addFlowArrow({ length, thickness, color, bgColor, speed, style, showHead, label, position, rotation })\` — Panah aliran animasi (\`style: 'chevron' | 'dots' | 'dashed'\`).
 - \`kx.addPieChart(title, slices?, opts?)\` — Diagram lingkar (pie/donut) animasi yang menonjolkan setiap bagian statistik.
 - \`kx.get(idOrName)\` / \`kx.list()\` / \`kx.selected()\` / \`kx.select(itemOrArray)\` / \`kx.remove(target)\` / \`kx.removeAll(name)\`
+- \`kx.resolveOverlaps({ minGap?, maxIterations? })\` / \`kx.checkSpatialIssues()\` — Otomatis pisahkan objek root yang saling tembus (\`Box3\`) & audit masalah posisi/engsel.
 - \`kx.deg(degrees)\` — Konversi derajat ke radian.
 - \`kx.assets()\` — Daftar seluruh \`assetKey\` valid.
 
 ### Method pada Handle Objek (\`obj.*\` — mendukung chaining)
 - \`obj.setPosition(x, y, z)\` (lokal), \`obj.setWorldPosition(x, y, z)\` (dunia), \`obj.setRotation(x, y, z)\`, \`obj.setScale(x, y?, z?)\`
 - \`obj.getWorldPosition()\` -> \`[x, y, z]\`, \`obj.getWorldBounds()\` -> \`{ min, max, center, size }\`
-- \`obj.placeOnFloor(floorY?)\`, \`obj.placeOnTopOf(target, gap?, offset?)\`, \`obj.placeNextTo(target, side?, gap?, align?)\` — Penempatan presisi berdasar bounding box 3D aktual.
+- \`obj.placeOnFloor(floorY?)\`, \`obj.placeOnTopOf(target, gap?, offset?)\`, \`obj.placeOnSurface(target, x?, z?, gap?)\`, \`obj.placeNextTo(target, side?, gap?, align?)\` — Penempatan presisi berdasar bounding box 3D aktual.
 - \`obj.setColor('#hex')\`, \`obj.setMaterial({ roughness, metalness, emissive, emissiveIntensity, opacity, clearcoat, transmission, wireframe, flatShading, doubleSided, texturePreset })\`, \`obj.applyMaterialPreset('chrome' | 'gold' | 'glass' | 'carbon' | 'wood' | 'neon')\`
 - \`obj.meshOp(op, opts?)\` — 21 operasi Edit Mesh & Modifier (\`extrude_face\`, \`inset_face\`, \`poke_face\`, \`subdivide_face\`, \`delete_face\`, \`flip_normals\`, \`delete_vertex\`, \`dissolve_vertex\`, \`merge_vertex\`, \`delete_edge\`, \`collapse_edge\`, \`subdivide\`, \`smooth\`, \`noise\`, \`twist\`, \`taper\`, \`bend\`, \`solidify\`, \`mirror_x\`, \`bevel\`, \`center_pivot\`).
 - \`obj.sculpt('inflate' | 'carve' | 'flatten' | 'smooth', [x, y, z], { radius, strength, mirrorX, worldSpace })\` — Sculpting terprogram.
