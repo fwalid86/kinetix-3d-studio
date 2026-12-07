@@ -37,9 +37,11 @@ import {
   EditSubMode,
   EnvironmentPreset,
   GeometryNodesGraphConfig,
+  ObjectSocketId,
   Keyframe,
   LIGHTING_PRESETS,
   MeshOperationId,
+  OrbitPivotMode,
   PolyDrawOutputMode,
   SCREEN_PREVIEW_PRESETS,
   SceneEffectsConfig,
@@ -203,6 +205,7 @@ import {
   savePersonalAsset,
 } from './engine/personalAssetLibrary';
 import { ViewportCanvas, ViewportHandle } from './components/ViewportCanvas';
+import { OrbitPivotHud } from './components/OrbitPivotHud';
 import { AssetSidebar } from './components/AssetSidebar';
 import { InspectorSidebar } from './components/InspectorSidebar';
 import { TimelineDock } from './components/TimelineDock';
@@ -250,8 +253,10 @@ import {
   PivotAnchorMode,
 } from './types/aiDirector';
 import {
+  AiViewportImagePayload,
   applyAiMeshOpsToObject,
   buildObjectFromAiSpec,
+  compressViewportSnapshotDataUrl,
   requestAiScenePlan,
   sanitizeCharacterAction,
   sanitizeEnvironment,
@@ -259,6 +264,7 @@ import {
   sanitizeMaterialPatch,
   sanitizeScreenPreview,
   sanitizeVec3,
+  verifyAiScenePlan,
 } from './engine/aiDirectorClient';
 import {
   computeObjectLookAtWorldPoint,
@@ -266,6 +272,7 @@ import {
   orientObjectLookAt,
   placeObjectOnFloor,
   placeObjectRelativeTo,
+  runSpatialIntegrityDiagnostics,
   setObjectWorldPosition,
 } from './engine/spatialPlacement';
 import { buildAiProjectSceneContext } from './engine/projectSpatialContext';
@@ -509,6 +516,9 @@ export default function App() {
   const cursor3DRef = useRef<Vec3Tuple>([0, 0, 0]);
   cursor3DRef.current = cursor3D;
   const [placeCursorMode, setPlaceCursorMode] = useState(false);
+  const [orbitPivotMode, setOrbitPivotMode] = useState<OrbitPivotMode>('free');
+  const [orbitTarget, setOrbitTarget] = useState<Vec3Tuple>([0, 0.9, 0]);
+  const [placeOrbitPivotMode, setPlaceOrbitPivotMode] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [timelineCollapsed, setTimelineCollapsed] = useState(false);
@@ -556,6 +566,8 @@ export default function App() {
   const [pluginOpen, setPluginOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiLoadingPhase, setAiLoadingPhase] = useState<'generating' | 'verifying'>('generating');
+  const [aiVisualQaEnabled, setAiVisualQaEnabled] = useState(true);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
   const [aiActionScope, setAiActionScope] = useState<AiActionScope>('auto');
   const [aiGenerationStyle, setAiGenerationStyle] = useState<AiGenerationStyle>('auto');
@@ -1664,8 +1676,8 @@ export default function App() {
           vp.removeObject(id);
         },
         getObject: (id) => vp.getObject(id),
-        setObjectParent: (cid, pid, preserve = true) =>
-          vp.setObjectParent(cid, pid, preserve),
+        setObjectParent: (cid, pid, preserve = true, socket) =>
+          vp.setObjectParent(cid, pid, preserve, socket),
         shiftObjectPivotToWorld: (id, wp) => vp.shiftObjectPivotToWorld(id, wp),
         getObjectLocalBounds: (id) => vp.getObjectLocalBounds(id),
         syncLightProps: (obj, node) => syncLightObjectProps(obj, node),
@@ -1673,6 +1685,9 @@ export default function App() {
           onStateTrack?.nodesUpdated?.(nextNodes, nextSelected);
           const nextPrimary = nextSelected[0] ?? nextNodes[0]?.id ?? null;
           multiSelectSyncSkipRef.current = true;
+          nodesRef.current = nextNodes;
+          selectedIdsRef.current = nextSelected;
+          selectedIdRef.current = nextPrimary;
           setNodes(nextNodes);
           setSelectedIds(nextSelected);
           setSelectedId(nextPrimary);
@@ -2031,25 +2046,33 @@ export default function App() {
       };
 
       // Pre-apply declarative deleteObjects on modify_scene so both Path A (scriptCode) and Path B (JSON) honor deletions
+      const currentSceneNodes = nodesRef.current;
+      const currentSelectedId = selectedIdRef.current;
+      const currentSelectedIds = selectedIdsRef.current;
       let preDeletedIds: string[] = [];
-      let baseNodesAfterDelete: SceneNodeMeta[] = isReplace ? [] : [...nodes];
-      let baseSelectedAfterDelete: string[] = isReplace ? [] : [...selectedIds];
+      let baseNodesAfterDelete: SceneNodeMeta[] = isReplace ? [] : [...currentSceneNodes];
+      let baseSelectedAfterDelete: string[] = isReplace ? [] : [...currentSelectedIds];
       if (!isReplace && Array.isArray(plan.deleteObjects) && plan.deleteObjects.length > 0) {
-        preDeletedIds = resolveAiDeleteIds(plan.deleteObjects, nodes, selectedId, selectedIds);
+        preDeletedIds = resolveAiDeleteIds(
+          plan.deleteObjects,
+          currentSceneNodes,
+          currentSelectedId,
+          currentSelectedIds
+        );
         if (preDeletedIds.length > 0) {
           const delSet = new Set(preDeletedIds);
           preDeletedIds.forEach((id) => {
             cacheDeletedObject(id);
             vp.removeObject(id);
           });
-          baseNodesAfterDelete = nodes
+          baseNodesAfterDelete = currentSceneNodes
             .filter((n) => !delSet.has(n.id))
             .map((n) =>
               n.lookAtTargetId && delSet.has(n.lookAtTargetId)
                 ? { ...n, lookAtTargetId: undefined }
                 : n
             );
-          baseSelectedAfterDelete = selectedIds.filter((id) => !delSet.has(id));
+          baseSelectedAfterDelete = currentSelectedIds.filter((id) => !delSet.has(id));
         }
       }
 
@@ -2167,6 +2190,7 @@ export default function App() {
                 scriptNodes = scriptNodes.map((n) =>
                   n.id === targetNode.id ? { ...n, hasCustomGeometry: true } : n
                 );
+                nodesRef.current = scriptNodes;
                 setNodes(scriptNodes);
               }
             } else {
@@ -2206,6 +2230,7 @@ export default function App() {
                 hasCustomGeometry: true,
               };
               scriptNodes = [...scriptNodes, gnNode];
+              nodesRef.current = scriptNodes;
               setNodes(scriptNodes);
             }
           }
@@ -2413,7 +2438,9 @@ export default function App() {
       interface PendingParentOp {
         childId: string;
         parentName: string;
+        parentSocket?: ObjectSocketId;
         preserveWorld: boolean;
+        hasDirectLocalPos?: boolean;
         isUpdate: boolean;
         hasExplicitKfs: boolean;
       }
@@ -2635,14 +2662,24 @@ export default function App() {
             syncLightObjectProps(obj, updated);
           }
 
-          if (typeof match.parentName === 'string') {
-            pendingParents.push({
-              childId: updated.id,
-              parentName: match.parentName.trim(),
-              preserveWorld: !hasDirectLocalPos,
-              isUpdate: true,
-              hasExplicitKfs,
-            });
+          if (typeof match.parentName === 'string' || match.parentSocket !== undefined) {
+            const existingParentName =
+              typeof match.parentName === 'string'
+                ? match.parentName.trim()
+                : n.parentId
+                ? currentSceneNodes.find((x) => x.id === n.parentId)?.name ?? ''
+                : '';
+            if (existingParentName || typeof match.parentName === 'string') {
+              pendingParents.push({
+                childId: updated.id,
+                parentName: existingParentName,
+                parentSocket: match.parentSocket,
+                preserveWorld: !hasDirectLocalPos && match.parentSocket === undefined,
+                hasDirectLocalPos,
+                isUpdate: true,
+                hasExplicitKfs,
+              });
+            }
           }
           if (typeof match.lookAtTargetName === 'string' && match.lookAtTargetName.trim()) {
             pendingLookAts.push({
@@ -2730,6 +2767,8 @@ export default function App() {
             ? sanitizeVec3(spec.localPosition ?? spec.position ?? spec.worldPosition, [0, 0, 0])
             : firstKfPos
             ? ([...firstKfPos] as Vec3Tuple)
+            : spec.parentSocket
+            ? [0, 0, 0]
             : defaultObjPos;
           const rot: Vec3Tuple = sanitizeVec3(spec.rotation, [0, 0, 0]);
           const scl: Vec3Tuple = sanitizeVec3(spec.scale, [1, 1, 1]);
@@ -2757,6 +2796,7 @@ export default function App() {
             name: (spec.name || built.assetKey).slice(0, 60),
             kind: built.kind,
             assetKey: built.assetKey,
+            parentSocket: spec.parentSocket,
             pivotOffset,
             smoothPath: spec.smoothPath ? true : undefined,
             visible: true,
@@ -2822,10 +2862,13 @@ export default function App() {
             (spec.worldPosition && !spec.localPosition) || spec.useCursorPosition
           );
           if (typeof spec.parentName === 'string' && spec.parentName.trim()) {
+            const hasDirectLocal = Boolean(spec.localPosition || spec.position);
             pendingParents.push({
               childId: id,
               parentName: spec.parentName.trim(),
-              preserveWorld: hasWorldOverride,
+              parentSocket: spec.parentSocket,
+              preserveWorld: hasWorldOverride && !spec.parentSocket,
+              hasDirectLocalPos: hasDirectLocal,
               isUpdate: false,
               hasExplicitKfs: kfs.length > 0,
             });
@@ -2911,15 +2954,28 @@ export default function App() {
           oldParentObj?.updateWorldMatrix(true, true);
           const oldParentWorld = oldParentObj ? oldParentObj.matrixWorld.clone() : new THREE.Matrix4();
 
-          const tf = vp.setObjectParent(op.childId, nextParentId, op.preserveWorld);
+          const resolvedSocket = nextParentId
+            ? op.parentSocket ?? (op.isUpdate ? childNode.parentSocket : undefined)
+            : undefined;
+          const keepWorld = op.preserveWorld && !resolvedSocket;
+          const tf = vp.setObjectParent(op.childId, nextParentId, keepWorld, resolvedSocket);
           childNode.parentId = nextParentId ?? undefined;
-          if (tf) {
+          childNode.parentSocket = resolvedSocket;
+          if (op.isUpdate && resolvedSocket && !op.hasDirectLocalPos) {
+            const chObj = vp.getObject(op.childId);
+            chObj?.position.set(0, 0, 0);
+            childNode.position = [0, 0, 0];
+            if (tf) {
+              childNode.rotation = tf.rotation;
+              childNode.scale = tf.scale;
+            }
+          } else if (tf) {
             childNode.position = tf.position;
             childNode.rotation = tf.rotation;
             childNode.scale = tf.scale;
           }
 
-          if (op.isUpdate && op.preserveWorld && !op.hasExplicitKfs && childNode.keyframes.length > 0) {
+          if (op.isUpdate && keepWorld && !op.hasExplicitKfs && childNode.keyframes.length > 0) {
             const newParentObj = nextParentId ? vp.getObject(nextParentId) : rootSceneGroup;
             newParentObj?.updateWorldMatrix(true, true);
             const newParentWorld = newParentObj ? newParentObj.matrixWorld.clone() : new THREE.Matrix4();
@@ -3205,7 +3261,9 @@ export default function App() {
           newObj.scale.set(clonedMeta.scale[0], clonedMeta.scale[1], clonedMeta.scale[2]);
           if (clonedMeta.kind === 'light') syncLightObjectProps(newObj, clonedMeta);
           vp.registerObject(newId, newObj);
-          if (clonedMeta.parentId) vp.setObjectParent(newId, clonedMeta.parentId, false);
+          if (clonedMeta.parentId) {
+            vp.setObjectParent(newId, clonedMeta.parentId, false, clonedMeta.parentSocket);
+          }
           workingNodes.push(clonedMeta);
           spawnedCount++;
           lastSpawnedId = newId;
@@ -3288,6 +3346,7 @@ export default function App() {
               : null;
             const tf = vp.setObjectParent(ch.id, nextParentId, true);
             ch.parentId = nextParentId ?? undefined;
+            ch.parentSocket = undefined;
             if (tf) {
               ch.position = tf.position;
               ch.rotation = tf.rotation;
@@ -3361,12 +3420,14 @@ export default function App() {
         setSelectedVertexIds([]);
       }
 
+      nodesRef.current = workingNodes;
       setNodes(workingNodes);
 
       // Selection & camera view
       const workingIdSet = new Set(workingNodes.map((n) => n.id));
       let nextSelIds = (isReplace ? [] : baseSelectedAfterDelete).filter((id) => workingIdSet.has(id));
-      let nextSelId: string | null = selectedId && workingIdSet.has(selectedId) ? selectedId : null;
+      let nextSelId: string | null =
+        currentSelectedId && workingIdSet.has(currentSelectedId) ? currentSelectedId : null;
       if (plan.selectTargetName) {
         const found = workingNodes.find((n) =>
           n.name.toLowerCase().includes(plan.selectTargetName!.toLowerCase())
@@ -3386,6 +3447,8 @@ export default function App() {
         if (nextSelId && nextSelIds.length === 0) nextSelIds = [nextSelId];
       }
       multiSelectSyncSkipRef.current = true;
+      selectedIdsRef.current = nextSelIds;
+      selectedIdRef.current = nextSelId;
       setSelectedIds(nextSelIds);
       setSelectedId(nextSelId);
       lastSelectedIdRef.current = nextSelId;
@@ -3558,9 +3621,16 @@ export default function App() {
         setAiMessages((prev) => [...prev, userMsg]);
       }
 
+      setAiLoadingPhase('generating');
       setAiLoading(true);
 
       try {
+        let preViewportImg: AiViewportImagePayload | undefined;
+        if (aiVisualQaEnabled && nodesRef.current.length > 0 && viewportRef.current) {
+          const rawSnap = await viewportRef.current.captureCompositedDataUrl();
+          preViewportImg = await compressViewportSnapshotDataUrl(rawSnap, 960, 0.76);
+        }
+
         const ctx = buildAiProjectSceneContext({
           projectTitle: currentProjectTitle,
           duration,
@@ -3574,9 +3644,9 @@ export default function App() {
           transformMode,
           compositingEnabled: compositingConfig.enabled,
           cursor3D,
-          selectedId,
-          selectedIds,
-          nodes,
+          selectedId: selectedIdRef.current,
+          selectedIds: selectedIdsRef.current,
+          nodes: nodesRef.current,
           getObject: (id) => viewportRef.current?.getObject(id),
           sceneRoot: viewportRef.current?.getAllSceneGroup(),
           storyboardScenes,
@@ -3588,11 +3658,72 @@ export default function App() {
           ctx,
           historyForRequest,
           effectiveScope,
-          effectiveStyle
+          effectiveStyle,
+          preViewportImg
         );
-        const summary = applyAiScenePlan(plan, effectiveScope);
+        let summary = applyAiScenePlan(plan, effectiveScope);
         if (Array.isArray(plan.ttsVoiceovers) && plan.ttsVoiceovers.length > 0) {
           void enqueueAiTtsVoiceovers(plan.ttsVoiceovers);
+        }
+
+        if (aiVisualQaEnabled && plan.mode !== 'chat_only' && viewportRef.current) {
+          await new Promise<void>((resolve) =>
+            window.requestAnimationFrame(() =>
+              window.requestAnimationFrame(() => window.setTimeout(resolve, 80))
+            )
+          );
+          const diagnostics = runSpatialIntegrityDiagnostics(nodesRef.current, (id) =>
+            viewportRef.current?.getObject(id)
+          );
+          const shouldVerify =
+            Boolean(plan.scriptCode?.trim()) ||
+            (plan.spawnObjects?.length ?? 0) >= 1 ||
+            (plan.updateObjects?.length ?? 0) >= 1 ||
+            diagnostics.some((d) => d.severity === 'warn');
+
+          if (shouldVerify) {
+            setAiLoadingPhase('verifying');
+            const postRawSnap = await viewportRef.current.captureCompositedDataUrl();
+            const postViewportImg = await compressViewportSnapshotDataUrl(postRawSnap, 960, 0.76);
+            const postCtx = buildAiProjectSceneContext({
+              projectTitle: currentProjectTitle,
+              duration,
+              currentTime,
+              environmentPreset,
+              screenPreview,
+              cameraViewMode,
+              activeWorkspace,
+              studioMode,
+              editSubMode,
+              transformMode,
+              compositingEnabled: compositingConfig.enabled,
+              cursor3D,
+              selectedId: selectedIdRef.current,
+              selectedIds: selectedIdsRef.current,
+              nodes: nodesRef.current,
+              getObject: (id) => viewportRef.current?.getObject(id),
+              sceneRoot: viewportRef.current.getAllSceneGroup(),
+              storyboardScenes,
+              activeStoryboardSceneId,
+            });
+            const verifyRes = await verifyAiScenePlan({
+              prompt,
+              sceneContext: postCtx,
+              viewportImage: postViewportImg,
+              diagnostics,
+              previousScriptCode: typeof plan.scriptCode === 'string' ? plan.scriptCode : undefined,
+            });
+            if (!verifyRes.ok && verifyRes.fixPlan) {
+              const fixScope: AiActionScope =
+                verifyRes.fixPlan.mode === 'replace_scene' ? 'new_project' : 'current_project';
+              const fixSummary = applyAiScenePlan(verifyRes.fixPlan, fixScope);
+              summary = [summary, fixSummary, 'Visual QA diperbaiki']
+                .filter(Boolean)
+                .join(' · ');
+            } else {
+              summary = [summary, 'Visual QA OK'].filter(Boolean).join(' · ');
+            }
+          }
         }
 
         setAiMessages((prev) => [
@@ -3627,13 +3758,16 @@ export default function App() {
         showToast('Permintaan AI gagal. Klik "Coba Lagi" di panel AI.');
       } finally {
         setAiLoading(false);
+        setAiLoadingPhase('generating');
       }
     },
     [
+      activeStoryboardSceneId,
       activeWorkspace,
       aiActionScope,
       aiGenerationStyle,
       aiMessages,
+      aiVisualQaEnabled,
       applyAiScenePlan,
       cameraViewMode,
       compositingConfig.enabled,
@@ -3644,11 +3778,9 @@ export default function App() {
       editSubMode,
       enqueueAiTtsVoiceovers,
       environmentPreset,
-      nodes,
       screenPreview,
-      selectedId,
-      selectedIds,
       showToast,
+      storyboardScenes,
       studioMode,
       transformMode,
     ]
@@ -4549,7 +4681,7 @@ export default function App() {
       const restoredIdSet = new Set(restoredNodes.map((n) => n.id));
       restoredNodes.forEach((m) => {
         if (m.parentId && restoredIdSet.has(m.parentId)) {
-          vp.setObjectParent(m.id, m.parentId, false);
+          vp.setObjectParent(m.id, m.parentId, false, m.parentSocket);
         }
       });
 
@@ -4947,7 +5079,7 @@ export default function App() {
 
       // Restore parent-child hierarchy first (local transforms preserved)
       for (const n of snap.nodes) {
-        vp.setObjectParent(n.id, n.parentId ?? null, false);
+        vp.setObjectParent(n.id, n.parentId ?? null, false, n.parentSocket);
       }
 
       // Apply transforms, visibility, lights, and materials
@@ -5812,6 +5944,7 @@ export default function App() {
           return {
             ...n,
             parentId: parentId ?? undefined,
+            parentSocket: undefined,
             position: remapped.position,
             rotation: remapped.rotation,
             scale: remapped.scale,
@@ -6117,7 +6250,7 @@ export default function App() {
 
         vp.registerObject(newId, newObj);
         if (mappedParentId) {
-          vp.setObjectParent(newId, mappedParentId, false);
+          vp.setObjectParent(newId, mappedParentId, false, clonedMeta.parentSocket);
         }
 
         newMetas.push(clonedMeta);
@@ -6264,6 +6397,11 @@ export default function App() {
           showToast('Mode penempatan 3D Cursor dibatalkan');
           return;
         }
+        if (placeOrbitPivotMode) {
+          setPlaceOrbitPivotMode(false);
+          showToast('Pemilihan titik poros orbit dibatalkan');
+          return;
+        }
         if (studioMode === 'poly_draw' && polyDrawPoints.length > 0) {
           setPolyDrawPoints([]);
           showToast('Gambar poligon dibatalkan');
@@ -6347,12 +6485,18 @@ export default function App() {
       } else if (e.shiftKey && (e.key === 'c' || e.key === 'C')) {
         e.preventDefault();
         setCursor3D([0, 0, 0]);
-        showToast('3D Cursor direset ke titik pusat (0, 0, 0)');
-      } else if ((e.key === 'f' || e.key === 'F' || e.code === 'NumpadDecimal') && selectedId) {
+        if (cameraViewMode === 'orbit') {
+          viewportRef.current?.setOrbitTarget([0, 0, 0]);
+        }
+        showToast('3D Cursor & poros orbit direset ke titik pusat (0, 0, 0)');
+      } else if (
+        (e.key === 'f' || e.key === 'F' || e.code === 'NumpadDecimal' || e.key === '.') &&
+        (selectedId || selectedIds.length > 0)
+      ) {
         e.preventDefault();
         setCameraViewMode('orbit');
         setIsPlaying(false);
-        window.setTimeout(() => viewportRef.current?.focusObject(selectedId), 20);
+        window.setTimeout(() => viewportRef.current?.focusSelection(), 20);
       } else if ((e.key === 'e' || e.key === 'E') && studioMode === 'model_edit' && editSubMode === 'face' && selectedFaceIndices.length > 0 && selectedId) {
         e.preventDefault();
         const obj = viewportRef.current?.getObject(selectedId);
@@ -6418,6 +6562,7 @@ export default function App() {
     selectedVertexIds,
     polyDrawPoints.length,
     placeCursorMode,
+    placeOrbitPivotMode,
     showHomeScreen,
     shortcutsOpen,
     aiPromptOpen,
@@ -7770,6 +7915,7 @@ export default function App() {
       setPlaceCursorMode((m) => {
         const next = !m;
         if (next) {
+          setPlaceOrbitPivotMode(false);
           setCameraViewMode('orbit');
           showToast(
             'Klik di mana saja pada scene untuk memindahkan 3D Cursor (atau Shift+Klik Kanan)'
@@ -7801,7 +7947,11 @@ export default function App() {
       }
     },
     onFocusSelected: () => {
-      if (selectedId) viewportRef.current?.focusObject(selectedId);
+      if (selectedId || selectedIds.length > 0) {
+        setCameraViewMode('orbit');
+        setIsPlaying(false);
+        window.setTimeout(() => viewportRef.current?.focusSelection(), 20);
+      }
     },
     onGroupSelected: handleGroupSelectedNodes,
     onUngroupSelected: () => handleUngroupNode(),
@@ -8449,9 +8599,9 @@ export default function App() {
             <div className="flex-1 flex flex-col min-w-0 relative">
               {/* Active Mode Indicator when modeling/sculpting/texture painting */}
               {(studioMode !== 'animate' || activeWorkspace === 'texture_paint') && (
-                <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded bg-[#141821]/95 border border-sky-500/40 text-[11px] text-sky-200 flex items-center gap-2 whitespace-nowrap shadow-lg">
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>
+                <div className="absolute top-2.5 left-3 xl:left-1/2 xl:-translate-x-1/2 z-20 px-3 py-1 rounded bg-[#141821]/95 border border-sky-500/40 text-[11px] text-sky-200 flex items-center gap-2 whitespace-nowrap shadow-lg max-w-[calc(100%-340px)] truncate">
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
                     {activeWorkspace === 'texture_paint'
                       ? 'Mode Texture Paint — Klik & seret kuas langsung di atas model 3D atau kanvas UV 2D'
                       : studioMode === 'model_edit'
@@ -8469,11 +8619,91 @@ export default function App() {
                         setStudioMode('animate');
                       }
                     }}
-                    className="text-amber-300 hover:underline ml-1"
+                    className="text-amber-300 hover:underline ml-1 shrink-0"
                   >
                     Selesai
                   </button>
                 </div>
+              )}
+
+              {/* Blender-style Orbit Pivot Selector & Cursor/Target HUD */}
+              {cameraViewMode === 'orbit' && (
+                <OrbitPivotHud
+                  orbitPivotMode={orbitPivotMode}
+                  orbitTarget={orbitTarget}
+                  cursor3D={cursor3D}
+                  placeOrbitPivotMode={placeOrbitPivotMode}
+                  hasSelection={Boolean(selectedId) || selectedIds.length > 0}
+                  selectedLabel={
+                    selectedIds.length > 1
+                      ? `${selectedIds.length} objek`
+                      : selectedNode?.name
+                  }
+                  studioMode={studioMode}
+                  subSelectionCount={
+                    editSubMode === 'face'
+                      ? selectedFaceIndices.length
+                      : selectedVertexIds.length
+                  }
+                  onChangeOrbitPivotMode={(mode) => {
+                    setPlaceOrbitPivotMode(false);
+                    setOrbitPivotMode(mode);
+                    const modeLabels: Record<OrbitPivotMode, string> = {
+                      free: 'Poros Orbit: Bebas (Pan Manual)',
+                      selected: 'Poros Orbit: Ikuti Objek / Elemen Terpilih',
+                      cursor: 'Poros Orbit: Ikuti 3D Cursor',
+                      origin: 'Poros Orbit: Origin (0, 0, 0)',
+                    };
+                    if (mode === 'selected' && !selectedId && selectedIds.length === 0) {
+                      showToast('Poros Orbit: Objek Terpilih (pilih objek untuk mengunci)');
+                    } else {
+                      showToast(modeLabels[mode]);
+                    }
+                  }}
+                  onTogglePickSurfacePivot={() => {
+                    setPlaceOrbitPivotMode((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        setPlaceCursorMode(false);
+                        setCameraViewMode('orbit');
+                        showToast('Klik permukaan objek atau lantai untuk menetapkan titik orbit');
+                      }
+                      return next;
+                    });
+                  }}
+                  onSetCustomOrbitTarget={(target) => {
+                    setOrbitPivotMode('free');
+                    setOrbitTarget(target);
+                    viewportRef.current?.setOrbitTarget(target);
+                  }}
+                  onFocusSelection={() => {
+                    setCameraViewMode('orbit');
+                    setIsPlaying(false);
+                    viewportRef.current?.focusSelection();
+                  }}
+                  onFocusCursor={() => {
+                    setCameraViewMode('orbit');
+                    setIsPlaying(false);
+                    viewportRef.current?.focusCursor3D();
+                    showToast(
+                      `Kamera difokuskan ke 3D Cursor (${cursor3D[0]}, ${cursor3D[1]}, ${cursor3D[2]})`
+                    );
+                  }}
+                  onSnapCursorToSelection={() => {
+                    const center = viewportRef.current?.getSelectionWorldCenter();
+                    if (center) {
+                      setCursor3D(center);
+                      showToast(
+                        `3D Cursor dipindah ke pusat terpilih (${center[0]}, ${center[1]}, ${center[2]})`
+                      );
+                    }
+                  }}
+                  onResetCursorAndOrbit={() => {
+                    setCursor3D([0, 0, 0]);
+                    viewportRef.current?.setOrbitTarget([0, 0, 0]);
+                    showToast('3D Cursor & pusat orbit direset ke (0, 0, 0)');
+                  }}
+                />
               )}
 
               {/* Toast Feedback */}
@@ -8569,6 +8799,16 @@ export default function App() {
                   setCursor3D(pos);
                   setPlaceCursorMode(false);
                   showToast(`3D Cursor dipindah ke (${pos[0]}, ${pos[1]}, ${pos[2]})`);
+                }}
+                orbitPivotMode={orbitPivotMode}
+                placeOrbitPivotMode={placeOrbitPivotMode}
+                onOrbitPivotModeChange={setOrbitPivotMode}
+                onOrbitTargetChange={setOrbitTarget}
+                onPickOrbitPivotPoint={(pt) => {
+                  setPlaceOrbitPivotMode(false);
+                  setOrbitPivotMode('free');
+                  setOrbitTarget(pt);
+                  showToast(`Titik pusat orbit diatur ke (${pt[0]}, ${pt[1]}, ${pt[2]})`);
                 }}
                 onDirectorCameraMove={handleDirectorCameraMove}
                 texturePaintActive={activeWorkspace === 'texture_paint'}
@@ -9261,6 +9501,9 @@ export default function App() {
         onClose={() => setAiOpen(false)}
         messages={aiMessages}
         loading={aiLoading}
+        loadingPhase={aiLoadingPhase}
+        visualQaEnabled={aiVisualQaEnabled}
+        onToggleVisualQa={() => setAiVisualQaEnabled((v) => !v)}
         actionScope={aiActionScope}
         onChangeActionScope={setAiActionScope}
         generationStyle={aiGenerationStyle}

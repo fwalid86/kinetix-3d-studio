@@ -40,12 +40,13 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Kamera & Navigasi',
     items: [
-      { keys: ['F'], label: 'Fokus kamera ke objek terpilih' },
+      { keys: ['F', '.'], label: 'Fokus kamera ke objek / elemen terpilih' },
+      { keys: ['Alt', 'Shift', 'Klik'], label: 'Set titik pusat orbit di permukaan 3D' },
+      { keys: ['Shift', 'Klik Kanan'], label: 'Pindahkan titik 3D Cursor' },
+      { keys: ['Shift', 'C'], label: 'Reset 3D Cursor & pusat orbit ke (0, 0, 0)' },
       { keys: ['WASD'], label: 'Gerak Kamera Sinema (mode Director)' },
       { keys: ['Q', 'E'], label: 'Turun / naik Kamera Sinema' },
       { keys: ['Shift', 'WASD'], label: 'Percepat gerak Kamera Sinema' },
-      { keys: ['Shift', 'Klik Kanan'], label: 'Pindahkan titik 3D Cursor' },
-      { keys: ['Shift', 'C'], label: 'Reset 3D Cursor ke (0, 0, 0)' },
     ],
   },
   {

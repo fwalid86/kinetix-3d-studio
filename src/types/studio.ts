@@ -67,6 +67,7 @@ export interface SceneNodeMeta {
   assetKey: string;
   assetPath?: string;
   parentId?: string;
+  parentSocket?: ObjectSocketId;
   pivotOffset?: Vec3Tuple;
   lookAtTargetId?: string;
   visible: boolean;
@@ -198,6 +199,23 @@ export interface PieChart3DConfig {
   billboard: boolean;
 }
 
+export type HumanSocketId = 'handR' | 'handL' | 'head' | 'back' | 'chest';
+
+export type UniversalSocketId =
+  | 'top'
+  | 'bottom'
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'center'
+  | 'top_front'
+  | 'top_back'
+  | 'bottom_front'
+  | 'bottom_back';
+
+export type ObjectSocketId = HumanSocketId | UniversalSocketId | (string & {});
+
 export type CharacterActionId =
   | 'none'
   | 'idle'
@@ -207,9 +225,12 @@ export type CharacterActionId =
   | 'talk'
   | 'point'
   | 'celebrate'
-  | 'think';
+  | 'think'
+  | 'work';
 
 export type CameraViewMode = 'orbit' | 'director';
+
+export type OrbitPivotMode = 'free' | 'selected' | 'cursor' | 'origin';
 
 export type EnvironmentPreset =
   | 'studio_dark'

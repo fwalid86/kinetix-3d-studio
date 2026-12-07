@@ -72,6 +72,7 @@ const VALID_ACTIONS = new Set<CharacterActionId>([
   'point',
   'celebrate',
   'think',
+  'work',
 ]);
 
 const VALID_TEXTURES = new Set<ProceduralTextureId>([
@@ -626,12 +627,63 @@ export function clearAiPromptHistory(): void {
   }
 }
 
+export interface AiViewportImagePayload {
+  mimeType: 'image/jpeg' | 'image/png';
+  data: string;
+}
+
+export interface AiVisualVerifyResult {
+  ok: boolean;
+  issueSummary?: string;
+  fixPlan?: AiScenePlan;
+}
+
+/**
+ * Downscales and compresses a captured viewport data URL into a lightweight JPEG
+ * suitable for fast multimodal vision calls without exceeding payload limits.
+ */
+export async function compressViewportSnapshotDataUrl(
+  dataUrl: string | null | undefined,
+  maxDim = 960,
+  quality = 0.76
+): Promise<AiViewportImagePayload | undefined> {
+  if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+    return undefined;
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image load error'));
+      el.src = dataUrl;
+    });
+    const srcW = img.naturalWidth || img.width || 640;
+    const srcH = img.naturalHeight || img.height || 360;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const dstW = Math.max(160, Math.round(srcW * scale));
+    const dstH = Math.max(120, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.drawImage(img, 0, 0, dstW, dstH);
+    const jpegUrl = canvas.toDataURL('image/jpeg', quality);
+    const base64 = jpegUrl.split(',')[1];
+    if (!base64) return undefined;
+    return { mimeType: 'image/jpeg', data: base64 };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function requestAiScenePlan(
   prompt: string,
   sceneContext: AiSceneContext,
   history: AiChatMessage[],
   actionScope: AiActionScope = 'auto',
-  generationStyle: AiGenerationStyle = 'auto'
+  generationStyle: AiGenerationStyle = 'auto',
+  viewportImage?: AiViewportImagePayload
 ): Promise<AiScenePlan> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS);
@@ -646,6 +698,7 @@ export async function requestAiScenePlan(
         sceneContext,
         actionScope,
         generationStyle,
+        ...(viewportImage ? { viewportImage } : {}),
         history: history
           .filter((m) => !m.error)
           .slice(-6)
@@ -669,6 +722,41 @@ export async function requestAiScenePlan(
       throw new Error('Koneksi ke server AI gagal atau terputus. Periksa koneksi lalu klik Coba Lagi.');
     }
     throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+export async function verifyAiScenePlan(params: {
+  prompt: string;
+  sceneContext: AiSceneContext;
+  viewportImage?: AiViewportImagePayload;
+  diagnostics?: Array<{ severity: string; code: string; nodeName?: string; message: string }>;
+  previousScriptCode?: string;
+}): Promise<AiVisualVerifyResult> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 45000);
+  try {
+    const res = await fetch('/api/ai/director/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) {
+      return { ok: true };
+    }
+    const data = (await res.json().catch(() => ({}))) as Partial<AiVisualVerifyResult>;
+    if (data && data.ok === false && data.fixPlan && typeof data.fixPlan === 'object') {
+      return {
+        ok: false,
+        issueSummary: typeof data.issueSummary === 'string' ? data.issueSummary : undefined,
+        fixPlan: data.fixPlan,
+      };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: true };
   } finally {
     window.clearTimeout(timeoutId);
   }

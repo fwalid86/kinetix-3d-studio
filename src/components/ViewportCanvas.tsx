@@ -10,6 +10,8 @@ import {
   CompositingConfig,
   EditSubMode,
   EnvironmentPreset,
+  ObjectSocketId,
+  OrbitPivotMode,
   SCREEN_PREVIEW_PRESETS,
   SceneEffectsConfig,
   SceneLightingConfig,
@@ -26,6 +28,7 @@ import {
 } from '../types/studio';
 import { evaluateNodeAtTime, buildMotionPathLine } from '../engine/animationEngine';
 import { applyCharacterRigAnimation } from '../engine/characterAnimation';
+import { resolveObjectSocketGroup } from '../engine/spatialPlacement';
 import {
   DEFAULT_CALLOUT_CONFIG,
   DEFAULT_COUNTER_CONFIG,
@@ -79,7 +82,8 @@ export interface ViewportHandle {
   setObjectParent: (
     childId: string,
     parentId: string | null,
-    keepWorldTransform?: boolean
+    keepWorldTransform?: boolean,
+    socket?: ObjectSocketId
   ) => { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple } | null;
   shiftObjectPivotToWorld: (
     id: string,
@@ -92,6 +96,11 @@ export interface ViewportHandle {
   getObject: (id: string) => THREE.Object3D | undefined;
   getAllSceneGroup: () => THREE.Group | null;
   focusObject: (id: string) => void;
+  focusSelection: () => void;
+  focusCursor3D: () => void;
+  setOrbitTarget: (target: Vec3Tuple, frameDistance?: number | 'auto') => void;
+  getOrbitTarget: () => Vec3Tuple;
+  getSelectionWorldCenter: () => Vec3Tuple | null;
   setCameraPreset: (preset: 'perspective' | 'front' | 'top' | 'side' | 'cinematic') => void;
   refreshEditHandles: () => void;
   pushGeoSnapshot: (id: string) => void;
@@ -161,6 +170,11 @@ interface ViewportCanvasProps {
   cursor3D: Vec3Tuple;
   placeCursorMode: boolean;
   onSetCursor3D: (pos: Vec3Tuple) => void;
+  orbitPivotMode?: OrbitPivotMode;
+  placeOrbitPivotMode?: boolean;
+  onOrbitPivotModeChange?: (mode: OrbitPivotMode) => void;
+  onOrbitTargetChange?: (target: Vec3Tuple) => void;
+  onPickOrbitPivotPoint?: (point: Vec3Tuple) => void;
   onDirectorCameraMove?: (cameraNodeId: string, pos: Vec3Tuple, target: Vec3Tuple) => void;
   showSafeZone?: boolean;
   subtitles?: SubtitleCue[];
@@ -235,6 +249,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       cursor3D,
       placeCursorMode,
       onSetCursor3D,
+      orbitPivotMode = 'free',
+      placeOrbitPivotMode = false,
+      onOrbitPivotModeChange,
+      onOrbitTargetChange,
+      onPickOrbitPivotPoint,
       onDirectorCameraMove,
       showSafeZone = false,
       subtitles = [],
@@ -276,6 +295,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       editOverlayGroup: THREE.Group;
       polyOverlayGroup: THREE.Group;
       cursor3DGroup: THREE.Group;
+      orbitPivotGroup: THREE.Group;
       selectionOverlayGroup: THREE.Group;
       vertexProxy: THREE.Object3D;
       multiProxy: THREE.Object3D;
@@ -356,6 +376,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       cursor3D,
       placeCursorMode,
       onSetCursor3D,
+      orbitPivotMode,
+      placeOrbitPivotMode,
+      onOrbitPivotModeChange,
+      onOrbitTargetChange,
+      onPickOrbitPivotPoint,
       onDirectorCameraMove,
       audioClips,
       effectsConfig,
@@ -403,6 +428,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       cursor3D,
       placeCursorMode,
       onSetCursor3D,
+      orbitPivotMode,
+      placeOrbitPivotMode,
+      onOrbitPivotModeChange,
+      onOrbitTargetChange,
+      onPickOrbitPivotPoint,
       onDirectorCameraMove,
       audioClips,
       effectsConfig,
@@ -414,6 +444,83 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
     const isUserMovingDirectorRef = useRef(false);
     const directorSyncTimerRef = useRef<number | null>(null);
+    const isUserOrbitingRef = useRef(false);
+    const orbitStartTargetRef = useRef(new THREE.Vector3(0, 0.9, 0));
+    const pivotFlashUntilRef = useRef(0);
+    const pivotFlashTimerRef = useRef<number | null>(null);
+    const lastNotifiedTargetRef = useRef<Vec3Tuple>([0, 0.9, 0]);
+
+    const notifyOrbitTarget = (override?: Vec3Tuple) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const t: Vec3Tuple = override ?? [
+        Number(eng.controls.target.x.toFixed(3)),
+        Number(eng.controls.target.y.toFixed(3)),
+        Number(eng.controls.target.z.toFixed(3)),
+      ];
+      const prev = lastNotifiedTargetRef.current;
+      if (
+        Math.abs(t[0] - prev[0]) > 0.002 ||
+        Math.abs(t[1] - prev[1]) > 0.002 ||
+        Math.abs(t[2] - prev[2]) > 0.002
+      ) {
+        lastNotifiedTargetRef.current = t;
+        propsRef.current.onOrbitTargetChange?.(t);
+      }
+    };
+
+    const computeSelectionCenterVec = (): THREE.Vector3 | null => {
+      const eng = engineRef.current;
+      if (!eng) return null;
+      const p = propsRef.current;
+      if (p.studioMode === 'model_edit' && p.selectedId && eng.activeClusterIds.length > 0) {
+        const mesh = findEditableMesh(eng.objectMap.get(p.selectedId) ?? null);
+        if (mesh) {
+          mesh.updateWorldMatrix(true, false);
+          const centroid = new THREE.Vector3();
+          for (const cid of eng.activeClusterIds) {
+            if (eng.clusters[cid]) centroid.add(eng.clusters[cid].position);
+          }
+          centroid.divideScalar(eng.activeClusterIds.length);
+          centroid.applyMatrix4(mesh.matrixWorld);
+          return centroid;
+        }
+      }
+      if (p.selectedIds.length === 0) return null;
+      eng.userRoot.updateMatrixWorld(true);
+      const box = new THREE.Box3();
+      let hasAny = false;
+      const fallback = new THREE.Vector3();
+      let fallbackCount = 0;
+      for (const id of p.selectedIds) {
+        const obj = eng.objectMap.get(id);
+        if (!obj) continue;
+        obj.updateMatrixWorld(true);
+        const b = new THREE.Box3().setFromObject(obj);
+        if (!b.isEmpty()) {
+          box.union(b);
+          hasAny = true;
+        } else {
+          obj.getWorldPosition(_vec3B);
+          fallback.add(_vec3B);
+          fallbackCount++;
+        }
+      }
+      if (hasAny) return box.getCenter(new THREE.Vector3());
+      if (fallbackCount > 0) return fallback.divideScalar(fallbackCount);
+      return null;
+    };
+
+    const flashOrbitPivotMarker = (ms = 1400) => {
+      pivotFlashUntilRef.current = performance.now() + ms;
+      if (pivotFlashTimerRef.current !== null) {
+        window.clearTimeout(pivotFlashTimerRef.current);
+      }
+      pivotFlashTimerRef.current = window.setTimeout(() => {
+        pivotFlashTimerRef.current = null;
+        engineRef.current?.requestRender();
+      }, ms + 60);
+    };
 
     const pushGeoSnapshotInternal = (id: string) => {
       const eng = engineRef.current;
@@ -851,6 +958,69 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       cursor3DGroup.position.set(cursor3D[0], cursor3D[1], cursor3D[2]);
       scene.add(cursor3DGroup);
 
+      // Blender-style Orbit Pivot Marker (cyan target ring + golden center dot + subtle axes)
+      const orbitPivotGroup = new THREE.Group();
+      orbitPivotGroup.name = 'OrbitPivotMarker';
+      const pivotRingMat = new THREE.MeshBasicMaterial({
+        color: '#38bdf8',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        depthTest: false,
+      });
+      const pivotRing = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.84, 28), pivotRingMat);
+      pivotRing.rotation.x = -Math.PI / 2;
+      pivotRing.renderOrder = 950;
+      orbitPivotGroup.add(pivotRing);
+
+      const pivotVertRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.68, 0.84, 28),
+        new THREE.MeshBasicMaterial({
+          color: '#38bdf8',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.38,
+          depthTest: false,
+        })
+      );
+      pivotVertRing.renderOrder = 950;
+      orbitPivotGroup.add(pivotVertRing);
+
+      const pivotCrossPts = [
+        new THREE.Vector3(-1.15, 0, 0),
+        new THREE.Vector3(1.15, 0, 0),
+        new THREE.Vector3(0, -0.95, 0),
+        new THREE.Vector3(0, 0.95, 0),
+        new THREE.Vector3(0, 0, -1.15),
+        new THREE.Vector3(0, 0, 1.15),
+      ];
+      const pivotCross = new THREE.LineSegments(
+        new THREE.BufferGeometry().setFromPoints(pivotCrossPts),
+        new THREE.LineBasicMaterial({
+          color: '#7dd3fc',
+          transparent: true,
+          opacity: 0.82,
+          depthTest: false,
+        })
+      );
+      pivotCross.renderOrder = 951;
+      orbitPivotGroup.add(pivotCross);
+
+      const pivotCore = new THREE.Mesh(
+        new THREE.SphereGeometry(0.16, 12, 12),
+        new THREE.MeshBasicMaterial({
+          color: '#f59e0b',
+          transparent: true,
+          opacity: 0.95,
+          depthTest: false,
+        })
+      );
+      pivotCore.renderOrder = 952;
+      orbitPivotGroup.add(pivotCore);
+      orbitPivotGroup.position.set(0, 0.9, 0);
+      orbitPivotGroup.visible = false;
+      scene.add(orbitPivotGroup);
+
       const selectionOverlayGroup = new THREE.Group();
       scene.add(selectionOverlayGroup);
 
@@ -874,7 +1044,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       controls.enableDamping = !isSoftwareGl;
       controls.dampingFactor = 0.06;
       controls.target.set(0, 0.9, 0);
-      controls.maxPolarAngle = Math.PI * 0.495;
+      controls.minPolarAngle = 0.04;
+      controls.maxPolarAngle = Math.PI * 0.85;
       controls.minDistance = 0.6;
       controls.maxDistance = 45;
 
@@ -919,7 +1090,29 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           // Orient billboard explainer widgets smoothly toward active camera
           const curEng = engineRef.current;
           if (curEng) {
-            const pNodes = propsRef.current.nodes;
+            const pProps = propsRef.current;
+            const hasDirectorCam = pProps.nodes.some((n) => n.kind === 'camera');
+            const isDirectorCam =
+              pProps.cameraViewMode === 'director' &&
+              hasDirectorCam &&
+              pProps.studioMode === 'animate';
+            const showPivotNow =
+              !curEng.isExporting &&
+              !isDirectorCam &&
+              pProps.cameraViewMode === 'orbit' &&
+              (pProps.orbitPivotMode !== 'free' ||
+                Boolean(pProps.placeOrbitPivotMode) ||
+                isUserOrbitingRef.current ||
+                performance.now() < pivotFlashUntilRef.current);
+            curEng.orbitPivotGroup.visible = showPivotNow;
+            if (showPivotNow) {
+              curEng.orbitPivotGroup.position.copy(controls.target);
+              const camDist = camera.position.distanceTo(controls.target);
+              curEng.orbitPivotGroup.scale.setScalar(
+                Math.max(0.14, Math.min(3.2, camDist * 0.036))
+              );
+            }
+            const pNodes = pProps.nodes;
             for (let i = 0; i < pNodes.length; i++) {
               const n = pNodes[i];
               const isBillboard =
@@ -978,6 +1171,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
       const onControlsStart = () => {
         const p = propsRef.current;
+        orbitStartTargetRef.current.copy(controls.target);
+        isUserOrbitingRef.current = true;
         if (p.cameraViewMode === 'director' && p.studioMode === 'animate') {
           isUserMovingDirectorRef.current = true;
           if (directorSyncTimerRef.current !== null) {
@@ -987,6 +1182,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           if (p.isPlaying) {
             p.onPlaybackStop();
           }
+        } else {
+          requestRender();
         }
       };
 
@@ -1011,9 +1208,19 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
       const onControlsEnd = () => {
         const p = propsRef.current;
+        isUserOrbitingRef.current = false;
         if (p.cameraViewMode === 'director' && p.studioMode === 'animate') {
           commitDirectorCameraNow();
           isUserMovingDirectorRef.current = false;
+        } else if (p.cameraViewMode === 'orbit') {
+          const movedTarget =
+            controls.target.distanceToSquared(orbitStartTargetRef.current) > 1e-4;
+          if (movedTarget && p.orbitPivotMode && p.orbitPivotMode !== 'free') {
+            p.onOrbitPivotModeChange?.('free');
+          }
+          flashOrbitPivotMarker(1100);
+          notifyOrbitTarget();
+          requestRender();
         }
       };
 
@@ -1499,6 +1706,41 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           return;
         }
 
+        // Pick surface point as Orbit Pivot via active tool OR Alt + Shift + Left-Click
+        if (
+          propsRef.current.cameraViewMode === 'orbit' &&
+          ((propsRef.current.placeOrbitPivotMode && ev.button === 0) ||
+            (ev.altKey && ev.shiftKey && ev.button === 0))
+        ) {
+          const hitMeshes = raycaster
+            .intersectObjects(eng.userRoot.children, true)
+            .filter((h) => !(h.object as THREE.Mesh).userData?.isHelperMesh && h.object.visible);
+          const snap = propsRef.current.snapGrid;
+          let pt: THREE.Vector3 | null = null;
+          if (hitMeshes.length > 0) {
+            pt = hitMeshes[0].point;
+          } else {
+            const groundHit = new THREE.Vector3();
+            if (raycaster.ray.intersectPlane(_groundPlane, groundHit)) {
+              pt = groundHit;
+            }
+          }
+          if (pt) {
+            const clamp = (v: number) => Math.max(-72, Math.min(72, v));
+            const tx = snap ? Math.round(clamp(pt.x) * 2) / 2 : Number(clamp(pt.x).toFixed(2));
+            const ty = Number(Math.max(-5, Math.min(50, pt.y)).toFixed(2));
+            const tz = snap ? Math.round(clamp(pt.z) * 2) / 2 : Number(clamp(pt.z).toFixed(2));
+            eng.controls.target.set(tx, ty, tz);
+            eng.controls.update();
+            eng.orbitPivotGroup.position.set(tx, ty, tz);
+            flashOrbitPivotMarker(1800);
+            notifyOrbitTarget([tx, ty, tz]);
+            propsRef.current.onPickOrbitPivotPoint?.([tx, ty, tz]);
+            eng.requestRender();
+          }
+          return;
+        }
+
         // Poly-Pen 3D Plotting Mode
         if (propsRef.current.studioMode === 'poly_draw' && ev.button === 0) {
           const elevPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -propsRef.current.polyDrawElevation);
@@ -1651,6 +1893,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         editOverlayGroup,
         polyOverlayGroup,
         cursor3DGroup,
+        orbitPivotGroup,
         selectionOverlayGroup,
         vertexProxy,
         multiProxy,
@@ -1697,6 +1940,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         if (directorSyncTimerRef.current !== null) {
           window.clearTimeout(directorSyncTimerRef.current);
           directorSyncTimerRef.current = null;
+        }
+        if (pivotFlashTimerRef.current !== null) {
+          window.clearTimeout(pivotFlashTimerRef.current);
+          pivotFlashTimerRef.current = null;
         }
         stageContactShadow.dispose();
         particles.dispose();
@@ -1993,9 +2240,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       nodes.forEach((node) => {
         const obj = eng.objectMap.get(node.id);
         if (!obj) return;
-        const desiredParent = node.parentId
-          ? eng.objectMap.get(node.parentId) ?? eng.userRoot
-          : eng.userRoot;
+        const parentRoot = node.parentId ? eng.objectMap.get(node.parentId) : undefined;
+        const socketGroup =
+          parentRoot && node.parentSocket
+            ? resolveObjectSocketGroup(parentRoot, node.parentSocket)
+            : undefined;
+        const desiredParent = socketGroup ?? parentRoot ?? eng.userRoot;
         if (desiredParent !== obj && obj.parent !== desiredParent) {
           desiredParent.add(obj);
           hierarchyChanged = true;
@@ -2175,6 +2425,54 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
       eng.requestRender();
     }, [currentTime, nodes, selectedId, showMotionPath, cameraViewMode, studioMode, effectsConfig, audioClips, stagedPoseNodeIds, stagedMaterialNodeIds, isPlaying]);
+
+    // Sync Orbit Pivot Target automatically when orbitPivotMode is 'selected', 'cursor', or 'origin'
+    useEffect(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const hasDirectorCam = nodes.some((n) => n.kind === 'camera');
+      const isDirectorActive =
+        cameraViewMode === 'director' && hasDirectorCam && studioMode === 'animate';
+      if (cameraViewMode !== 'orbit' || isDirectorActive || isUserOrbitingRef.current) {
+        eng.requestRender();
+        return;
+      }
+
+      if (orbitPivotMode === 'cursor') {
+        eng.controls.target.set(cursor3D[0], cursor3D[1], cursor3D[2]);
+        eng.controls.update();
+        notifyOrbitTarget([cursor3D[0], cursor3D[1], cursor3D[2]]);
+        eng.requestRender();
+      } else if (orbitPivotMode === 'origin') {
+        eng.controls.target.set(0, 0, 0);
+        eng.controls.update();
+        notifyOrbitTarget([0, 0, 0]);
+        eng.requestRender();
+      } else if (orbitPivotMode === 'selected') {
+        const c = computeSelectionCenterVec();
+        if (c) {
+          eng.controls.target.copy(c);
+          eng.controls.update();
+          notifyOrbitTarget();
+          eng.requestRender();
+        }
+      } else {
+        eng.requestRender();
+      }
+    }, [
+      orbitPivotMode,
+      placeOrbitPivotMode,
+      cursor3D,
+      selectedId,
+      selectedIds,
+      studioMode,
+      editSubMode,
+      selectedFaceIndices,
+      selectedVertexIds,
+      nodes,
+      cameraViewMode,
+      currentTime,
+    ]);
 
     // Smooth Keyboard Camera Movement (WASD / Arrow keys / Q-E, Shift for boost) in Kamera Sinema mode
     useEffect(() => {
@@ -2449,12 +2747,15 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.mixerMap.delete(id);
         eng.requestRender();
       },
-      setObjectParent: (childId, parentId, keepWorldTransform = true) => {
+      setObjectParent: (childId, parentId, keepWorldTransform = true, socket) => {
         const eng = engineRef.current;
         if (!eng) return null;
         const child = eng.objectMap.get(childId);
         if (!child) return null;
-        const targetParent = parentId ? eng.objectMap.get(parentId) : eng.userRoot;
+        const parentRoot = parentId ? eng.objectMap.get(parentId) : undefined;
+        const socketGroup =
+          parentRoot && socket ? resolveObjectSocketGroup(parentRoot, socket) : undefined;
+        const targetParent = socketGroup ?? parentRoot ?? eng.userRoot;
         if (!targetParent || targetParent === child) return null;
         // Guard against cycles (cannot attach ancestor inside its own descendant)
         let cursor: THREE.Object3D | null = targetParent;
@@ -2544,18 +2845,44 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       focusObject: (id) => {
         const eng = engineRef.current;
         if (!eng) return;
-        const obj = eng.objectMap.get(id);
-        if (!obj) return;
-        obj.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(obj);
+        const p = propsRef.current;
+
         const center = new THREE.Vector3();
         const sphere = new THREE.Sphere();
-        if (box.isEmpty()) {
-          obj.getWorldPosition(center);
-          sphere.radius = 1.0;
-        } else {
-          box.getCenter(center);
-          box.getBoundingSphere(sphere);
+        let framedSubElements = false;
+
+        if (p.studioMode === 'model_edit' && id === p.selectedId && eng.activeClusterIds.length > 0) {
+          const mesh = findEditableMesh(eng.objectMap.get(id) ?? null);
+          if (mesh) {
+            mesh.updateWorldMatrix(true, false);
+            const subBox = new THREE.Box3();
+            for (const cid of eng.activeClusterIds) {
+              if (eng.clusters[cid]) {
+                _vec3A.copy(eng.clusters[cid].position).applyMatrix4(mesh.matrixWorld);
+                subBox.expandByPoint(_vec3A);
+              }
+            }
+            if (!subBox.isEmpty()) {
+              subBox.getCenter(center);
+              subBox.getBoundingSphere(sphere);
+              sphere.radius = Math.max(0.45, sphere.radius);
+              framedSubElements = true;
+            }
+          }
+        }
+
+        if (!framedSubElements) {
+          const obj = eng.objectMap.get(id);
+          if (!obj) return;
+          obj.updateMatrixWorld(true);
+          const box = new THREE.Box3().setFromObject(obj);
+          if (box.isEmpty()) {
+            obj.getWorldPosition(center);
+            sphere.radius = 1.0;
+          } else {
+            box.getCenter(center);
+            box.getBoundingSphere(sphere);
+          }
         }
 
         const radius = Math.max(0.55, Math.min(40, sphere.radius));
@@ -2583,11 +2910,212 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.camera.position.copy(center).addScaledVector(dir, dist);
         eng.camera.lookAt(center);
         eng.controls.update();
+        flashOrbitPivotMarker(1400);
+        notifyOrbitTarget();
         eng.requestRender();
+      },
+      focusSelection: () => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const p = propsRef.current;
+        if (p.studioMode === 'model_edit' && p.selectedId) {
+          const mesh = findEditableMesh(eng.objectMap.get(p.selectedId) ?? null);
+          if (mesh && eng.activeClusterIds.length > 0) {
+            mesh.updateWorldMatrix(true, false);
+            const subBox = new THREE.Box3();
+            for (const cid of eng.activeClusterIds) {
+              if (eng.clusters[cid]) {
+                _vec3A.copy(eng.clusters[cid].position).applyMatrix4(mesh.matrixWorld);
+                subBox.expandByPoint(_vec3A);
+              }
+            }
+            if (!subBox.isEmpty()) {
+              const center = subBox.getCenter(new THREE.Vector3());
+              const sphere = subBox.getBoundingSphere(new THREE.Sphere());
+              const radius = Math.max(0.45, Math.min(40, sphere.radius));
+              const fovRad = THREE.MathUtils.degToRad(eng.camera.fov || 45);
+              const aspect = Math.max(0.5, eng.camera.aspect || 1.6);
+              const limitingFov = Math.min(fovRad, 2 * Math.atan(Math.tan(fovRad / 2) * aspect));
+              const dist = Math.max(
+                eng.controls.minDistance + 0.9,
+                Math.min(eng.controls.maxDistance * 0.88, (radius / Math.sin(limitingFov / 2)) * 1.45)
+              );
+              const dir = eng.camera.position.clone().sub(eng.controls.target);
+              if (dir.lengthSq() < 0.01) dir.set(0.65, 0.42, 0.72);
+              dir.normalize();
+              eng.controls.target.copy(center);
+              eng.camera.position.copy(center).addScaledVector(dir, dist);
+              eng.camera.lookAt(center);
+              eng.controls.update();
+              flashOrbitPivotMarker(1400);
+              notifyOrbitTarget();
+              eng.requestRender();
+              return;
+            }
+          }
+        }
+        if (p.selectedIds.length >= 2) {
+          eng.userRoot.updateMatrixWorld(true);
+          const box = new THREE.Box3();
+          for (const id of p.selectedIds) {
+            const o = eng.objectMap.get(id);
+            if (!o) continue;
+            o.updateMatrixWorld(true);
+            const b = new THREE.Box3().setFromObject(o);
+            if (!b.isEmpty()) box.union(b);
+          }
+          if (!box.isEmpty()) {
+            const center = box.getCenter(new THREE.Vector3());
+            const sphere = box.getBoundingSphere(new THREE.Sphere());
+            const radius = Math.max(0.6, Math.min(45, sphere.radius));
+            const fovRad = THREE.MathUtils.degToRad(eng.camera.fov || 45);
+            const aspect = Math.max(0.5, eng.camera.aspect || 1.6);
+            const limitingFov = Math.min(fovRad, 2 * Math.atan(Math.tan(fovRad / 2) * aspect));
+            const dist = Math.max(
+              eng.controls.minDistance + 1.2,
+              Math.min(eng.controls.maxDistance * 0.88, (radius / Math.sin(limitingFov / 2)) * 1.38)
+            );
+            const dir = eng.camera.position.clone().sub(eng.controls.target);
+            if (dir.lengthSq() < 0.01) dir.set(0.65, 0.42, 0.72);
+            dir.y = Math.max(0.24, Math.min(0.62, dir.y));
+            dir.normalize();
+            eng.controls.target.copy(center);
+            eng.camera.position.copy(center).addScaledVector(dir, dist);
+            eng.camera.lookAt(center);
+            eng.controls.update();
+            flashOrbitPivotMarker(1400);
+            notifyOrbitTarget();
+            eng.requestRender();
+            return;
+          }
+        }
+        if (p.selectedId) {
+          const obj = eng.objectMap.get(p.selectedId);
+          if (obj) {
+            obj.updateMatrixWorld(true);
+            const box = new THREE.Box3().setFromObject(obj);
+            const center = new THREE.Vector3();
+            const sphere = new THREE.Sphere();
+            if (box.isEmpty()) {
+              obj.getWorldPosition(center);
+              sphere.radius = 1.0;
+            } else {
+              box.getCenter(center);
+              box.getBoundingSphere(sphere);
+            }
+            const radius = Math.max(0.55, Math.min(40, sphere.radius));
+            const fovRad = THREE.MathUtils.degToRad(eng.camera.fov || 45);
+            const aspect = Math.max(0.5, eng.camera.aspect || 1.6);
+            const limitingFov = Math.min(fovRad, 2 * Math.atan(Math.tan(fovRad / 2) * aspect));
+            const dist = Math.max(
+              eng.controls.minDistance + 1.2,
+              Math.min(eng.controls.maxDistance * 0.88, (radius / Math.sin(limitingFov / 2)) * 1.38)
+            );
+            const dir = eng.camera.position.clone().sub(eng.controls.target);
+            if (dir.lengthSq() < 0.01) dir.set(0.65, 0.42, 0.72);
+            dir.normalize();
+            dir.y = Math.max(0.24, Math.min(0.62, dir.y));
+            dir.normalize();
+            eng.controls.target.copy(center);
+            eng.camera.position.copy(center).addScaledVector(dir, dist);
+            eng.camera.lookAt(center);
+            eng.controls.update();
+            flashOrbitPivotMarker(1400);
+            notifyOrbitTarget();
+            eng.requestRender();
+          }
+        }
+      },
+      focusCursor3D: () => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const c = propsRef.current.cursor3D;
+        const center = new THREE.Vector3(c[0], c[1], c[2]);
+        const curDist = eng.camera.position.distanceTo(eng.controls.target);
+        const dist = Math.max(2.8, Math.min(eng.controls.maxDistance * 0.8, curDist || 7.5));
+        const dir = eng.camera.position.clone().sub(eng.controls.target);
+        if (dir.lengthSq() < 0.01) dir.set(0.65, 0.42, 0.72);
+        dir.normalize();
+        eng.controls.target.copy(center);
+        eng.camera.position.copy(center).addScaledVector(dir, dist);
+        eng.camera.lookAt(center);
+        eng.controls.update();
+        flashOrbitPivotMarker(1500);
+        notifyOrbitTarget([c[0], c[1], c[2]]);
+        eng.requestRender();
+      },
+      setOrbitTarget: (target, frameDistance) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const center = new THREE.Vector3(target[0], target[1], target[2]);
+        if (frameDistance !== undefined) {
+          const curDist = eng.camera.position.distanceTo(eng.controls.target);
+          const dist =
+            frameDistance === 'auto'
+              ? Math.max(3.2, Math.min(eng.controls.maxDistance * 0.8, curDist || 7.5))
+              : Math.max(eng.controls.minDistance + 0.5, Math.min(eng.controls.maxDistance * 0.9, frameDistance));
+          const dir = eng.camera.position.clone().sub(eng.controls.target);
+          if (dir.lengthSq() < 0.01) dir.set(0.65, 0.42, 0.72);
+          dir.normalize();
+          eng.camera.position.copy(center).addScaledVector(dir, dist);
+        }
+        eng.controls.target.copy(center);
+        eng.camera.lookAt(center);
+        eng.controls.update();
+        flashOrbitPivotMarker(1500);
+        notifyOrbitTarget([
+          Number(center.x.toFixed(3)),
+          Number(center.y.toFixed(3)),
+          Number(center.z.toFixed(3)),
+        ]);
+        eng.requestRender();
+      },
+      getOrbitTarget: () => {
+        const eng = engineRef.current;
+        if (!eng) return [0, 0.9, 0];
+        return [
+          Number(eng.controls.target.x.toFixed(3)),
+          Number(eng.controls.target.y.toFixed(3)),
+          Number(eng.controls.target.z.toFixed(3)),
+        ];
+      },
+      getSelectionWorldCenter: () => {
+        const v = computeSelectionCenterVec();
+        if (!v) return null;
+        return [
+          Number(v.x.toFixed(2)),
+          Number(v.y.toFixed(2)),
+          Number(v.z.toFixed(2)),
+        ];
       },
       setCameraPreset: (preset) => {
         const eng = engineRef.current;
         if (!eng) return;
+        const pivotMode = propsRef.current.orbitPivotMode ?? 'free';
+        if (pivotMode !== 'free' && preset !== 'cinematic') {
+          const cx = eng.controls.target.x;
+          const cy = eng.controls.target.y;
+          const cz = eng.controls.target.z;
+          const dist = Math.max(
+            4.5,
+            Math.min(26, eng.camera.position.distanceTo(eng.controls.target) || 8)
+          );
+          if (preset === 'front') {
+            eng.camera.position.set(cx, cy + dist * 0.06, cz + dist);
+          } else if (preset === 'top') {
+            eng.camera.position.set(cx, cy + dist, cz + 0.01);
+          } else if (preset === 'side') {
+            eng.camera.position.set(cx + dist, cy + dist * 0.06, cz);
+          } else {
+            eng.camera.position.set(cx + dist * 0.62, cy + dist * 0.42, cz + dist * 0.72);
+          }
+          eng.camera.fov = 45;
+          eng.camera.updateProjectionMatrix();
+          eng.controls.update();
+          flashOrbitPivotMarker(1200);
+          eng.requestRender();
+          return;
+        }
         if (preset === 'front') {
           eng.camera.position.set(0, 1.5, 8);
           eng.controls.target.set(0, 1, 0);
@@ -2607,6 +3135,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.camera.fov = 45;
         eng.camera.updateProjectionMatrix();
         eng.controls.update();
+        notifyOrbitTarget();
         eng.requestRender();
       },
       refreshEditHandles: () => {
@@ -2689,9 +3218,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         if (!eng) return null;
         const prevTc = eng.transformControls.getHelper().visible;
         const prevCur = eng.cursor3DGroup.visible;
+        const prevPivot = eng.orbitPivotGroup.visible;
         const prevSel = eng.selectionOverlayGroup.visible;
         eng.transformControls.getHelper().visible = false;
         eng.cursor3DGroup.visible = false;
+        eng.orbitPivotGroup.visible = false;
         eng.selectionOverlayGroup.visible = false;
         eng.renderer.render(eng.scene, eng.camera);
 
@@ -2740,6 +3271,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
         eng.transformControls.getHelper().visible = prevTc;
         eng.cursor3DGroup.visible = prevCur;
+        eng.orbitPivotGroup.visible = prevPivot;
         eng.selectionOverlayGroup.visible = prevSel;
         eng.requestRender();
         return outCanvas.toDataURL('image/png');
@@ -2749,9 +3281,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         if (!eng) return;
         const prevTc = eng.transformControls.getHelper().visible;
         const prevCur = eng.cursor3DGroup.visible;
+        const prevPivot = eng.orbitPivotGroup.visible;
         const prevSel = eng.selectionOverlayGroup.visible;
         eng.transformControls.getHelper().visible = false;
         eng.cursor3DGroup.visible = false;
+        eng.orbitPivotGroup.visible = false;
         eng.selectionOverlayGroup.visible = false;
         eng.renderer.render(eng.scene, eng.camera);
 
@@ -2799,6 +3333,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         outCanvas.toBlob((blob) => {
           eng.transformControls.getHelper().visible = prevTc;
           eng.cursor3DGroup.visible = prevCur;
+          eng.orbitPivotGroup.visible = prevPivot;
           eng.selectionOverlayGroup.visible = prevSel;
           eng.requestRender();
           if (blob) {
@@ -2873,6 +3408,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         const prevTcVis = eng.transformControls.getHelper().visible;
         const prevPathVis = eng.motionPathGroup.visible;
         const prevCurVis = eng.cursor3DGroup.visible;
+        const prevPivotVis = eng.orbitPivotGroup.visible;
         const prevSelVis = eng.selectionOverlayGroup.visible;
 
         return {
@@ -2885,6 +3421,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               eng.transformControls.getHelper().visible = false;
               eng.motionPathGroup.visible = false;
               eng.cursor3DGroup.visible = false;
+              eng.orbitPivotGroup.visible = false;
               eng.selectionOverlayGroup.visible = false;
             }
             eng.camera.aspect = width / height;
@@ -2906,9 +3443,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             activeNodes.forEach((node) => {
               const obj = eng.objectMap.get(node.id);
               if (!obj) return;
-              const desiredParent = node.parentId
-                ? eng.objectMap.get(node.parentId) ?? eng.userRoot
-                : eng.userRoot;
+              const parentRoot = node.parentId ? eng.objectMap.get(node.parentId) : undefined;
+              const socketGroup =
+                parentRoot && node.parentSocket
+                  ? resolveObjectSocketGroup(parentRoot, node.parentSocket)
+                  : undefined;
+              const desiredParent = socketGroup ?? parentRoot ?? eng.userRoot;
               if (desiredParent !== obj && obj.parent !== desiredParent) {
                 desiredParent.add(obj);
                 exportHierarchyChanged = true;
@@ -3068,6 +3608,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             eng.transformControls.getHelper().visible = prevTcVis;
             eng.motionPathGroup.visible = prevPathVis;
             eng.cursor3DGroup.visible = prevCurVis;
+            eng.orbitPivotGroup.visible = prevPivotVis;
             eng.selectionOverlayGroup.visible = prevSelVis;
             eng.camera.aspect = prevSize.w / Math.max(1, prevSize.h);
             eng.camera.updateProjectionMatrix();
@@ -3142,7 +3683,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       <div
         ref={stageWrapperRef}
         className={`relative flex-1 h-full flex items-center justify-center bg-[#0b0d12] overflow-hidden ${
-          placeCursorMode || texturePaintActive ? 'cursor-crosshair' : ''
+          placeCursorMode || placeOrbitPivotMode || texturePaintActive ? 'cursor-crosshair' : ''
         }`}
         onContextMenu={(e) => {
           if (e.shiftKey) e.preventDefault();

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CharacterActionId } from '../types/studio';
+import { CharacterActionId, HumanSocketId } from '../types/studio';
 
 export interface HumanRigRefs {
   bodyRoot: THREE.Group;
@@ -18,6 +18,7 @@ export interface HumanRigRefs {
   kneeR: THREE.Group;
   footR: THREE.Group;
   baseBodyY: number;
+  sockets?: Partial<Record<HumanSocketId, THREE.Group>>;
 }
 
 /**
@@ -296,6 +297,34 @@ export function applyCharacterRigAnimation(
     // Left arm folded across waist
     rig.armL.rotation.set(-0.42, 0.45, -0.18);
     rig.forearmL.rotation.set(-1.25, 0, 0.55);
+  }
+
+  if (act === 'work') {
+    const t = time * spd;
+    const swing = Math.sin(t * 3.6);
+    const strike = Math.max(-1, Math.min(1, swing * 1.15));
+    // Sturdy wide working stance with torso leaning with the tool swing
+    rig.bodyRoot.position.y = rig.baseBodyY - 0.045 - Math.max(0, -strike) * 0.025;
+    rig.upperBody.rotation.set(0.24 - strike * 0.16, -0.08 + strike * 0.06, 0);
+    rig.head.rotation.set(0.18 - strike * 0.08, 0.06, 0);
+
+    // Legs braced for tool work (hoeing / chopping / hammering)
+    rig.legL.rotation.set(-0.26, 0, -0.06);
+    rig.kneeL.rotation.set(0.32, 0, 0);
+    rig.footL.rotation.set(-0.06, 0, 0);
+    rig.legR.rotation.set(0.18, 0, 0.06);
+    rig.kneeR.rotation.set(0.24, 0, 0);
+    rig.footR.rotation.set(-0.22, 0, 0);
+
+    // Right arm grips tool handle firmly and swings overhead -> downward strike
+    rig.armR.rotation.set(-1.28 - strike * 0.58, -0.12, 0.06);
+    rig.forearmR.rotation.set(-0.78 + strike * 0.22, 0, -0.08);
+    rig.handR?.rotation.set(-0.18 - strike * 0.12, 0, 0);
+
+    // Left arm reaches across to support the lower/middle handle in sync
+    rig.armL.rotation.set(-1.14 - strike * 0.52, 0.24, -0.14);
+    rig.forearmL.rotation.set(-0.68 + strike * 0.18, 0, 0.14);
+    rig.handL?.rotation.set(-0.15 - strike * 0.1, 0, 0);
   }
   applyLipSyncOverlay(rig, time, lipSyncAmp);
 }

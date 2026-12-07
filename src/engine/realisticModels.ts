@@ -1237,6 +1237,32 @@ export function buildBuiltinObject(
     const leftLeg = buildLeg(-1);
     const rightLeg = buildLeg(1);
 
+    // Explicit attachment sockets so props/tools snap directly to animated hands/head/torso
+    const handRSocket = new THREE.Group();
+    handRSocket.name = 'socket_handR';
+    handRSocket.position.set(0, -0.048, 0.028);
+    rightArm.handGroup.add(handRSocket);
+
+    const handLSocket = new THREE.Group();
+    handLSocket.name = 'socket_handL';
+    handLSocket.position.set(0, -0.048, 0.028);
+    leftArm.handGroup.add(handLSocket);
+
+    const headSocket = new THREE.Group();
+    headSocket.name = 'socket_head';
+    headSocket.position.set(0, 0.25, 0);
+    headGroup.add(headSocket);
+
+    const backSocket = new THREE.Group();
+    backSocket.name = 'socket_back';
+    backSocket.position.set(0, 0.34, -0.14);
+    upperBody.add(backSocket);
+
+    const chestSocket = new THREE.Group();
+    chestSocket.name = 'socket_chest';
+    chestSocket.position.set(0, 0.34, 0.13);
+    upperBody.add(chestSocket);
+
     groundGroupAtOrigin(group);
     markShadows(group);
 
@@ -1258,6 +1284,13 @@ export function buildBuiltinObject(
       kneeR: rightLeg.kneePivot,
       footR: rightLeg.footPivot,
       baseBodyY: bodyRoot.position.y,
+      sockets: {
+        handR: handRSocket,
+        handL: handLSocket,
+        head: headSocket,
+        back: backSocket,
+        chest: chestSocket,
+      },
     };
     group.userData.humanRig = rigRefs;
 

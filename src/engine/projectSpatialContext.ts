@@ -21,7 +21,7 @@ import {
 } from '../types/aiDirector';
 import { SerializedProjectNode, StoryboardSceneRecord } from './projectStorage';
 import { BUILTIN_ASSET_METRICS } from './assetMetrics';
-import { computeObjectWorldBounds } from './spatialPlacement';
+import { computeObjectWorldBounds, listAvailableObjectSockets } from './spatialPlacement';
 import { getObjectLocalBounds } from './realisticModels';
 
 const round3 = (n: number): number => Number((Number.isFinite(n) ? n : 0).toFixed(3));
@@ -330,6 +330,7 @@ export function buildAiProjectSceneContext(
     }
 
     const subParts = obj ? collectNamedSubParts(obj) : [];
+    const sockets = obj ? listAvailableObjectSockets(obj) : [];
     const keyframes = summarizeKeyframes(n);
     const childrenNames = childrenByParentId.get(n.id);
 
@@ -339,8 +340,13 @@ export function buildAiProjectSceneContext(
       kind: n.kind,
       assetKey: n.assetKey,
       ...(n.parentId
-        ? { parentId: n.parentId, parentName: nodeNameById.get(n.parentId) }
+        ? {
+            parentId: n.parentId,
+            parentName: nodeNameById.get(n.parentId),
+            ...(n.parentSocket ? { parentSocket: n.parentSocket } : {}),
+          }
         : {}),
+      ...(sockets.length > 0 ? { sockets } : {}),
       ...(childrenNames && childrenNames.length > 0 ? { childrenNames } : {}),
       ...(n.lookAtTargetId
         ? {

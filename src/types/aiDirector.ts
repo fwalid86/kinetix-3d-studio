@@ -7,6 +7,7 @@ import {
   EditSubMode,
   EnvironmentPreset,
   GeometryNodesGraphConfig,
+  ObjectSocketId,
   MeshOperationId,
   ProceduralTextureId,
   SceneEffectsConfig,
@@ -190,6 +191,7 @@ export interface AiSpawnObjectSpec {
   name: string;
   assetKey?: string;
   parentName?: string;
+  parentSocket?: ObjectSocketId;
   pivotOffset?: Vec3Tuple;
   pivotAnchor?: PivotAnchorMode;
   lookAtTargetName?: string;
@@ -236,6 +238,7 @@ export interface AiUpdateObjectSpec {
   targetSelected?: boolean;
   name?: string;
   parentName?: string;
+  parentSocket?: ObjectSocketId;
   pivotOffset?: Vec3Tuple;
   pivotAnchor?: PivotAnchorMode;
   lookAtTargetName?: string;
@@ -408,6 +411,8 @@ export interface AiSceneContextNode {
   assetKey: string;
   parentId?: string;
   parentName?: string;
+  parentSocket?: ObjectSocketId;
+  sockets?: string[];
   childrenNames?: string[];
   lookAtTargetId?: string;
   lookAtTargetName?: string;

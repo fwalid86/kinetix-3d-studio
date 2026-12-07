@@ -402,6 +402,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                           { id: 'point', label: 'Menunjuk' },
                           { id: 'celebrate', label: 'Selebrasi' },
                           { id: 'think', label: 'Berpikir' },
+                          { id: 'work', label: 'Bekerja' },
                         ] as Array<{ id: CharacterActionId; label: string }>
                       ).map((act) => {
                         const active = (selectedNode.characterAction ?? 'none') === act.id;

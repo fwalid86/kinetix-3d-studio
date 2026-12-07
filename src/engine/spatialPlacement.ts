@@ -446,3 +446,449 @@ export function remapNodeForParentChange(
   return { ...baseTf, keyframes: remappedKeyframes };
 }
 
+export type UniversalAnchorName =
+  | 'top'
+  | 'bottom'
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'center'
+  | 'top_front'
+  | 'top_back'
+  | 'bottom_front'
+  | 'bottom_back';
+
+const UNIVERSAL_ANCHOR_SET = new Set<string>([
+  'top',
+  'bottom',
+  'front',
+  'back',
+  'left',
+  'right',
+  'center',
+  'top_front',
+  'top_back',
+  'bottom_front',
+  'bottom_back',
+]);
+
+function pickBoundsAnchorPoint(
+  min: Vec3Tuple,
+  max: Vec3Tuple,
+  center: Vec3Tuple,
+  anchor: string
+): Vec3Tuple {
+  switch (anchor) {
+    case 'top':
+      return [center[0], max[1], center[2]];
+    case 'bottom':
+      return [center[0], min[1], center[2]];
+    case 'front':
+      return [center[0], center[1], max[2]];
+    case 'back':
+      return [center[0], center[1], min[2]];
+    case 'left':
+      return [min[0], center[1], center[2]];
+    case 'right':
+      return [max[0], center[1], center[2]];
+    case 'top_front':
+      return [center[0], max[1], max[2]];
+    case 'top_back':
+      return [center[0], max[1], min[2]];
+    case 'bottom_front':
+      return [center[0], min[1], max[2]];
+    case 'bottom_back':
+      return [center[0], min[1], min[2]];
+    case 'center':
+    default:
+      return [center[0], center[1], center[2]];
+  }
+}
+
+function getAnchorOutwardNormal(anchor: string): Vec3Tuple {
+  switch (anchor) {
+    case 'top':
+      return [0, 1, 0];
+    case 'bottom':
+      return [0, -1, 0];
+    case 'front':
+      return [0, 0, 1];
+    case 'back':
+      return [0, 0, -1];
+    case 'left':
+      return [-1, 0, 0];
+    case 'right':
+      return [1, 0, 0];
+    case 'top_front':
+      return [0, 0.7071, 0.7071];
+    case 'top_back':
+      return [0, 0.7071, -0.7071];
+    case 'bottom_front':
+      return [0, -0.7071, 0.7071];
+    case 'bottom_back':
+      return [0, -0.7071, -0.7071];
+    default:
+      return [0, 0, 0];
+  }
+}
+
+/**
+ * Computes an anchor point in `parentRoot`'s local space using only its intrinsic geometry
+ * (skipping helper meshes and auto-socket subtrees so attached props never shift the socket).
+ */
+export function computeUniversalSocketLocalPoint(
+  parentRoot: THREE.Object3D,
+  anchor: string
+): Vec3Tuple {
+  parentRoot.updateWorldMatrix(true, true);
+  const invParent = new THREE.Matrix4().copy(parentRoot.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+  const meshBox = new THREE.Box3();
+  const totalBox = new THREE.Box3();
+  let hasGeometry = false;
+
+  const walk = (cur: THREE.Object3D, isRoot: boolean) => {
+    if (!isRoot) {
+      if (!cur.visible) return;
+      if (cur.userData?.isAutoSocket) return;
+    }
+    const m = cur as THREE.Mesh;
+    if (m.isMesh && !m.userData?.isHelperMesh && m.geometry) {
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+      if (m.geometry.boundingBox) {
+        relMat.multiplyMatrices(invParent, m.matrixWorld);
+        meshBox.copy(m.geometry.boundingBox).applyMatrix4(relMat);
+        if (!meshBox.isEmpty()) {
+          totalBox.union(meshBox);
+          hasGeometry = true;
+        }
+      }
+    }
+    for (const ch of cur.children) {
+      walk(ch, false);
+    }
+  };
+  walk(parentRoot, true);
+
+  if (!hasGeometry || totalBox.isEmpty()) {
+    return [0, 0, 0];
+  }
+  const c = new THREE.Vector3();
+  totalBox.getCenter(c);
+  return pickBoundsAnchorPoint(
+    [round3(totalBox.min.x), round3(totalBox.min.y), round3(totalBox.min.z)],
+    [round3(totalBox.max.x), round3(totalBox.max.y), round3(totalBox.max.z)],
+    [round3(c.x), round3(c.y), round3(c.z)],
+    anchor.toLowerCase()
+  );
+}
+
+/**
+ * Registers or updates a named custom attachment socket on ANY Three.js object.
+ */
+export function registerObjectSocket(
+  parentRoot: THREE.Object3D,
+  socketName: string,
+  localPos: Vec3Tuple,
+  localRot: Vec3Tuple = [0, 0, 0]
+): THREE.Group {
+  const store = (parentRoot.userData.customSockets ??= {}) as Record<string, THREE.Group>;
+  let sock = store[socketName];
+  if (!sock) {
+    sock = new THREE.Group();
+    sock.name = `socket_${socketName}`;
+    store[socketName] = sock;
+  }
+  sock.userData.isAutoSocket = false;
+  sock.userData.isCustomSocket = true;
+  if (sock.parent !== parentRoot) {
+    parentRoot.add(sock);
+  }
+  sock.position.set(localPos[0], localPos[1], localPos[2]);
+  sock.rotation.set(localRot[0], localRot[1], localRot[2]);
+  sock.updateMatrixWorld(true);
+  return sock;
+}
+
+/**
+ * Resolves an attachment socket on ANY object in priority order:
+ * 1. Humanoid rig sockets (`handR`, `handL`, `head`, `back`, `chest`)
+ * 2. Explicitly registered `userData.customSockets[socketName]` or cached auto-socket
+ * 3. Named child sub-part / joint inside `parentRoot`
+ * 4. Universal bounding-box anchor (`top`, `bottom`, `front`, `back`, `left`, `right`, `center`, ...)
+ */
+export function resolveObjectSocketGroup(
+  parentRoot: THREE.Object3D,
+  socketName: string
+): THREE.Object3D | undefined {
+  if (!socketName || typeof socketName !== 'string') return undefined;
+  const trimmed = socketName.trim();
+  if (!trimmed) return undefined;
+
+  const humanRig = parentRoot.userData?.humanRig as
+    | { sockets?: Record<string, THREE.Group> }
+    | undefined;
+  if (humanRig?.sockets?.[trimmed]) {
+    return humanRig.sockets[trimmed];
+  }
+
+  const customSockets = parentRoot.userData?.customSockets as
+    | Record<string, THREE.Group>
+    | undefined;
+  const existingCustom = customSockets?.[trimmed];
+  if (existingCustom) {
+    if (existingCustom.parent !== parentRoot) {
+      parentRoot.add(existingCustom);
+    }
+    if (existingCustom.userData?.isAutoSocket) {
+      const pt = computeUniversalSocketLocalPoint(parentRoot, trimmed.toLowerCase());
+      existingCustom.position.set(pt[0], pt[1], pt[2]);
+      existingCustom.updateMatrixWorld(true);
+    }
+    return existingCustom;
+  }
+
+  // Search named sub-parts/joints inside parentRoot (exact then normalized)
+  const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, '');
+  const targetNorm = norm(trimmed);
+  let exactMatch: THREE.Object3D | undefined;
+  let fuzzyMatch: THREE.Object3D | undefined;
+
+  const searchSubPart = (cur: THREE.Object3D, isRoot: boolean) => {
+    if (exactMatch) return;
+    if (!isRoot) {
+      if (cur.userData?.isHelperMesh || cur.userData?.isAutoSocket) return;
+      if (cur.name === trimmed) {
+        exactMatch = cur;
+        return;
+      }
+      if (!fuzzyMatch && cur.name && norm(cur.name) === targetNorm) {
+        fuzzyMatch = cur;
+      }
+    }
+    for (const ch of cur.children) {
+      searchSubPart(ch, false);
+      if (exactMatch) return;
+    }
+  };
+  searchSubPart(parentRoot, true);
+  if (exactMatch || fuzzyMatch) {
+    return exactMatch ?? fuzzyMatch;
+  }
+
+  // Universal geometric anchor socket for ANY object
+  const lower = trimmed.toLowerCase();
+  if (UNIVERSAL_ANCHOR_SET.has(lower)) {
+    const pt = computeUniversalSocketLocalPoint(parentRoot, lower);
+    const store = (parentRoot.userData.customSockets ??= {}) as Record<string, THREE.Group>;
+    const autoSock = new THREE.Group();
+    autoSock.name = `socket_${lower}`;
+    autoSock.userData.isAutoSocket = true;
+    autoSock.position.set(pt[0], pt[1], pt[2]);
+    parentRoot.add(autoSock);
+    autoSock.updateMatrixWorld(true);
+    store[trimmed] = autoSock;
+    return autoSock;
+  }
+
+  return undefined;
+}
+
+export function listAvailableObjectSockets(parentRoot: THREE.Object3D): string[] {
+  const names = new Set<string>();
+  const humanRig = parentRoot.userData?.humanRig as
+    | { sockets?: Record<string, THREE.Group> }
+    | undefined;
+  if (humanRig?.sockets) {
+    for (const k of Object.keys(humanRig.sockets)) names.add(k);
+  }
+  const customSockets = parentRoot.userData?.customSockets as
+    | Record<string, THREE.Group>
+    | undefined;
+  if (customSockets) {
+    for (const [k, grp] of Object.entries(customSockets)) {
+      if (!grp?.userData?.isAutoSocket) names.add(k);
+    }
+  }
+  return Array.from(names);
+}
+
+/**
+ * Moves `obj` in world space so `obj`'s anchor (`top|bottom|front|back|left|right|center|...`)
+ * snaps flush against `target`'s anchor (+ outward gap + optional world offset).
+ */
+export function connectObjectAnchors(
+  obj: THREE.Object3D,
+  target: THREE.Object3D,
+  objAnchor: UniversalAnchorName | string = 'bottom',
+  targetAnchor: UniversalAnchorName | string = 'top',
+  gap = 0,
+  offset: Vec3Tuple = [0, 0, 0]
+): Vec3Tuple {
+  const objB = computeObjectWorldBounds(obj);
+  const tgtB = computeObjectWorldBounds(target);
+  const objPt = pickBoundsAnchorPoint(objB.min, objB.max, objB.center, String(objAnchor).toLowerCase());
+  const tgtPt = pickBoundsAnchorPoint(tgtB.min, tgtB.max, tgtB.center, String(targetAnchor).toLowerCase());
+  const n = getAnchorOutwardNormal(String(targetAnchor).toLowerCase());
+  const g = Number.isFinite(gap) ? gap : 0;
+  const offX = Number.isFinite(offset[0]) ? offset[0] : 0;
+  const offY = Number.isFinite(offset[1]) ? offset[1] : 0;
+  const offZ = Number.isFinite(offset[2]) ? offset[2] : 0;
+
+  return translateObjectByWorldDelta(obj, [
+    tgtPt[0] + n[0] * g + offX - objPt[0],
+    tgtPt[1] + n[1] * g + offY - objPt[1],
+    tgtPt[2] + n[2] * g + offZ - objPt[2],
+  ]);
+}
+
+export interface SpatialDiagnosticIssue {
+  severity: 'warn' | 'info';
+  code: 'detached_child' | 'floating_root' | 'sunk_below_floor' | 'empty_scene';
+  nodeId?: string;
+  nodeName?: string;
+  message: string;
+}
+
+const FLYING_OR_ELEVATED_RE =
+  /awan|cloud|sun|matahari|moon|bulan|star|bintang|drone|pesawat|helikopter|heli|burung|bird|lamp|lampu|light|cam|kamera|callout|counter|banner|title|judul|text|teks|balon|roket|rocket|planet|ufo|butterfly|kupu|sign|papan/i;
+
+const GROUND_OR_TERRAIN_RE =
+  /terrain|tanah|ground|floor|lantai|water|air|sea|laut|ocean|river|sungai|oasis|pond|kolam|road|jalan|sand|pasir|grass|rumput|stage_plinth|world_terrain/i;
+
+/**
+ * Inspects live Three.js bounding boxes & parent-child hierarchy across ALL object types
+ * (vehicles, machines, architecture, furniture, robots, animals, props, AND humans)
+ * to catch disconnected parts, floating roots, or floor-sinking objects right after build.
+ */
+export function runSpatialIntegrityDiagnostics(
+  nodes: SceneNodeMeta[],
+  getObject: (id: string) => THREE.Object3D | undefined
+): SpatialDiagnosticIssue[] {
+  if (nodes.length === 0) {
+    return [{ severity: 'info', code: 'empty_scene', message: 'Scene kosong (0 objek).' }];
+  }
+
+  const issues: SpatialDiagnosticIssue[] = [];
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+  const boxDistance = (a: ObjectWorldBoundsResult, b: ObjectWorldBoundsResult): number => {
+    const dx = Math.max(0, a.min[0] - b.max[0], b.min[0] - a.max[0]);
+    const dy = Math.max(0, a.min[1] - b.max[1], b.min[1] - a.max[1]);
+    const dz = Math.max(0, a.min[2] - b.max[2], b.min[2] - a.max[2]);
+    return Math.hypot(dx, dy, dz);
+  };
+
+  const hasPositionKeyframes = (node: SceneNodeMeta): boolean =>
+    node.keyframes.some((k) => Array.isArray(k.position));
+
+  for (const node of nodes) {
+    if (!node.visible || node.kind === 'camera' || node.kind === 'light') continue;
+    const obj = getObject(node.id);
+    if (!obj) continue;
+
+    const b = computeObjectWorldBounds(obj);
+    if (!b.hasGeometry) continue;
+
+    // 1. Check parent-child attachment gap for ANY child object (meshes, sub-assemblies, child groups)
+    if (node.parentId) {
+      const parentNode = nodeById.get(node.parentId);
+      const parentObj = getObject(node.parentId);
+      if (parentNode && parentObj && !hasPositionKeyframes(node)) {
+        const siblings = nodes.filter(
+          (other) =>
+            other.id !== node.id &&
+            other.parentId === node.parentId &&
+            other.kind !== 'camera' &&
+            other.kind !== 'light' &&
+            other.visible
+        );
+        let minGap = Infinity;
+        for (const sib of siblings) {
+          const sibObj = getObject(sib.id);
+          if (!sibObj) continue;
+          const sb = computeObjectWorldBounds(sibObj);
+          if (!sb.hasGeometry) continue;
+          minGap = Math.min(minGap, boxDistance(b, sb));
+        }
+        // Measure distance to target socket (if attached via socket) or parent world pivot origin
+        const socketTarget = node.parentSocket
+          ? resolveObjectSocketGroup(parentObj, node.parentSocket)
+          : undefined;
+        const anchorObj = socketTarget ?? parentObj;
+        const anchorOrigin = new THREE.Vector3();
+        anchorObj.updateWorldMatrix(true, false);
+        anchorObj.getWorldPosition(anchorOrigin);
+        const dxO = Math.max(0, b.min[0] - anchorOrigin.x, anchorOrigin.x - b.max[0]);
+        const dyO = Math.max(0, b.min[1] - anchorOrigin.y, anchorOrigin.y - b.max[1]);
+        const dzO = Math.max(0, b.min[2] - anchorOrigin.z, anchorOrigin.z - b.max[2]);
+        const gapToAnchorOrigin = Math.hypot(dxO, dyO, dzO);
+
+        // If parent has intrinsic geometry of its own (e.g. a house/car/table), check direct parent bounds too
+        let gapToParentSelf = Infinity;
+        if (!socketTarget) {
+          const pb = computeObjectWorldBounds(parentObj);
+          if (pb.hasGeometry && siblings.length === 0) {
+            gapToParentSelf = boxDistance(b, pb);
+          }
+        }
+
+        const effectiveGap = node.parentSocket
+          ? gapToAnchorOrigin
+          : Math.min(minGap, gapToAnchorOrigin, gapToParentSelf);
+
+        const maxDim = Math.max(b.size[0], b.size[1], b.size[2], 0.4);
+        const maxAllowedGap = node.parentSocket ? 0.4 : Math.max(0.16, Math.min(0.28, maxDim * 0.35));
+
+        if (Number.isFinite(effectiveGap) && effectiveGap > maxAllowedGap) {
+          issues.push({
+            severity: 'warn',
+            code: 'detached_child',
+            nodeId: node.id,
+            nodeName: node.name,
+            message: `Bagian "${node.name}" (anak dari "${parentNode.name}"${
+              node.parentSocket ? `, socket "${node.parentSocket}"` : ''
+            }) berjarak ~${effectiveGap.toFixed(2)}m dari induk/bagian terdekat — kemungkinan terlepas.`,
+          });
+        }
+      }
+    }
+
+    // 2. Check root objects floating unexpectedly above floor Y=0 or sunk below floor
+    if (
+      !node.parentId &&
+      !hasPositionKeyframes(node) &&
+      node.kind !== 'shape2d' &&
+      !GROUND_OR_TERRAIN_RE.test(node.name) &&
+      !GROUND_OR_TERRAIN_RE.test(node.assetKey)
+    ) {
+      if (
+        b.min[1] > 0.25 &&
+        !FLYING_OR_ELEVATED_RE.test(node.name) &&
+        !FLYING_OR_ELEVATED_RE.test(node.assetKey)
+      ) {
+        issues.push({
+          severity: 'warn',
+          code: 'floating_root',
+          nodeId: node.id,
+          nodeName: node.name,
+          message: `Objek "${node.name}" melayang dengan dasar minY=${b.min[1].toFixed(2)}m di atas lantai.`,
+        });
+      } else if (b.max[1] < -0.05 || b.min[1] < -0.6) {
+        issues.push({
+          severity: 'warn',
+          code: 'sunk_below_floor',
+          nodeId: node.id,
+          nodeName: node.name,
+          message: `Objek "${node.name}" terperosok di bawah lantai (minY=${b.min[1].toFixed(2)}m, maxY=${b.max[1].toFixed(2)}m).`,
+        });
+      }
+    }
+  }
+
+  return issues.slice(0, 12);
+}
+
+
+

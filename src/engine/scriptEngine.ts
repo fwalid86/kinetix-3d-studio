@@ -11,6 +11,7 @@ import {
   EditSubMode,
   EnvironmentPreset,
   FlowArrow3DConfig,
+  ObjectSocketId,
   Keyframe,
   PieChart3DConfig,
   PieChart3DSlice,
@@ -68,14 +69,23 @@ import {
   PivotAnchorMode,
 } from '../types/aiDirector';
 import {
+  UniversalAnchorName,
   alignObjectToTarget,
   computeObjectWorldBounds,
+  connectObjectAnchors,
+  listAvailableObjectSockets,
   placeObjectOnFloor,
   placeObjectOnSurface,
   placeObjectRelativeTo,
+  registerObjectSocket,
   remapNodeForParentChange,
   setObjectWorldPosition,
 } from './spatialPlacement';
+import {
+  TwoBoneIkResult,
+  aimObjectAxisAtWorld,
+  solveTwoBoneIK,
+} from './ikRigging';
 import {
   Point2D,
   SketchBuildMode,
@@ -147,6 +157,7 @@ export interface ScriptAddOptions {
   visible?: boolean;
   locked?: boolean;
   parent?: string | ScriptNodeHandle | null;
+  parentSocket?: ObjectSocketId;
   lookAtTarget?: string | ScriptNodeHandle | null;
   pivotOffset?: Vec3Tuple;
   pivotAnchor?: PivotAnchorMode;
@@ -253,7 +264,41 @@ export interface ScriptNodeHandle {
   applyMaterialPreset: (preset: MaterialPresetId) => ScriptNodeHandle;
   setVisible: (visible: boolean) => ScriptNodeHandle;
   setLocked: (locked: boolean) => ScriptNodeHandle;
-  setParent: (parent: string | ScriptNodeHandle | null, preserveWorld?: boolean) => ScriptNodeHandle;
+  setParent: (
+    parent: string | ScriptNodeHandle | null,
+    preserveWorld?: boolean,
+    socket?: ObjectSocketId
+  ) => ScriptNodeHandle;
+  addSocket: (
+    socketName: string,
+    localPosition: Vec3Tuple,
+    localRotation?: Vec3Tuple
+  ) => ScriptNodeHandle;
+  getSockets: () => string[];
+  connectTo: (
+    target: string | ScriptNodeHandle,
+    myAnchor?: UniversalAnchorName | string,
+    targetAnchor?: UniversalAnchorName | string,
+    gap?: number,
+    offset?: Vec3Tuple
+  ) => ScriptNodeHandle;
+  attachToSocket: (
+    target: string | ScriptNodeHandle,
+    socket: ObjectSocketId,
+    localOffset?: Vec3Tuple,
+    localRotation?: Vec3Tuple
+  ) => ScriptNodeHandle;
+  attachToHand: (
+    humanTarget: string | ScriptNodeHandle,
+    side?: 'right' | 'left',
+    localOffset?: Vec3Tuple,
+    localRotation?: Vec3Tuple
+  ) => ScriptNodeHandle;
+  aimAtWorld: (
+    targetWorldPos: Vec3Tuple,
+    localForwardAxis?: Vec3Tuple,
+    opts?: { keyframeTime?: number; easing?: EasingType }
+  ) => ScriptNodeHandle;
   setLookAt: (target: string | ScriptNodeHandle | null) => ScriptNodeHandle;
   shiftPivot: (mode: PivotAnchorMode | Vec3Tuple) => ScriptNodeHandle;
   setAction: (action: CharacterActionId, speed?: number) => ScriptNodeHandle;
@@ -301,7 +346,8 @@ export interface ScriptHostContext {
   setObjectParent: (
     childId: string,
     parentId: string | null,
-    preserveWorld?: boolean
+    preserveWorld?: boolean,
+    socket?: ObjectSocketId
   ) => { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple } | null;
   shiftObjectPivotToWorld: (
     id: string,
@@ -871,6 +917,9 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: "obj.paintFill('#hex') / obj.paintStroke(u0,v0,u1,v1, { color, radius, mode }) / obj.paintReset()", desc: 'Lukis langsung ke tekstur UV objek' },
   { sig: 'obj.applyGeometryNodes(cfgOrPreset)', desc: 'Terapkan graph Geometry Nodes ke mesh objek ini' },
   { sig: 'obj.setLookAt(targetOrNull) / obj.shiftPivot("top"|"bottom"|"center"|"left"|"right"|"front"|"back"|[x,y,z])', desc: 'Arahkan (+Z) menatap target & pindah engsel/pivot' },
+  { sig: "obj.connectTo(target, myAnchor?, targetAnchor?, gap?, offset?)", desc: 'Tempelkan sisi/titik jangkar (top/bottom/front/back/left/right) objek ini ke objek lain tanpa celah' },
+  { sig: "obj.addSocket(name, localPos, localRot?) / obj.attachToSocket(target, socket, offset?, rot?) / obj.attachToHand(human, 'right'|'left', offset?, rot?)", desc: 'Buat socket kustom & tempelkan anak ke socket objek manapun (top/bottom/front/handR/nama sub-part)' },
+  { sig: 'kx.solveIK(upperJoint, lowerJoint, endOrLen, targetWorld, poleHint?, opts?) / obj.aimAtWorld(targetWorld, fwdAxis?, opts?)', desc: 'Hitung rotasi sendi 2-tulang (lengan robot/ekskavator/kaki/manusia) & arahkan prop tepat ke target' },
   { sig: "obj.keyframe(t, { position, deltaPosition, rotation, deltaRotation, scale, ... }) / obj.moveBy(t, [dx,dy,dz], opts?)", desc: 'Sisipkan keyframe transform/delta relatif, material & kurva Cubic-Bezier' },
   { sig: "obj.applyMotionPreset('turntable'|'hover_float'|'bounce_pop'|'pendulum'|'orbit_path', dur?)", desc: 'Generate keyframe preset gerak otomatis' },
   { sig: 'kx.get(idOrName) / kx.list() / kx.selected() / kx.remove(target) / kx.removeAll(name)', desc: 'Cari, pilih, dan hapus objek di scene' },
@@ -1275,7 +1324,7 @@ export function executeStudioScript(
         if (node) node.locked = Boolean(locked);
         return handle;
       },
-      setParent(parent, preserveWorld = true) {
+      setParent(parent, preserveWorld = true, socket) {
         const raw = resolveId(parent);
         const pid = raw ? (findNode(raw)?.id ?? raw) : null;
         const node = workingNodes.find((n) => n.id === id);
@@ -1284,19 +1333,96 @@ export function executeStudioScript(
         oldParentObj?.updateWorldMatrix(true, false);
         const oldParentWorld = oldParentObj ? oldParentObj.matrixWorld.clone() : new THREE.Matrix4();
 
-        const tf = host.setObjectParent(id, pid, preserveWorld);
+        const resolvedSocket = pid ? socket : undefined;
+        const tf = host.setObjectParent(id, pid, preserveWorld, resolvedSocket);
         node.parentId = pid ?? undefined;
+        node.parentSocket = resolvedSocket;
         if (tf) {
           node.position = tf.position;
           node.rotation = tf.rotation;
           node.scale = tf.scale;
         }
-        if (preserveWorld && node.keyframes.length > 0) {
+        if (preserveWorld && !resolvedSocket && node.keyframes.length > 0) {
           const newParentObj = pid ? host.getObject(pid) : host.getObject(id)?.parent;
           newParentObj?.updateWorldMatrix(true, false);
           const newParentWorld = newParentObj ? newParentObj.matrixWorld.clone() : new THREE.Matrix4();
           const remapped = remapNodeForParentChange(node, oldParentWorld, newParentWorld);
           node.keyframes = remapped.keyframes;
+        }
+        return handle;
+      },
+      addSocket(socketName, localPosition, localRotation = [0, 0, 0]) {
+        const obj = host.getObject(id);
+        if (obj && typeof socketName === 'string' && socketName.trim()) {
+          registerObjectSocket(
+            obj,
+            socketName.trim(),
+            toVec3(localPosition, [0, 0, 0]),
+            toVec3(localRotation, [0, 0, 0])
+          );
+        }
+        return handle;
+      },
+      getSockets() {
+        const obj = host.getObject(id);
+        return obj ? listAvailableObjectSockets(obj) : [];
+      },
+      connectTo(target, myAnchor = 'bottom', targetAnchor = 'top', gap = 0, offset = [0, 0, 0]) {
+        const obj = host.getObject(id);
+        const rawTid = resolveId(target);
+        const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
+        const tgtObj = tid ? host.getObject(tid) : undefined;
+        if (!obj || !tgtObj || tid === id) return handle;
+        const prevLive = captureObjLocal(obj);
+        const nextLocal = connectObjectAnchors(
+          obj,
+          tgtObj,
+          myAnchor,
+          targetAnchor,
+          gap,
+          toVec3(offset, [0, 0, 0])
+        );
+        applyPositionWithKeyframeShift(id, nextLocal, prevLive);
+        return handle;
+      },
+      attachToSocket(target, socket, localOffset = [0, 0, 0], localRotation = [0, 0, 0]) {
+        const raw = resolveId(target);
+        const pid = raw ? (findNode(raw)?.id ?? raw) : null;
+        const node = workingNodes.find((n) => n.id === id);
+        if (!node || !pid || pid === id) return handle;
+        const off = toVec3(localOffset, [0, 0, 0]);
+        const rot = toVec3(localRotation, [0, 0, 0]);
+        host.setObjectParent(id, pid, false, socket);
+        node.parentId = pid;
+        node.parentSocket = socket;
+        node.position = off;
+        node.rotation = rot;
+        const obj = host.getObject(id);
+        if (obj) {
+          obj.position.set(off[0], off[1], off[2]);
+          obj.rotation.set(rot[0], rot[1], rot[2]);
+          obj.updateWorldMatrix(true, true);
+        }
+        return handle;
+      },
+      attachToHand(humanTarget, side = 'right', localOffset = [0, 0, 0], localRotation = [0, 0, 0]) {
+        const socket: ObjectSocketId = side === 'left' ? 'handL' : 'handR';
+        return handle.attachToSocket(humanTarget, socket, localOffset, localRotation);
+      },
+      aimAtWorld(targetWorldPos, localForwardAxis = [0, 0, 1], opts = {}) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node || !obj) return handle;
+        const target = toVec3(targetWorldPos, [0, 0, 0]);
+        const fwd = toVec3(localForwardAxis, [0, 0, 1]);
+        const solvedRot = aimObjectAxisAtWorld(obj, target, fwd);
+        if (typeof opts.keyframeTime === 'number' && Number.isFinite(opts.keyframeTime)) {
+          upsertKeyframe(id, opts.keyframeTime, {
+            rotation: solvedRot,
+            easing: opts.easing ?? 'easeInOut',
+          });
+        } else {
+          node.rotation = solvedRot;
         }
         return handle;
       },
@@ -1703,13 +1829,14 @@ export function executeStudioScript(
       const rawPid = resolveId(opts.parent);
       const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
       if (pid && pid !== id) {
-        const useWorldPos = Boolean(opts.worldPosition && !opts.localPosition);
+        const useWorldPos = Boolean(opts.worldPosition && !opts.localPosition && !opts.parentSocket);
         if (useWorldPos && opts.worldPosition) {
           const wp = toVec3(opts.worldPosition, pos);
           built.object.position.set(wp[0], wp[1], wp[2]);
         }
-        const tf = host.setObjectParent(id, pid, useWorldPos);
+        const tf = host.setObjectParent(id, pid, useWorldPos, opts.parentSocket);
         node.parentId = pid;
+        if (opts.parentSocket) node.parentSocket = opts.parentSocket;
         if (tf) {
           node.position = tf.position;
           node.rotation = tf.rotation;
@@ -1849,7 +1976,7 @@ export function executeStudioScript(
       if (clonedMeta.kind === 'light') host.syncLightProps(newObj, clonedMeta);
       host.registerObject(newId, newObj);
       if (mappedParentId) {
-        host.setObjectParent(newId, mappedParentId, false);
+        host.setObjectParent(newId, mappedParentId, false, clonedMeta.parentSocket);
       }
       workingNodes.push(clonedMeta);
       createdCount += 1;
@@ -1988,13 +2115,14 @@ export function executeStudioScript(
       const rawPid = resolveId(opts.parent);
       const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
       if (pid && pid !== id) {
-        const useWorldPos = Boolean(opts.worldPosition && !opts.localPosition);
+        const useWorldPos = Boolean(opts.worldPosition && !opts.localPosition && !opts.parentSocket);
         if (useWorldPos && opts.worldPosition) {
           const wp = toVec3(opts.worldPosition, pos);
           mesh.position.set(wp[0], wp[1], wp[2]);
         }
-        const tf = host.setObjectParent(id, pid, useWorldPos);
+        const tf = host.setObjectParent(id, pid, useWorldPos, opts.parentSocket);
         node.parentId = pid;
+        if (opts.parentSocket) node.parentSocket = opts.parentSocket;
         if (tf) {
           node.position = tf.position;
           node.rotation = tf.rotation;
@@ -2465,6 +2593,84 @@ export function executeStudioScript(
 
       workingSelected = [jointId];
       return makeHandle(jointId);
+    },
+    solveIK(
+      upperJointTarget: string | ScriptNodeHandle,
+      lowerJointTarget: string | ScriptNodeHandle,
+      endOrLength: string | ScriptNodeHandle | number,
+      targetWorldPos: Vec3Tuple,
+      poleWorldHint?: Vec3Tuple,
+      opts: { keyframeTime?: number; easing?: EasingType } = {}
+    ): TwoBoneIkResult {
+      const upperRaw = resolveId(upperJointTarget);
+      const lowerRaw = resolveId(lowerJointTarget);
+      const upperId = upperRaw ? (findNode(upperRaw)?.id ?? upperRaw) : null;
+      const lowerId = lowerRaw ? (findNode(lowerRaw)?.id ?? lowerRaw) : null;
+      const upperObj = upperId ? host.getObject(upperId) : undefined;
+      const lowerObj = lowerId ? host.getObject(lowerId) : undefined;
+      const upperNode = upperId ? workingNodes.find((n) => n.id === upperId) : undefined;
+      const lowerNode = lowerId ? workingNodes.find((n) => n.id === lowerId) : undefined;
+
+      if (!upperObj || !lowerObj || !upperNode || !lowerNode) {
+        return {
+          ok: false,
+          upperRotation: [0, 0, 0],
+          lowerRotation: [0, 0, 0],
+          endWorldPosition: toVec3(targetWorldPos, [0, 0, 0]),
+          targetError: 0,
+        };
+      }
+
+      let resolvedEnd: THREE.Object3D | number = 0.28;
+      if (typeof endOrLength === 'number') {
+        resolvedEnd = endOrLength;
+      } else {
+        const endRaw = resolveId(endOrLength);
+        const endId = endRaw ? (findNode(endRaw)?.id ?? endRaw) : null;
+        const endObj = endId ? host.getObject(endId) : undefined;
+        if (endObj) resolvedEnd = endObj;
+      }
+
+      const target = toVec3(targetWorldPos, [0, 0, 0]);
+      const pole = poleWorldHint ? toVec3(poleWorldHint, [0, 0, -1]) : undefined;
+      const res = solveTwoBoneIK(upperObj, lowerObj, resolvedEnd, target, pole);
+
+      if (res.ok) {
+        if (typeof opts.keyframeTime === 'number' && Number.isFinite(opts.keyframeTime)) {
+          const easing = opts.easing ?? 'easeInOut';
+          upsertKeyframe(upperNode.id, opts.keyframeTime, {
+            rotation: res.upperRotation,
+            easing,
+          });
+          upsertKeyframe(lowerNode.id, opts.keyframeTime, {
+            rotation: res.lowerRotation,
+            easing,
+          });
+        } else {
+          upperNode.rotation = res.upperRotation;
+          lowerNode.rotation = res.lowerRotation;
+        }
+      }
+      return res;
+    },
+    addSocket(
+      target: string | ScriptNodeHandle,
+      socketName: string,
+      localPosition: Vec3Tuple,
+      localRotation: Vec3Tuple = [0, 0, 0]
+    ) {
+      const raw = resolveId(target);
+      const tid = raw ? (findNode(raw)?.id ?? raw) : null;
+      const obj = tid ? host.getObject(tid) : undefined;
+      if (obj && typeof socketName === 'string' && socketName.trim()) {
+        registerObjectSocket(
+          obj,
+          socketName.trim(),
+          toVec3(localPosition, [0, 0, 0]),
+          toVec3(localRotation, [0, 0, 0])
+        );
+      }
+      return tid ? makeHandle(tid) : null;
     },
     group: createGroup,
     ungroup(groupTarget: string | ScriptNodeHandle) {
