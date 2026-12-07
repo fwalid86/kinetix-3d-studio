@@ -1,6 +1,35 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles, X, Send, Trash2, Loader2, Wand2, AlertCircle, FilePlus2, PlusCircle, Code2, Zap, RotateCcw } from 'lucide-react';
-import { AiActionScope, AiChatMessage, AiGenerationStyle } from '../types/aiDirector';
+import {
+  Sparkles,
+  X,
+  Send,
+  Trash2,
+  Loader2,
+  Wand2,
+  AlertCircle,
+  FilePlus2,
+  PlusCircle,
+  Code2,
+  Zap,
+  RotateCcw,
+  Terminal,
+  Search,
+  ChevronUp,
+  ChevronDown,
+  Pencil,
+  CornerDownLeft,
+} from 'lucide-react';
+import {
+  AiActionScope,
+  AiChatMessage,
+  AiGenerationStyle,
+  AiPromptHistoryEntry,
+} from '../types/aiDirector';
+import {
+  clearAiPromptHistory,
+  loadAiPromptHistory,
+  saveAiPromptHistoryEntry,
+} from '../engine/aiDirectorClient';
 
 interface AiDirectorModalProps {
   open: boolean;
@@ -12,7 +41,13 @@ interface AiDirectorModalProps {
   generationStyle: AiGenerationStyle;
   onChangeGenerationStyle: (style: AiGenerationStyle) => void;
   onSendPrompt: (prompt: string, scopeOverride?: AiActionScope) => Promise<void>;
-  onRetryMessage?: (messageId: string, prompt: string, scope?: AiActionScope) => Promise<void>;
+  onRetryMessage?: (
+    messageId: string,
+    prompt: string,
+    scope?: AiActionScope,
+    style?: AiGenerationStyle,
+    nextAttempt?: number
+  ) => Promise<void>;
   onClearHistory: () => void;
   sceneNodeCount: number;
   selectedNodeName: string | null;
@@ -57,6 +92,37 @@ const QUICK_PROMPTS: Array<{ label: string; badge: string; scope: AiActionScope;
   },
 ];
 
+function renderHighlightedText(text: string, query: string): React.ReactNode {
+  const q = query.trim();
+  if (!q) return text;
+  const lowerText = text.toLowerCase();
+  const lowerQuery = q.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  let matchIdx = lowerText.indexOf(lowerQuery, cursor);
+  let key = 0;
+
+  while (matchIdx !== -1) {
+    if (matchIdx > cursor) {
+      parts.push(text.slice(cursor, matchIdx));
+    }
+    parts.push(
+      <mark
+        key={`m-${key++}`}
+        className="bg-amber-500/35 text-amber-200 rounded px-0.5 font-semibold"
+      >
+        {text.slice(matchIdx, matchIdx + q.length)}
+      </mark>
+    );
+    cursor = matchIdx + q.length;
+    matchIdx = lowerText.indexOf(lowerQuery, cursor);
+  }
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor));
+  }
+  return parts;
+}
+
 export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   open,
   onClose,
@@ -73,35 +139,96 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   selectedNodeName,
 }) => {
   const [input, setInput] = useState('');
+  const [terminalHistory, setTerminalHistory] = useState<AiPromptHistoryEntry[]>(() =>
+    loadAiPromptHistory()
+  );
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
+  const [activeSearchFilter, setActiveSearchFilter] = useState('');
+  const [historyMissHint, setHistoryMissHint] = useState<string | null>(null);
+  const [historySearchOpen, setHistorySearchOpen] = useState(false);
+  const [historySearchQuery, setHistorySearchQuery] = useState('');
+  const [paletteIndex, setPaletteIndex] = useState<number>(0);
+
   const draftInputRef = useRef('');
+  const searchQueryRef = useRef('');
   const browsingHistoryRef = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const paletteInputRef = useRef<HTMLInputElement>(null);
+  const paletteListRef = useRef<HTMLDivElement>(null);
 
-  const promptHistory = useMemo(() => {
-    const out: string[] = [];
+  // Sync user messages from active conversation into persistent terminal history
+  useEffect(() => {
+    let latest = loadAiPromptHistory();
+    let changed = false;
     for (const m of messages) {
       if (m.role !== 'user') continue;
-      const t = m.text.trim();
-      if (!t) continue;
-      if (out[out.length - 1] !== t) {
-        out.push(t);
+      const clean = m.text.trim();
+      if (!clean) continue;
+      if (!latest.some((entry) => entry.text === clean)) {
+        latest = saveAiPromptHistoryEntry(clean, actionScope, m.timestamp);
+        changed = true;
       }
     }
-    return out;
-  }, [messages]);
+    if (changed) {
+      setTerminalHistory(latest);
+    }
+  }, [messages, actionScope]);
+
+  const getFilteredHistory = (query: string): AiPromptHistoryEntry[] => {
+    const q = query.trim().toLowerCase();
+    if (!q) return terminalHistory;
+    return terminalHistory.filter((entry) => entry.text.toLowerCase().includes(q));
+  };
+
+  const activeBrowsingMatches = useMemo(() => {
+    const q = activeSearchFilter.trim().toLowerCase();
+    if (!q) return terminalHistory;
+    return terminalHistory.filter((entry) => entry.text.toLowerCase().includes(q));
+  }, [terminalHistory, activeSearchFilter]);
+
+  const paletteMatches = useMemo(() => {
+    const q = historySearchQuery.trim().toLowerCase();
+    if (!q) return terminalHistory;
+    return terminalHistory.filter((entry) => entry.text.toLowerCase().includes(q));
+  }, [terminalHistory, historySearchQuery]);
+
+  // Keep palette selection at the newest matching item when query changes or opened
+  useEffect(() => {
+    if (historySearchOpen) {
+      setPaletteIndex(Math.max(0, paletteMatches.length - 1));
+    }
+  }, [historySearchOpen, paletteMatches.length, historySearchQuery]);
+
+  // Auto-scroll highlighted palette row into view
+  useEffect(() => {
+    if (!historySearchOpen || !paletteListRef.current) return;
+    const item = paletteListRef.current.querySelector<HTMLElement>(
+      `[data-history-idx="${paletteIndex}"]`
+    );
+    item?.scrollIntoView({ block: 'nearest' });
+  }, [historySearchOpen, paletteIndex]);
 
   useEffect(() => {
-    if (promptHistory.length === 0) {
+    if (historySearchOpen) {
+      window.setTimeout(() => paletteInputRef.current?.focus(), 20);
+    }
+  }, [historySearchOpen]);
+
+  useEffect(() => {
+    if (terminalHistory.length === 0) {
       setHistoryIndex(null);
+      setActiveSearchFilter('');
+      searchQueryRef.current = '';
       browsingHistoryRef.current = false;
     }
-  }, [promptHistory.length]);
+  }, [terminalHistory.length]);
 
   useEffect(() => {
     if (open) {
       window.setTimeout(() => textareaRef.current?.focus(), 60);
+    } else {
+      setHistorySearchOpen(false);
     }
   }, [open]);
 
@@ -111,23 +238,47 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
     }
   }, [messages, loading, open]);
 
+  useEffect(() => {
+    if (!historyMissHint) return;
+    const t = window.setTimeout(() => setHistoryMissHint(null), 2200);
+    return () => window.clearTimeout(t);
+  }, [historyMissHint]);
+
+  const latestErrorInfo = useMemo(() => {
+    if (messages.length === 0) return null;
+    const lastIdx = messages.length - 1;
+    const last = messages[lastIdx];
+    if (!last?.error) return null;
+    let fallbackPrompt = '';
+    for (let j = lastIdx - 1; j >= 0; j--) {
+      if (messages[j].role === 'user') {
+        fallbackPrompt = messages[j].text;
+        break;
+      }
+    }
+    const prompt = (last.retryPrompt || fallbackPrompt).trim();
+    if (!prompt) return null;
+    return {
+      message: last,
+      prompt,
+    };
+  }, [messages]);
+
   if (!open) return null;
 
-  const submit = async (text?: string, scopeOverride?: AiActionScope) => {
-    const q = (text ?? input).trim();
-    if (!q || loading) return;
-    if (!text) {
-      setInput('');
-      setHistoryIndex(null);
-      draftInputRef.current = '';
-      browsingHistoryRef.current = false;
-    }
-    await onSendPrompt(q, scopeOverride);
+  const resetHistoryBrowsing = () => {
+    setHistoryIndex(null);
+    setActiveSearchFilter('');
+    searchQueryRef.current = '';
+    browsingHistoryRef.current = false;
+    setHistoryMissHint(null);
   };
 
-  const applyHistoryEntry = (nextIndex: number | null, nextText: string) => {
+  const applyHistoryEntry = (nextIndex: number | null, nextText: string, filterQuery = '') => {
     setHistoryIndex(nextIndex);
+    setActiveSearchFilter(nextIndex !== null ? filterQuery : '');
     setInput(nextText);
+    setHistoryMissHint(null);
     browsingHistoryRef.current = nextIndex !== null;
     window.requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -137,9 +288,121 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
     });
   };
 
+  const submit = async (text?: string, scopeOverride?: AiActionScope) => {
+    const q = (text ?? input).trim();
+    if (!q || loading) return;
+    const effectiveScope = scopeOverride ?? actionScope;
+    const updatedHistory = saveAiPromptHistoryEntry(q, effectiveScope);
+    setTerminalHistory(updatedHistory);
+    setHistorySearchOpen(false);
+    if (!text) {
+      setInput('');
+      draftInputRef.current = '';
+      resetHistoryBrowsing();
+    }
+    await onSendPrompt(q, scopeOverride);
+  };
+
+  const triggerRetry = async (
+    msg: AiChatMessage,
+    retryText: string
+  ) => {
+    if (loading || !retryText) return;
+    const updatedHistory = saveAiPromptHistoryEntry(retryText, msg.retryScope ?? actionScope);
+    setTerminalHistory(updatedHistory);
+    if (onRetryMessage) {
+      await onRetryMessage(
+        msg.id,
+        retryText,
+        msg.retryScope,
+        msg.retryStyle,
+        (msg.retryAttempt ?? 1) + 1
+      );
+    } else {
+      await submit(retryText, msg.retryScope);
+    }
+  };
+
+  const stepHistory = (direction: 'up' | 'down') => {
+    if (terminalHistory.length === 0) return;
+
+    if (direction === 'up') {
+      const query = browsingHistoryRef.current ? searchQueryRef.current : input.trim();
+      const matches = getFilteredHistory(query);
+      if (matches.length === 0) {
+        if (query) {
+          setHistoryMissHint(`Tidak ada riwayat cocok dengan "${query}"`);
+        }
+        return;
+      }
+      if (historyIndex === null) {
+        draftInputRef.current = input;
+        searchQueryRef.current = query;
+        const idx = matches.length - 1;
+        applyHistoryEntry(idx, matches[idx].text, query);
+      } else if (historyIndex > 0) {
+        const idx = historyIndex - 1;
+        applyHistoryEntry(idx, matches[idx].text, searchQueryRef.current);
+      }
+      return;
+    }
+
+    if (historyIndex !== null) {
+      const matches = getFilteredHistory(searchQueryRef.current);
+      if (historyIndex < matches.length - 1) {
+        const idx = historyIndex + 1;
+        applyHistoryEntry(idx, matches[idx].text, searchQueryRef.current);
+      } else {
+        const draft = draftInputRef.current;
+        searchQueryRef.current = '';
+        applyHistoryEntry(null, draft, '');
+      }
+    }
+  };
+
+  const openHistoryPalette = () => {
+    if (historySearchOpen) {
+      setHistorySearchOpen(false);
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+      return;
+    }
+    setHistorySearchQuery(browsingHistoryRef.current ? searchQueryRef.current : input.trim());
+    setHistorySearchOpen(true);
+  };
+
+  const pickPaletteEntry = (entry: AiPromptHistoryEntry, sendImmediately = false) => {
+    setHistorySearchOpen(false);
+    resetHistoryBrowsing();
+    if (sendImmediately) {
+      void submit(entry.text, entry.scope);
+      return;
+    }
+    setInput(entry.text);
+    draftInputRef.current = entry.text;
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(entry.text.length, entry.text.length);
+    });
+  };
+
   return (
     <aside
       aria-label="AI Studio Director"
+      onKeyDown={(e) => {
+        if (e.altKey && (e.key === 'r' || e.key === 'R') && latestErrorInfo && !loading) {
+          e.preventDefault();
+          e.stopPropagation();
+          void triggerRetry(latestErrorInfo.message, latestErrorInfo.prompt);
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+          e.preventDefault();
+          e.stopPropagation();
+          openHistoryPalette();
+        }
+      }}
       className="fixed top-[88px] right-4 bottom-4 w-[390px] max-w-[calc(100vw-2rem)] z-40 rounded-xl bg-[#12161f] border border-amber-500/35 shadow-2xl flex flex-col overflow-hidden"
     >
       {/* Header */}
@@ -157,12 +420,27 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {terminalHistory.length > 0 && (
+            <button
+              type="button"
+              onClick={openHistoryPalette}
+              title="Cari Riwayat Prompt Terminal (Ctrl+R)"
+              className={`px-2 py-1 rounded-md text-[10px] font-medium flex items-center gap-1 transition-colors ${
+                historySearchOpen
+                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                  : 'hover:bg-white/10 text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              <Terminal className="w-3 h-3" />
+              <span>Riwayat</span>
+            </button>
+          )}
           {messages.length > 0 && (
             <button
               type="button"
               onClick={onClearHistory}
               disabled={loading}
-              title="Bersihkan Riwayat Chat"
+              title="Bersihkan Percakapan Aktif"
               className="p-1.5 rounded-md hover:bg-white/10 text-slate-400 hover:text-slate-200 disabled:opacity-40"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -253,25 +531,46 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                   }`}
                 >
                   {msg.error && (
-                    <div className="flex items-center gap-1.5 font-semibold text-red-300 mb-1">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                      Gagal memproses
+                    <div className="flex items-center justify-between gap-2 font-semibold text-red-300 mb-1">
+                      <span className="flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        Gagal memproses
+                      </span>
+                      {(msg.retryAttempt ?? 1) > 1 && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-red-500/20 border border-red-400/30 text-red-200">
+                          Percobaan #{msg.retryAttempt}
+                        </span>
+                      )}
                     </div>
                   )}
                   {msg.text}
                   {msg.error && retryText && (
-                    <div className="mt-2 pt-2 border-t border-red-500/25 flex items-center justify-end">
+                    <div className="mt-2 pt-2 border-t border-red-500/25 flex items-center justify-end gap-1.5">
                       <button
                         type="button"
                         disabled={loading}
                         onClick={() => {
-                          if (onRetryMessage) {
-                            onRetryMessage(msg.id, retryText, msg.retryScope);
-                          } else {
-                            submit(retryText, msg.retryScope);
-                          }
+                          resetHistoryBrowsing();
+                          setInput(retryText);
+                          draftInputRef.current = retryText;
+                          window.requestAnimationFrame(() => {
+                            const el = textareaRef.current;
+                            if (!el) return;
+                            el.focus();
+                            el.setSelectionRange(retryText.length, retryText.length);
+                          });
                         }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/20 hover:bg-red-500/35 border border-red-400/40 text-[11px] font-semibold text-red-100 disabled:opacity-40 transition-colors"
+                        title="Muat kembali prompt ke kolom input untuk diedit"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/15 text-[11px] font-medium text-slate-200 disabled:opacity-40 transition-colors"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => triggerRetry(msg, retryText)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/25 hover:bg-red-500/40 border border-red-400/45 text-[11px] font-semibold text-red-100 disabled:opacity-40 transition-colors"
                       >
                         <RotateCcw className="w-3 h-3" />
                         Coba Lagi
@@ -298,6 +597,165 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
           </div>
         )}
       </div>
+
+      {/* Terminal History Search Popover (Ctrl+R) */}
+      {historySearchOpen && (
+        <div className="mx-3 mb-2 rounded-lg bg-[#0b0e14] border border-amber-500/40 shadow-xl overflow-hidden flex flex-col max-h-[230px] shrink-0">
+          <div className="px-2.5 py-1.5 bg-[#151a25] border-b border-white/10 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[10px] font-mono text-amber-300 font-semibold">
+              <Terminal className="w-3 h-3 shrink-0" />
+              <span>reverse-i-search</span>
+              <span className="text-slate-400 font-normal">
+                ({paletteMatches.length}/{terminalHistory.length})
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              {terminalHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearAiPromptHistory();
+                    setTerminalHistory([]);
+                    setHistorySearchQuery('');
+                    resetHistoryBrowsing();
+                  }}
+                  title="Hapus semua riwayat prompt tersimpan"
+                  className="px-1.5 py-0.5 rounded text-[10px] text-slate-400 hover:text-red-300 hover:bg-red-500/10"
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setHistorySearchOpen(false);
+                  window.requestAnimationFrame(() => textareaRef.current?.focus());
+                }}
+                title="Tutup Pencarian Riwayat (Esc)"
+                className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={paletteListRef}
+            className="flex-1 overflow-y-auto p-1.5 space-y-1 text-[11px]"
+          >
+            {paletteMatches.length === 0 ? (
+              <div className="py-4 text-center text-[11px] text-slate-500">
+                {terminalHistory.length === 0
+                  ? 'Belum ada riwayat prompt tersimpan.'
+                  : `Tidak ada riwayat cocok dengan "${historySearchQuery}"`}
+              </div>
+            ) : (
+              paletteMatches.map((entry, idx) => {
+                const active = idx === paletteIndex;
+                return (
+                  <div
+                    key={`${entry.timestamp}-${idx}`}
+                    data-history-idx={idx}
+                    onMouseEnter={() => setPaletteIndex(idx)}
+                    onClick={() => pickPaletteEntry(entry, false)}
+                    onDoubleClick={() => pickPaletteEntry(entry, true)}
+                    className={`group flex items-start justify-between gap-2 px-2 py-1.5 rounded-md cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-amber-500/20 border border-amber-400/45 text-slate-100'
+                        : 'border border-transparent text-slate-300 hover:bg-white/5'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 leading-snug break-words">
+                      <span className="text-[10px] font-mono text-amber-400/80 mr-1.5">$</span>
+                      {renderHighlightedText(entry.text, historySearchQuery)}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                      {entry.scope && entry.scope !== 'auto' && (
+                        <span
+                          className={`text-[9px] px-1 py-0.5 rounded font-medium ${
+                            entry.scope === 'new_project'
+                              ? 'bg-amber-500/15 text-amber-300'
+                              : 'bg-emerald-500/15 text-emerald-300'
+                          }`}
+                        >
+                          {entry.scope === 'new_project' ? 'Baru' : 'Edit'}
+                        </span>
+                      )}
+                      {active && (
+                        <CornerDownLeft className="w-3 h-3 text-amber-300" />
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="px-2 py-1.5 bg-[#12161f] border-t border-white/10 flex items-center gap-1.5">
+            <Search className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <input
+              ref={paletteInputRef}
+              type="text"
+              value={historySearchQuery}
+              onChange={(e) => setHistorySearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (paletteMatches.length > 0) {
+                    setPaletteIndex((prev) => Math.max(0, prev - 1));
+                  }
+                  return;
+                }
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (paletteMatches.length > 0) {
+                    setPaletteIndex((prev) => Math.min(paletteMatches.length - 1, prev + 1));
+                  }
+                  return;
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const chosen = paletteMatches[paletteIndex];
+                  if (chosen) {
+                    pickPaletteEntry(chosen, e.ctrlKey || e.metaKey);
+                  }
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setHistorySearchOpen(false);
+                  window.requestAnimationFrame(() => textareaRef.current?.focus());
+                }
+              }}
+              placeholder="Ketik kata kunci riwayat... (↑↓ pilih · Enter pakai)"
+              className="flex-1 bg-transparent text-[11px] font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Quick Retry Bar when latest AI response failed */}
+      {latestErrorInfo && !loading && (
+        <div className="mx-3 mb-1.5 px-2.5 py-1.5 rounded-lg bg-red-950/70 border border-red-500/35 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 text-[10px] text-red-200">
+            <AlertCircle className="w-3.5 h-3.5 text-red-300 shrink-0" />
+            <span className="truncate">Respons terakhir gagal. Coba kirim ulang?</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => triggerRetry(latestErrorInfo.message, latestErrorInfo.prompt)}
+            title="Ulangi permintaan terakhir (Alt+R)"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-red-500/25 hover:bg-red-500/40 border border-red-400/45 text-[10px] font-semibold text-red-100 shrink-0 transition-colors"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Coba Lagi
+          </button>
+        </div>
+      )}
 
       {/* Input Composer */}
       <form
@@ -372,6 +830,60 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
           })}
         </div>
 
+        {/* Active Terminal History Browsing Status Strip */}
+        {(historyIndex !== null || historyMissHint) && (
+          <div className="px-2 py-1 rounded-md bg-[#0d1017] border border-amber-500/30 flex items-center justify-between gap-2 text-[10px] font-mono">
+            {historyMissHint ? (
+              <span className="text-amber-300 truncate">{historyMissHint}</span>
+            ) : (
+              <>
+                <div className="flex items-center gap-1.5 min-w-0 text-amber-300">
+                  <Terminal className="w-3 h-3 shrink-0" />
+                  <span className="shrink-0">
+                    Riwayat [{(historyIndex ?? 0) + 1}/{activeBrowsingMatches.length}]
+                  </span>
+                  {activeSearchFilter && (
+                    <span className="text-slate-400 truncate">
+                      · Filter: &quot;{activeSearchFilter}&quot;
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => stepHistory('up')}
+                    disabled={(historyIndex ?? 0) <= 0}
+                    title="Riwayat lebih lama (↑)"
+                    className="p-0.5 rounded hover:bg-white/10 text-slate-300 disabled:opacity-30"
+                  >
+                    <ChevronUp className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepHistory('down')}
+                    title="Riwayat lebih baru / kembali ke draf (↓)"
+                    className="p-0.5 rounded hover:bg-white/10 text-slate-300"
+                  >
+                    <ChevronDown className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const draft = draftInputRef.current;
+                      searchQueryRef.current = '';
+                      applyHistoryEntry(null, draft, '');
+                    }}
+                    title="Batalkan riwayat (Esc)"
+                    className="px-1 rounded hover:bg-white/10 text-slate-400 hover:text-slate-200"
+                  >
+                    Esc
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         <div className="flex items-end gap-2">
           <textarea
             ref={textareaRef}
@@ -381,14 +893,21 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
             onChange={(e) => {
               setInput(e.target.value);
               if (historyIndex !== null) {
-                setHistoryIndex(null);
+                resetHistoryBrowsing();
               }
-              browsingHistoryRef.current = false;
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 submit();
+                return;
+              }
+              if (e.key === 'Escape' && historyIndex !== null) {
+                e.preventDefault();
+                e.stopPropagation();
+                const draft = draftInputRef.current;
+                searchQueryRef.current = '';
+                applyHistoryEntry(null, draft, '');
                 return;
               }
               if (
@@ -397,7 +916,7 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                 !e.altKey &&
                 !e.ctrlKey &&
                 !e.metaKey &&
-                promptHistory.length > 0
+                terminalHistory.length > 0
               ) {
                 const el = e.currentTarget;
                 const onFirstLine =
@@ -406,14 +925,7 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                 if (input === '' || browsingHistoryRef.current || onFirstLine) {
                   e.preventDefault();
                   e.stopPropagation();
-                  if (historyIndex === null) {
-                    draftInputRef.current = input;
-                    const idx = promptHistory.length - 1;
-                    applyHistoryEntry(idx, promptHistory[idx]);
-                  } else if (historyIndex > 0) {
-                    const idx = historyIndex - 1;
-                    applyHistoryEntry(idx, promptHistory[idx]);
-                  }
+                  stepHistory('up');
                 }
                 return;
               }
@@ -432,21 +944,16 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                 if (browsingHistoryRef.current || onLastLine) {
                   e.preventDefault();
                   e.stopPropagation();
-                  if (historyIndex < promptHistory.length - 1) {
-                    const idx = historyIndex + 1;
-                    applyHistoryEntry(idx, promptHistory[idx]);
-                  } else {
-                    applyHistoryEntry(null, draftInputRef.current);
-                  }
+                  stepHistory('down');
                 }
               }
             }}
             placeholder={
               actionScope === 'new_project'
-                ? 'Jelaskan project baru yang ingin dibuat AI...'
+                ? 'Jelaskan project baru... (ketik kata kunci + ↑ cari riwayat)'
                 : actionScope === 'current_project'
-                ? 'Tambah, edit, atau hapus objek di scene yang sedang terbuka...'
-                : 'Buat project baru, tambah, edit, atau hapus objek di scene aktif...'
+                ? 'Tambah, edit, atau hapus objek... (ketik + ↑ cari riwayat)'
+                : 'Buat/edit scene... (↑↓ riwayat terminal, Ctrl+R cari)'
             }
             className="flex-1 resize-none px-3 py-2 rounded-lg bg-[#0d1017] border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500 disabled:opacity-50"
           />
@@ -459,9 +966,9 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           </button>
         </div>
-        <div className="text-[10px] text-slate-500 flex items-center justify-between">
-          <span>Enter kirim · Shift+Enter baris baru · ↑↓ riwayat</span>
-          <span>
+        <div className="text-[10px] text-slate-500 flex items-center justify-between gap-2">
+          <span className="truncate">Enter kirim · ↑↓ cari riwayat · Ctrl+R daftar</span>
+          <span className="shrink-0">
             {actionScope === 'new_project'
               ? 'Project lama otomatis disimpan'
               : actionScope === 'current_project'

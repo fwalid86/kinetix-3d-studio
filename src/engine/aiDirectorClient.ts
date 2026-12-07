@@ -504,6 +504,63 @@ export function buildObjectFromAiSpec(
   };
 }
 
+const AI_PROMPT_HISTORY_KEY = 'kinetix_ai_prompt_history_v1';
+const AI_PROMPT_HISTORY_LIMIT = 100;
+const AI_REQUEST_TIMEOUT_MS = 90000;
+
+export interface StoredAiPromptHistoryEntry {
+  text: string;
+  timestamp: number;
+  scope?: AiActionScope;
+}
+
+export function loadAiPromptHistory(): StoredAiPromptHistoryEntry[] {
+  try {
+    const raw = window.localStorage.getItem(AI_PROMPT_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is StoredAiPromptHistoryEntry =>
+          Boolean(item) &&
+          typeof item.text === 'string' &&
+          item.text.trim().length > 0 &&
+          typeof item.timestamp === 'number'
+      )
+      .slice(-AI_PROMPT_HISTORY_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+export function saveAiPromptHistoryEntry(
+  text: string,
+  scope?: AiActionScope,
+  timestamp = Date.now()
+): StoredAiPromptHistoryEntry[] {
+  const clean = text.trim();
+  if (!clean) return loadAiPromptHistory();
+  const prev = loadAiPromptHistory().filter((entry) => entry.text.trim() !== clean);
+  const next = [...prev, { text: clean, timestamp, ...(scope ? { scope } : {}) }].slice(
+    -AI_PROMPT_HISTORY_LIMIT
+  );
+  try {
+    window.localStorage.setItem(AI_PROMPT_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return next;
+}
+
+export function clearAiPromptHistory(): void {
+  try {
+    window.localStorage.removeItem(AI_PROMPT_HISTORY_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export async function requestAiScenePlan(
   prompt: string,
   sceneContext: AiSceneContext,
@@ -511,27 +568,43 @@ export async function requestAiScenePlan(
   actionScope: AiActionScope = 'auto',
   generationStyle: AiGenerationStyle = 'auto'
 ): Promise<AiScenePlan> {
-  const res = await fetch('/api/ai/director', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      prompt,
-      sceneContext,
-      actionScope,
-      generationStyle,
-      history: history
-        .filter((m) => !m.error)
-        .slice(-6)
-        .map((m) => ({ role: m.role, text: m.text })),
-    }),
-  });
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS);
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `Permintaan AI gagal (HTTP ${res.status}).`);
+  try {
+    const res = await fetch('/api/ai/director', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        prompt,
+        sceneContext,
+        actionScope,
+        generationStyle,
+        history: history
+          .filter((m) => !m.error)
+          .slice(-6)
+          .map((m) => ({ role: m.role, text: m.text })),
+      }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Permintaan AI gagal (HTTP ${res.status}).`);
+    }
+    if (!data?.plan || typeof data.plan !== 'object') {
+      throw new Error('Format respons AI tidak valid.');
+    }
+    return data.plan as AiScenePlan;
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Permintaan AI timeout (melebihi 90 detik). Klik Coba Lagi untuk mengulang.');
+    }
+    if (err instanceof TypeError && /fetch|network/i.test(err.message)) {
+      throw new Error('Koneksi ke server AI gagal atau terputus. Periksa koneksi lalu klik Coba Lagi.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
   }
-  if (!data?.plan || typeof data.plan !== 'object') {
-    throw new Error('Format respons AI tidak valid.');
-  }
-  return data.plan as AiScenePlan;
 }

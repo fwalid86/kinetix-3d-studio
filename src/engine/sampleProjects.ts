@@ -1,20 +1,29 @@
 import {
+  BlenderWorkspaceId,
   Callout3DConfig,
   CharacterActionId,
+  CompositingConfig,
   Counter3DConfig,
   EnvironmentPreset,
   Keyframe,
   SceneNodeMeta,
   ScreenPreviewId,
+  SculptBrushMode,
   StudioMaterialConfig,
   SubtitleCue,
   Vec3Tuple,
 } from '../types/studio';
 import { DEFAULT_MATERIAL_CONFIG } from './realisticModels';
 import { worldTerrainHeightAt } from './worldModels';
+import { UvProjectionMode } from './uvEditorEngine';
+import type { BuiltinSfxId, ProceduralBgmStyle } from './proceduralSfx';
 
 export type SampleProjectId =
   | 'explainer_sumur_air_tanah'
+  | 'uv_mapping_showcase'
+  | 'compositing_neon_showcase'
+  | 'sculpting_clay_showcase'
+  | 'audio_voiceover_showcase'
   | 'parallax_layers_showcase'
   | 'reels_timeline_sejarah'
   | 'reels_3_fakta'
@@ -29,6 +38,32 @@ export type SampleProjectId =
   | 'mech_crane_flythrough'
   | 'rig_boneka_pengamat'
   | 'custom_project';
+
+export interface SampleProjectUvEditSpec {
+  projection?: UvProjectionMode;
+  packIslands?: boolean;
+  fitUnitSquare?: boolean;
+  rotateDeg?: number;
+  scale?: [number, number];
+  offset?: [number, number];
+}
+
+export interface SampleProjectSculptStrokeSpec {
+  mode: SculptBrushMode;
+  point: Vec3Tuple;
+  normal: Vec3Tuple;
+  radius: number;
+  strength: number;
+  mirrorX?: boolean;
+  repeat?: number;
+}
+
+export interface SampleProjectSculptEditSpec {
+  subdivide?: number;
+  noise?: { amplitude: number; frequency: number };
+  smooth?: { factor: number; iterations?: number };
+  strokes?: SampleProjectSculptStrokeSpec[];
+}
 
 export interface SampleProjectItemSpec {
   refId?: string;
@@ -50,7 +85,31 @@ export interface SampleProjectItemSpec {
   customCallout?: Callout3DConfig;
   customCounter?: Counter3DConfig;
   materialOverride?: Partial<StudioMaterialConfig>;
+  uvEdits?: SampleProjectUvEditSpec;
+  sculptEdits?: SampleProjectSculptEditSpec;
   keyframes: Array<Omit<Keyframe, 'id'>>;
+}
+
+export interface SampleProjectAudioPreset {
+  bgm?: {
+    style: ProceduralBgmStyle;
+    name?: string;
+    volume?: number;
+    duckLevel?: number;
+  };
+  sfx?: Array<{
+    id: BuiltinSfxId;
+    startTime: number;
+    name?: string;
+    volume?: number;
+  }>;
+  voiceover?: {
+    text: string;
+    voice?: string;
+    startTime?: number;
+    name?: string;
+    volume?: number;
+  };
 }
 
 export interface SampleProjectBlueprint {
@@ -60,6 +119,9 @@ export interface SampleProjectBlueprint {
   duration: number;
   environment?: EnvironmentPreset;
   screenPreview?: ScreenPreviewId;
+  recommendedWorkspace?: BlenderWorkspaceId;
+  compositingConfig?: CompositingConfig;
+  audioPresets?: SampleProjectAudioPreset;
   subtitles?: Array<Omit<SubtitleCue, 'id'>>;
   items: SampleProjectItemSpec[];
 }
@@ -595,6 +657,1032 @@ export const SAMPLE_PROJECTS: SampleProjectBlueprint[] = [
           { time: 8.4, position: [-1.1, 2.8, 10.2], cameraTarget: [0, 2.3, 1.0], cameraFov: 42, easing: 'easeInOut' },
           { time: 10.8, position: [1.3, 5.1, 8.2], cameraTarget: [0.9, 4.2, 1.1], cameraFov: 38, easing: 'easeInOut' },
           { time: 13.5, position: [0.2, 4.2, 12.8], cameraTarget: [0.1, 3.2, 0.5], cameraFov: 44, easing: 'easeOut' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'uv_mapping_showcase',
+    title: 'Showcase UV Editor: 5 Teknik UV Mapping',
+    subtitle: 'Contoh hasil editing UV Editor: Box Project 3×2 + Pack Islands, Proyeksi Silinder Tile 3×2, Rotasi UV 45° Diagonal, Proyeksi Bola Marmer, dan Planar XY + Offset — klik objek lalu buka UV Editor untuk melihat & mengedit UV-nya.',
+    duration: 10,
+    environment: 'studio_dark',
+    subtitles: [
+      { startTime: 0.2, endTime: 2.6, text: '1. Kubus kiri memakai Box Project 3×2 + Pack Islands agar setiap sisi punya UV terpisah.' },
+      { startTime: 2.7, endTime: 5.1, text: '2. Pilar tengah memakai Proyeksi Silinder + Tile 3×2 untuk serat kayu yang presisi.' },
+      { startTime: 5.2, endTime: 7.6, text: '3. Kubus kanan diputar 45° di UV Editor + Tile 2.5×2.5 menghasilkan pola diagonal.' },
+      { startTime: 7.7, endTime: 9.9, text: '4. Klik objek apa saja lalu buka UV Editor untuk menggeser, memutar, atau proyeksi ulang UV!' },
+    ],
+    items: [
+      // Alas pameran studio dengan Planar XZ + Tile 5x3
+      {
+        assetKey: 'box',
+        name: 'Alas Lantai UV Grid (Planar XZ + Tile 5×3)',
+        kind: 'primitive',
+        position: [0, -0.18, -0.8],
+        scale: [7.8, 0.15, 4.8],
+        materialOverride: {
+          color: '#cbd5e1',
+          roughness: 0.55,
+          metalness: 0.25,
+          texturePreset: 'grid_tech',
+        },
+        uvEdits: {
+          projection: 'planar_xz',
+          scale: [5, 3],
+        },
+        locked: true,
+        keyframes: [],
+      },
+
+      // 1. KUBUS KIRI: Box Project (3x2 Atlas) + Pack Islands + Checker
+      {
+        refId: 'uv_box_atlas',
+        assetKey: 'box',
+        name: 'Kubus 1: Box Project + Pack Islands',
+        kind: 'primitive',
+        position: [-2.6, 0, 0.5],
+        scale: [1.15, 1.15, 1.15],
+        materialOverride: {
+          color: '#f8fafc',
+          roughness: 0.32,
+          metalness: 0.1,
+          texturePreset: 'checker',
+        },
+        uvEdits: {
+          projection: 'box',
+          packIslands: true,
+        },
+        keyframes: [
+          { time: 0, position: [-2.6, 0, 0.5], rotation: [0, 0, 0], easing: 'linear' },
+          { time: 5, position: [-2.6, 0.14, 0.5], rotation: [0, Math.PI, 0], easing: 'easeInOut' },
+          { time: 10, position: [-2.6, 0, 0.5], rotation: [0, Math.PI * 2, 0], easing: 'linear' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label: Box Project 3×2',
+        kind: 'shape2d',
+        position: [-2.6, 1.95, 0.5],
+        scale: [0.58, 0.58, 0.58],
+        customCallout: {
+          title: 'BOX PROJECT 3×2',
+          subtitle: '6 sisi terpisah + Pack Islands',
+          accentColor: '#f59e0b',
+          bgColor: '#161b26',
+          textColor: '#fef3c7',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+
+      // 2. PILAR TENGAH: Proyeksi Silinder + Tile 3x2 + Wood Grain
+      {
+        refId: 'uv_cylinder_wood',
+        assetKey: 'cylinder',
+        name: 'Silinder: Proyeksi Silinder + Tile 3×2',
+        kind: 'primitive',
+        position: [0, 0, 0.55],
+        scale: [1.05, 1.15, 1.05],
+        materialOverride: {
+          color: '#e6c39c',
+          roughness: 0.45,
+          metalness: 0.05,
+          texturePreset: 'wood_grain',
+        },
+        uvEdits: {
+          projection: 'cylindrical',
+          scale: [3, 2],
+        },
+        keyframes: [
+          { time: 0, position: [0, 0, 0.55], rotation: [0, 0, 0], easing: 'linear' },
+          { time: 10, position: [0, 0, 0.55], rotation: [0, Math.PI * 2, 0], easing: 'linear' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label: Proyeksi Silinder',
+        kind: 'shape2d',
+        position: [0, 2.1, 0.55],
+        scale: [0.58, 0.58, 0.58],
+        customCallout: {
+          title: 'PROYEKSI SILINDER',
+          subtitle: 'Tile 3×2 · Serat Kayu',
+          accentColor: '#10b981',
+          bgColor: '#0b221a',
+          textColor: '#d1fae5',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+
+      // 3. KUBUS KANAN: UV Rotasi 45° + Tile 2.5x2.5 + Carbon Fiber
+      {
+        refId: 'uv_box_rotated',
+        assetKey: 'box',
+        name: 'Kubus 2: UV Rotasi 45° + Tile 2.5×',
+        kind: 'primitive',
+        position: [2.6, 0, 0.5],
+        scale: [1.15, 1.15, 1.15],
+        materialOverride: {
+          color: '#e2e8f0',
+          roughness: 0.25,
+          metalness: 0.6,
+          clearcoat: 0.5,
+          texturePreset: 'carbon_fiber',
+        },
+        uvEdits: {
+          projection: 'box',
+          rotateDeg: 45,
+          scale: [2.5, 2.5],
+        },
+        keyframes: [
+          { time: 0, position: [2.6, 0, 0.5], rotation: [0, 0, 0], easing: 'linear' },
+          { time: 5, position: [2.6, 0.14, 0.5], rotation: [0, -Math.PI, 0], easing: 'easeInOut' },
+          { time: 10, position: [2.6, 0, 0.5], rotation: [0, -Math.PI * 2, 0], easing: 'linear' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label: UV Rotasi 45°',
+        kind: 'shape2d',
+        position: [2.6, 1.95, 0.5],
+        scale: [0.58, 0.58, 0.58],
+        customCallout: {
+          title: 'ROTASI UV 45°',
+          subtitle: 'Tile 2.5×2.5 · Carbon Fiber',
+          accentColor: '#38bdf8',
+          bgColor: '#0c1f33',
+          textColor: '#e0f2fe',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+
+      // 4. BOLA BELAKANG KIRI: Proyeksi Bola (Spherical) + Tile 2x1 + Marmer
+      {
+        refId: 'uv_sphere_marble',
+        assetKey: 'sphere',
+        name: 'Bola: Proyeksi Spherical + Tile 2×1',
+        kind: 'primitive',
+        position: [-1.45, 0.2, -1.75],
+        scale: [1.05, 1.05, 1.05],
+        materialOverride: {
+          color: '#f8fafc',
+          roughness: 0.18,
+          metalness: 0.1,
+          clearcoat: 0.65,
+          texturePreset: 'marble',
+        },
+        uvEdits: {
+          projection: 'spherical',
+          scale: [2, 1],
+        },
+        keyframes: [
+          { time: 0, position: [-1.45, 0.2, -1.75], rotation: [0, 0, 0], easing: 'easeInOut' },
+          { time: 5, position: [-1.45, 0.42, -1.75], rotation: [0, Math.PI, 0], easing: 'easeInOut' },
+          { time: 10, position: [-1.45, 0.2, -1.75], rotation: [0, Math.PI * 2, 0], easing: 'easeInOut' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label: Proyeksi Bola',
+        kind: 'shape2d',
+        position: [-1.45, 2.15, -1.75],
+        scale: [0.56, 0.56, 0.56],
+        customCallout: {
+          title: 'PROYEKSI BOLA',
+          subtitle: 'Spherical UV · Marmer 2×1',
+          accentColor: '#c084fc',
+          bgColor: '#1f1233',
+          textColor: '#f3e8ff',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+
+      // 5. PAPAN BELAKANG KANAN: Planar XY + Tile 2x2 + Offset (0.25, 0.25)
+      {
+        refId: 'uv_panel_planar',
+        assetKey: 'box',
+        name: 'Papan: Planar XY + Tile 2×2 + Offset',
+        kind: 'primitive',
+        position: [1.45, 0, -1.75],
+        scale: [1.5, 1.25, 0.16],
+        materialOverride: {
+          color: '#f1f5f9',
+          roughness: 0.35,
+          metalness: 0.3,
+          texturePreset: 'brushed_metal',
+        },
+        uvEdits: {
+          projection: 'planar_xy',
+          scale: [2, 2],
+          offset: [0.25, 0.25],
+        },
+        keyframes: [
+          { time: 0, position: [1.45, 0, -1.75], rotation: [0, -0.22, 0], easing: 'easeInOut' },
+          { time: 5, position: [1.45, 0.15, -1.75], rotation: [0, 0.22, 0], easing: 'easeInOut' },
+          { time: 10, position: [1.45, 0, -1.75], rotation: [0, -0.22, 0], easing: 'easeInOut' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label: Planar XY + Offset',
+        kind: 'shape2d',
+        position: [1.45, 2.05, -1.75],
+        scale: [0.56, 0.56, 0.56],
+        customCallout: {
+          title: 'PLANAR XY + OFFSET',
+          subtitle: 'Tile 2×2 · Offset (0.25)',
+          accentColor: '#fb7185',
+          bgColor: '#2c0f19',
+          textColor: '#ffe4e6',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+
+      // Pencahayaan tambahan agar tekstur PBR terlihat tajam
+      {
+        assetKey: 'point_light',
+        name: 'Lampu Fill Depan',
+        kind: 'light',
+        position: [0, 3.6, 3.8],
+        keyframes: [],
+      },
+
+      // Kamera Sinema Showcase UV Editor
+      {
+        assetKey: 'director_camera',
+        name: 'Kamera Showcase UV',
+        kind: 'camera',
+        position: [0, 2.75, 6.9],
+        cameraTarget: [0, 1.05, -0.4],
+        cameraFov: 44,
+        keyframes: [
+          { time: 0, position: [0, 2.75, 6.9], cameraTarget: [0, 1.05, -0.4], cameraFov: 44, easing: 'easeInOut' },
+          { time: 2.5, position: [-3.1, 2.2, 4.9], cameraTarget: [-1.8, 1.0, 0.4], cameraFov: 42, easing: 'easeInOut' },
+          { time: 5.2, position: [0.3, 2.4, 5.2], cameraTarget: [0, 1.1, -0.3], cameraFov: 42, easing: 'easeInOut' },
+          { time: 7.8, position: [3.2, 2.2, 4.8], cameraTarget: [1.6, 1.0, -0.2], cameraFov: 42, easing: 'easeInOut' },
+          { time: 10, position: [0, 2.75, 6.9], cameraTarget: [0, 1.05, -0.4], cameraFov: 44, easing: 'easeInOut' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'compositing_neon_showcase',
+    title: 'Showcase Compositing: Studio Neon & Bloom Sinematik',
+    subtitle: 'Proyek khusus Compositor Nodes: Glare/Bloom 74%, Color Balance (Kontras 1.24 · Saturasi 1.36 · Suhu Sejuk -0.22), Vignette 44% & DOF 34% — otomatis membuka workspace Compositing agar efek node bisa diubah langsung.',
+    duration: 10,
+    environment: 'night_world',
+    recommendedWorkspace: 'compositing',
+    compositingConfig: {
+      enabled: true,
+      bloom: 0.74,
+      exposure: 1.12,
+      contrast: 1.24,
+      saturation: 1.36,
+      temperature: -0.22,
+      vignette: 0.44,
+      dofStrength: 0.34,
+    },
+    subtitles: [
+      { startTime: 0.2, endTime: 2.6, text: '1. Render Layers mengirim citra 3D mentah + Z-Depth ke rantai node Compositor.' },
+      { startTime: 2.7, endTime: 5.1, text: '2. Node Glare / Bloom (74%) memancarkan pendar cahaya pada inti plasma & cincin neon.' },
+      { startTime: 5.2, endTime: 7.6, text: '3. Color Balance mengatur Kontras 1.24, Saturasi 1.36 & Suhu Sejuk (-0.22).' },
+      { startTime: 7.7, endTime: 9.9, text: '4. Lens DOF & Vignette membingkai subjek — geser slider node atau toolbar kiri secara live!' },
+    ],
+    items: [
+      // Panggung utama reflektif gelap untuk memantulkan cahaya neon
+      {
+        assetKey: 'stage_plinth',
+        name: 'Panggung Reflektif Neon',
+        kind: 'realistic',
+        position: [0, 0, 0],
+        scale: [1.65, 1, 1.65],
+        materialOverride: {
+          color: '#0f172a',
+          roughness: 0.16,
+          metalness: 0.86,
+          clearcoat: 0.9,
+          texturePreset: 'grid_tech',
+        },
+        locked: true,
+        keyframes: [],
+      },
+      // Cincin Neon Cyan di dasar panggung
+      {
+        assetKey: 'torus',
+        name: 'Cincin Neon Sirkuit (Cyan)',
+        kind: 'primitive',
+        position: [0, 0.36, 0],
+        rotation: [Math.PI / 2, 0, 0],
+        scale: [2.45, 2.45, 0.45],
+        materialOverride: {
+          color: '#22d3ee',
+          emissive: '#06b6d4',
+          emissiveIntensity: 1.85,
+          roughness: 0.14,
+          metalness: 0.45,
+        },
+        keyframes: [
+          { time: 0, position: [0, 0.36, 0], rotation: [Math.PI / 2, 0, 0], easing: 'linear' },
+          { time: 10, position: [0, 0.36, 0], rotation: [Math.PI / 2, 0, Math.PI * 2], easing: 'linear' },
+        ],
+      },
+      // Hero Inti Energi Plasma (Torus Knot bercahaya Magenta)
+      {
+        refId: 'comp_plasma_core',
+        assetKey: 'torus_knot',
+        name: 'Inti Energi Plasma (Bloom Hero)',
+        kind: 'primitive',
+        position: [0, 1.65, 0],
+        scale: [0.76, 0.76, 0.76],
+        materialOverride: {
+          color: '#f0abfc',
+          emissive: '#d946ef',
+          emissiveIntensity: 1.9,
+          roughness: 0.1,
+          metalness: 0.78,
+          clearcoat: 1.0,
+        },
+        keyframes: [
+          { time: 0, position: [0, 1.6, 0], rotation: [0.18, 0, 0], easing: 'linear' },
+          { time: 5, position: [0, 1.92, 0], rotation: [0.35, Math.PI, 0.25], easing: 'easeInOut' },
+          { time: 10, position: [0, 1.6, 0], rotation: [0.18, Math.PI * 2, 0], easing: 'linear' },
+        ],
+      },
+      // Kristal Inti Amber di pusat plasma
+      {
+        assetKey: 'icosahedron',
+        name: 'Kristal Inti Amber',
+        kind: 'primitive',
+        position: [0, 1.65, 0],
+        scale: [0.42, 0.42, 0.42],
+        materialOverride: {
+          color: '#fde68a',
+          emissive: '#f59e0b',
+          emissiveIntensity: 2.2,
+          roughness: 0.08,
+          metalness: 0.9,
+        },
+        keyframes: [
+          { time: 0, position: [0, 1.6, 0], rotation: [0, 0, 0], scale: [0.4, 0.4, 0.4], easing: 'easeInOut' },
+          { time: 2.5, position: [0, 1.76, 0], rotation: [0.8, -Math.PI * 0.5, 0.4], scale: [0.5, 0.5, 0.5], easing: 'easeInOut' },
+          { time: 5, position: [0, 1.92, 0], rotation: [1.6, -Math.PI, 0.8], scale: [0.4, 0.4, 0.4], easing: 'easeInOut' },
+          { time: 7.5, position: [0, 1.76, 0], rotation: [2.4, -Math.PI * 1.5, 0.4], scale: [0.5, 0.5, 0.5], easing: 'easeInOut' },
+          { time: 10, position: [0, 1.6, 0], rotation: [Math.PI * 2, -Math.PI * 2, 0], scale: [0.4, 0.4, 0.4], easing: 'easeInOut' },
+        ],
+      },
+      // Cincin Orbit Emas Miring
+      {
+        assetKey: 'torus',
+        name: 'Cincin Orbit Emas',
+        kind: 'primitive',
+        position: [0, 1.68, 0],
+        rotation: [0.55, 0.35, 0],
+        scale: [1.62, 1.62, 0.28],
+        materialOverride: {
+          color: '#fef08a',
+          emissive: '#f59e0b',
+          emissiveIntensity: 1.45,
+          roughness: 0.14,
+          metalness: 0.85,
+        },
+        keyframes: [
+          { time: 0, position: [0, 1.68, 0], rotation: [0.55, 0, 0.2], easing: 'linear' },
+          { time: 5, position: [0, 1.82, 0], rotation: [-0.55, Math.PI, -0.2], easing: 'linear' },
+          { time: 10, position: [0, 1.68, 0], rotation: [0.55, Math.PI * 2, 0.2], easing: 'linear' },
+        ],
+      },
+      // Pilar Neon Kiri (Cyan)
+      {
+        assetKey: 'cylinder',
+        name: 'Pilar Neon Kiri (Cyan)',
+        kind: 'primitive',
+        position: [-2.6, 1.15, -1.55],
+        scale: [0.36, 2.3, 0.36],
+        materialOverride: {
+          color: '#67e8f9',
+          emissive: '#06b6d4',
+          emissiveIntensity: 1.6,
+          roughness: 0.2,
+          metalness: 0.5,
+        },
+        keyframes: [],
+      },
+      // Pilar Neon Kanan (Magenta)
+      {
+        assetKey: 'cylinder',
+        name: 'Pilar Neon Kanan (Magenta)',
+        kind: 'primitive',
+        position: [2.6, 1.15, -1.55],
+        scale: [0.36, 2.3, 0.36],
+        materialOverride: {
+          color: '#f5d0fe',
+          emissive: '#d946ef',
+          emissiveIntensity: 1.6,
+          roughness: 0.2,
+          metalness: 0.5,
+        },
+        keyframes: [],
+      },
+      // Drone Patroli Cyber Mengelilingi Inti
+      {
+        assetKey: 'drone_quad',
+        name: 'Drone Patroli Cyber',
+        kind: 'realistic',
+        position: [2.2, 2.2, 1.4],
+        scale: [0.78, 0.78, 0.78],
+        materialOverride: {
+          color: '#38bdf8',
+          emissive: '#0ea5e9',
+          emissiveIntensity: 0.9,
+          roughness: 0.22,
+          metalness: 0.72,
+        },
+        keyframes: [
+          { time: 0, position: [2.35, 2.1, 1.5], rotation: [0.08, -0.7, -0.1], easing: 'easeInOut' },
+          { time: 2.5, position: [-2.1, 2.6, 1.7], rotation: [-0.05, 0.85, 0.12], easing: 'easeInOut' },
+          { time: 5, position: [-2.35, 1.95, -1.5], rotation: [0.06, 2.3, -0.08], easing: 'easeInOut' },
+          { time: 7.5, position: [2.05, 2.45, -1.6], rotation: [-0.06, 3.85, 0.1], easing: 'easeInOut' },
+          { time: 10, position: [2.35, 2.1, 1.5], rotation: [0.08, Math.PI * 2 - 0.7, -0.1], easing: 'easeInOut' },
+        ],
+      },
+      // Lampu Studio Penyeimbang Refleksi
+      {
+        assetKey: 'studio_lamp',
+        name: 'Lampu Studio Refleksi',
+        kind: 'realistic',
+        position: [-3.4, 0, 1.9],
+        rotation: [0, 0.85, 0],
+        scale: [1.05, 1.05, 1.05],
+        keyframes: [],
+      },
+      // Callout Node Compositing 1: Glare / Bloom
+      {
+        assetKey: 'callout_3d',
+        name: 'Info Node: Glare / Bloom',
+        kind: 'shape2d',
+        position: [-2.2, 2.95, -0.4],
+        scale: [0.58, 0.58, 0.58],
+        customCallout: {
+          title: 'GLARE / BLOOM 74%',
+          subtitle: 'Pendar cahaya neon & inti plasma',
+          accentColor: '#f59e0b',
+          bgColor: '#1b1626',
+          textColor: '#fef3c7',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+      // Callout Node Compositing 2: Color Balance + DOF
+      {
+        assetKey: 'callout_3d',
+        name: 'Info Node: Color Balance & DOF',
+        kind: 'shape2d',
+        position: [2.25, 2.85, -0.35],
+        scale: [0.58, 0.58, 0.58],
+        customCallout: {
+          title: 'COLOR BALANCE + DOF',
+          subtitle: 'Kontras 1.24 · Saturasi 1.36 · Vignette 44%',
+          accentColor: '#e879f9',
+          bgColor: '#191329',
+          textColor: '#fae8ff',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+      // Kamera Sinema Compositing
+      {
+        assetKey: 'director_camera',
+        name: 'Kamera Sinema Compositing',
+        kind: 'camera',
+        position: [0, 2.65, 6.8],
+        cameraTarget: [0, 1.55, 0],
+        cameraFov: 44,
+        keyframes: [
+          { time: 0, position: [0.4, 2.65, 6.9], cameraTarget: [0, 1.55, 0], cameraFov: 46, easing: 'easeInOut' },
+          { time: 2.5, position: [-3.6, 2.15, 5.4], cameraTarget: [0, 1.65, 0], cameraFov: 41, easing: 'easeInOut' },
+          { time: 5, position: [0, 1.45, 4.95], cameraTarget: [0, 1.75, 0], cameraFov: 38, easing: 'easeInOut' },
+          { time: 7.5, position: [3.6, 2.35, 5.3], cameraTarget: [0, 1.6, 0], cameraFov: 42, easing: 'easeInOut' },
+          { time: 10, position: [0.4, 2.65, 6.9], cameraTarget: [0, 1.55, 0], cameraFov: 46, easing: 'easeInOut' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'sculpting_clay_showcase',
+    title: 'Showcase Sculpting 3D: Galeri 4 Teknik Kuas',
+    subtitle: 'Contoh hasil Sculpting nyata dengan kuas studio: Karakter Clay (Inflate + Carve Mirror X), Vas Keramik (Carve + Smooth), Batu Karang (Noise + Flatten), dan Patung Abstrak Perunggu — langsung masuk Mode Sculpting untuk melanjutkan pahatan.',
+    duration: 12,
+    environment: 'studio_light',
+    recommendedWorkspace: 'sculpting',
+    subtitles: [
+      { startTime: 0.2, endTime: 3.1, text: '1. Kiri: Patung Karakter Clay dibuat dari Sphere + Subdivide lalu kuas Inflate & Carve dengan Mirror X.' },
+      { startTime: 3.2, endTime: 6.1, text: '2. Tengah: Vas Keramik dipahat memakai Inflate cincin perut, Carve leher & Smooth 2×.' },
+      { startTime: 6.2, endTime: 9.1, text: '3. Kanan: Batu Karang memakai Displace Noise + kuas Flatten & Carve kawah.' },
+      { startTime: 9.2, endTime: 11.9, text: '4. Belakang: Patung Perunggu abstrak — coba pilih kuas di kiri lalu seret di permukaan mesh!' },
+    ],
+    items: [
+      // Alas Pameran Galeri
+      {
+        assetKey: 'box',
+        name: 'Lantai Galeri Patung',
+        kind: 'primitive',
+        position: [0, -0.14, -0.4],
+        scale: [8.4, 0.14, 5.4],
+        materialOverride: {
+          color: '#e2e8f0',
+          roughness: 0.52,
+          metalness: 0.1,
+          texturePreset: 'marble',
+        },
+        locked: true,
+        keyframes: [],
+      },
+      // 4 Pedestal Mini untuk masing-masing hasil sculpting
+      {
+        assetKey: 'cylinder',
+        name: 'Pedestal Karakter Clay',
+        kind: 'primitive',
+        position: [-2.45, 0, 0.7],
+        scale: [1.35, 0.26, 1.35],
+        materialOverride: { color: '#1e293b', roughness: 0.35, metalness: 0.35 },
+        locked: true,
+        keyframes: [],
+      },
+      {
+        assetKey: 'cylinder',
+        name: 'Pedestal Vas Keramik',
+        kind: 'primitive',
+        position: [0, 0, 0.9],
+        scale: [1.35, 0.26, 1.35],
+        materialOverride: { color: '#1e293b', roughness: 0.35, metalness: 0.35 },
+        locked: true,
+        keyframes: [],
+      },
+      {
+        assetKey: 'cylinder',
+        name: 'Pedestal Batu Karang',
+        kind: 'primitive',
+        position: [2.45, 0, 0.7],
+        scale: [1.35, 0.26, 1.35],
+        materialOverride: { color: '#1e293b', roughness: 0.35, metalness: 0.35 },
+        locked: true,
+        keyframes: [],
+      },
+      {
+        assetKey: 'cylinder',
+        name: 'Pedestal Patung Perunggu',
+        kind: 'primitive',
+        position: [0, 0, -1.7],
+        scale: [1.55, 0.32, 1.55],
+        materialOverride: { color: '#0f172a', roughness: 0.28, metalness: 0.45 },
+        locked: true,
+        keyframes: [],
+      },
+
+      // 1. KIRI: Patung Karakter Clay (Subdivide + Inflate/Carve/Flatten Mirror X + Smooth)
+      {
+        refId: 'sculpt_creature_head',
+        assetKey: 'sphere',
+        name: 'Patung 1: Kepala Clay (Mirror X)',
+        kind: 'primitive',
+        position: [-2.45, 0.36, 0.7],
+        scale: [1.0, 1.0, 1.0],
+        materialOverride: {
+          color: '#e07a5f',
+          roughness: 0.44,
+          metalness: 0.04,
+          clearcoat: 0.14,
+        },
+        sculptEdits: {
+          subdivide: 1,
+          strokes: [
+            // Tanduk / Telinga simetris
+            { mode: 'inflate', point: [0.46, 1.28, 0.05], normal: [0.62, 0.78, 0.08], radius: 0.34, strength: 0.12, mirrorX: true, repeat: 4 },
+            // Alis & tulang pipi simetris
+            { mode: 'inflate', point: [0.28, 0.94, 0.66], normal: [0.22, 0.28, 0.93], radius: 0.26, strength: 0.07, mirrorX: true, repeat: 3 },
+            // Rongga mata simetris
+            { mode: 'carve', point: [0.25, 0.80, 0.70], normal: [0.20, 0.05, 0.97], radius: 0.21, strength: 0.09, mirrorX: true, repeat: 3 },
+            // Moncong / hidung depan
+            { mode: 'inflate', point: [0, 0.66, 0.75], normal: [0, -0.05, 1], radius: 0.25, strength: 0.10, mirrorX: false, repeat: 3 },
+            // Cekungan mulut
+            { mode: 'carve', point: [0, 0.43, 0.68], normal: [0, -0.25, 0.95], radius: 0.24, strength: 0.07, mirrorX: false, repeat: 2 },
+            // Pipi terpahat datar simetris
+            { mode: 'flatten', point: [0.68, 0.56, 0.18], normal: [0.9, -0.18, 0.25], radius: 0.38, strength: 0.08, mirrorX: true, repeat: 2 },
+          ],
+          smooth: { factor: 0.28, iterations: 1 },
+        },
+        keyframes: [
+          { time: 0, position: [-2.45, 0.36, 0.7], rotation: [0, 0.25, 0], easing: 'easeInOut' },
+          { time: 6, position: [-2.45, 0.36, 0.7], rotation: [0, -0.45, 0], easing: 'easeInOut' },
+          { time: 12, position: [-2.45, 0.36, 0.7], rotation: [0, 0.25, 0], easing: 'easeInOut' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label: Sculpt Karakter Clay',
+        kind: 'shape2d',
+        position: [-2.45, 2.35, 0.7],
+        scale: [0.56, 0.56, 0.56],
+        customCallout: {
+          title: 'INFLATE + CARVE MIRROR X',
+          subtitle: 'Subdivide 1× · Tanduk, Mata & Moncong',
+          accentColor: '#fb7185',
+          bgColor: '#261218',
+          textColor: '#ffe4e6',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+
+      // 2. TENGAH: Vas Keramik Pahatan (Cylinder + Inflate perut + Carve leher & alur + Smooth)
+      {
+        refId: 'sculpt_vase_carved',
+        assetKey: 'cylinder',
+        name: 'Patung 2: Vas Keramik Pahatan',
+        kind: 'primitive',
+        position: [0, 0.36, 0.9],
+        scale: [0.95, 1.0, 0.95],
+        materialOverride: {
+          color: '#f8fafc',
+          roughness: 0.18,
+          metalness: 0.08,
+          clearcoat: 0.85,
+          texturePreset: 'marble',
+        },
+        sculptEdits: {
+          subdivide: 1,
+          strokes: [
+            // Perut vas mengembung keliling
+            { mode: 'inflate', point: [0.58, 0.52, 0], normal: [1, 0, 0], radius: 0.5, strength: 0.11, mirrorX: true, repeat: 2 },
+            { mode: 'inflate', point: [0, 0.52, 0.58], normal: [0, 0, 1], radius: 0.5, strength: 0.11, mirrorX: false, repeat: 2 },
+            { mode: 'inflate', point: [0, 0.52, -0.58], normal: [0, 0, -1], radius: 0.5, strength: 0.11, mirrorX: false, repeat: 2 },
+            { mode: 'inflate', point: [0.42, 0.52, 0.42], normal: [0.7, 0, 0.7], radius: 0.48, strength: 0.10, mirrorX: true, repeat: 2 },
+            { mode: 'inflate', point: [0.42, 0.52, -0.42], normal: [0.7, 0, -0.7], radius: 0.48, strength: 0.10, mirrorX: true, repeat: 2 },
+            // Leher vas ramping (Carve keliling)
+            { mode: 'carve', point: [0.58, 1.08, 0], normal: [1, 0, 0], radius: 0.46, strength: 0.10, mirrorX: true, repeat: 2 },
+            { mode: 'carve', point: [0, 1.08, 0.58], normal: [0, 0, 1], radius: 0.46, strength: 0.10, mirrorX: false, repeat: 2 },
+            { mode: 'carve', point: [0, 1.08, -0.58], normal: [0, 0, -1], radius: 0.46, strength: 0.10, mirrorX: false, repeat: 2 },
+            // Alur ukiran depan
+            { mode: 'carve', point: [0.24, 0.62, 0.56], normal: [0.4, 0, 0.9], radius: 0.2, strength: 0.08, mirrorX: true, repeat: 2 },
+          ],
+          smooth: { factor: 0.36, iterations: 2 },
+        },
+        keyframes: [
+          { time: 0, position: [0, 0.36, 0.9], rotation: [0, 0, 0], easing: 'linear' },
+          { time: 12, position: [0, 0.36, 0.9], rotation: [0, Math.PI * 2, 0], easing: 'linear' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label: Sculpt Vas Keramik',
+        kind: 'shape2d',
+        position: [0, 2.25, 0.9],
+        scale: [0.56, 0.56, 0.56],
+        customCallout: {
+          title: 'VAS KERAMIK PAHATAN',
+          subtitle: 'Inflate Perut · Carve Leher · Smooth 2×',
+          accentColor: '#38bdf8',
+          bgColor: '#0c1f33',
+          textColor: '#e0f2fe',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+
+      // 3. KANAN: Batu Karang Organik (Icosphere + Subdivide 2x + Displace Noise + Carve & Flatten)
+      {
+        refId: 'sculpt_asteroid_rock',
+        assetKey: 'icosahedron',
+        name: 'Patung 3: Batu Karang & Kawah',
+        kind: 'primitive',
+        position: [2.45, 0.36, 0.7],
+        scale: [0.95, 0.95, 0.95],
+        materialOverride: {
+          color: '#94a3b8',
+          roughness: 0.78,
+          metalness: 0.14,
+          texturePreset: 'marble',
+        },
+        sculptEdits: {
+          subdivide: 2,
+          noise: { amplitude: 0.13, frequency: 3.4 },
+          strokes: [
+            // Kawah besar di sisi kanan atas
+            { mode: 'carve', point: [0.22, 1.12, 0.52], normal: [0.32, 0.65, 0.68], radius: 0.36, strength: 0.11, mirrorX: false, repeat: 3 },
+            // Bidang patahan tebing datar (Flatten)
+            { mode: 'flatten', point: [-0.52, 0.9, 0.38], normal: [-0.72, 0.45, 0.48], radius: 0.45, strength: 0.11, mirrorX: false, repeat: 3 },
+            // Tonjolan punggung batu (Inflate)
+            { mode: 'inflate', point: [0.48, 0.62, -0.45], normal: [0.7, -0.1, -0.7], radius: 0.38, strength: 0.09, mirrorX: false, repeat: 2 },
+          ],
+        },
+        keyframes: [
+          { time: 0, position: [2.45, 0.36, 0.7], rotation: [0, -0.2, 0], easing: 'easeInOut' },
+          { time: 6, position: [2.45, 0.36, 0.7], rotation: [0, Math.PI, 0], easing: 'easeInOut' },
+          { time: 12, position: [2.45, 0.36, 0.7], rotation: [0, Math.PI * 2 - 0.2, 0], easing: 'easeInOut' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label: Sculpt Batu Karang',
+        kind: 'shape2d',
+        position: [2.45, 2.25, 0.7],
+        scale: [0.56, 0.56, 0.56],
+        customCallout: {
+          title: 'NOISE + FLATTEN + CARVE',
+          subtitle: 'Kawah & Tebing Batu Organik',
+          accentColor: '#10b981',
+          bgColor: '#0b221a',
+          textColor: '#d1fae5',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+
+      // 4. BELAKANG TENGAH: Patung Abstrak Perunggu Halus (Inflate sayap + Carve pinggang + Smooth 3x)
+      {
+        refId: 'sculpt_abstract_wave',
+        assetKey: 'sphere',
+        name: 'Patung 4: Abstrak Perunggu Halus',
+        kind: 'primitive',
+        position: [0, 0.45, -1.7],
+        scale: [1.18, 1.18, 1.18],
+        materialOverride: {
+          color: '#fbbf24',
+          roughness: 0.16,
+          metalness: 0.88,
+          clearcoat: 0.82,
+        },
+        sculptEdits: {
+          subdivide: 1,
+          strokes: [
+            // Sayap melengkung simetris
+            { mode: 'inflate', point: [0.65, 0.96, -0.08], normal: [0.85, 0.48, -0.12], radius: 0.48, strength: 0.15, mirrorX: true, repeat: 4 },
+            // Puncak mahkota kembar
+            { mode: 'inflate', point: [0.36, 1.35, 0.14], normal: [0.42, 0.86, 0.18], radius: 0.4, strength: 0.13, mirrorX: true, repeat: 3 },
+            // Lekukan pinggang pinggul
+            { mode: 'carve', point: [0.54, 0.46, 0.35], normal: [0.7, -0.18, 0.65], radius: 0.38, strength: 0.10, mirrorX: true, repeat: 3 },
+          ],
+          smooth: { factor: 0.46, iterations: 3 },
+        },
+        keyframes: [
+          { time: 0, position: [0, 0.45, -1.7], rotation: [0, 0, 0], easing: 'linear' },
+          { time: 12, position: [0, 0.45, -1.7], rotation: [0, Math.PI * 2, 0], easing: 'linear' },
+        ],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label: Patung Abstrak Perunggu',
+        kind: 'shape2d',
+        position: [0, 2.8, -1.7],
+        scale: [0.6, 0.6, 0.6],
+        customCallout: {
+          title: 'PATUNG ABSTRAK PERUNGGU',
+          subtitle: 'Inflate Sayap Simetris + Smooth 3×',
+          accentColor: '#f59e0b',
+          bgColor: '#23180a',
+          textColor: '#fef3c7',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+
+      // Kamera Sinema Galeri Sculpting
+      {
+        assetKey: 'director_camera',
+        name: 'Kamera Galeri Sculpting',
+        kind: 'camera',
+        position: [0, 2.75, 6.9],
+        cameraTarget: [0, 1.25, -0.35],
+        cameraFov: 44,
+        keyframes: [
+          { time: 0, position: [0, 2.75, 6.9], cameraTarget: [0, 1.25, -0.35], cameraFov: 44, easing: 'easeInOut' },
+          { time: 3, position: [-3.3, 2.05, 4.4], cameraTarget: [-2.2, 1.15, 0.6], cameraFov: 40, easing: 'easeInOut' },
+          { time: 6, position: [0.15, 2.0, 4.6], cameraTarget: [0, 1.2, 0.6], cameraFov: 40, easing: 'easeInOut' },
+          { time: 9, position: [3.3, 2.05, 4.4], cameraTarget: [2.2, 1.15, 0.6], cameraFov: 40, easing: 'easeInOut' },
+          { time: 12, position: [0, 2.75, 6.9], cameraTarget: [0, 1.25, -0.35], cameraFov: 44, easing: 'easeInOut' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'audio_voiceover_showcase',
+    title: 'Animasi Presenter 3D + Voiceover, Musik & SFX',
+    subtitle: 'Proyek animasi lengkap dengan suara: narator suara manusia (Edge Neural TTS), musik latar otomatis merunduk saat bicara (Auto-Ducking), 5 efek suara (Impact, Whoosh, Ding, Pop, Swoosh) sinkron keyframe, lip-sync karakter, dan subtitle karaoke.',
+    duration: 12,
+    environment: 'studio_dark',
+    recommendedWorkspace: 'animation',
+    audioPresets: {
+      bgm: {
+        style: 'uplifting_ambient',
+        name: 'BGM: Studio Ambient (Auto-Ducking)',
+        volume: 0.52,
+        duckLevel: 0.24,
+      },
+      sfx: [
+        { id: 'impact', startTime: 0.15, name: 'SFX: Impact (Pembuka Judul)', volume: 0.78 },
+        { id: 'whoosh', startTime: 2.65, name: 'SFX: Whoosh (Transisi Grafik)', volume: 0.85 },
+        { id: 'ding', startTime: 5.1, name: 'SFX: Ding (Counter 100%)', volume: 0.85 },
+        { id: 'pop', startTime: 7.45, name: 'SFX: Pop (Lencana Centang)', volume: 0.9 },
+        { id: 'swoosh', startTime: 9.8, name: 'SFX: Swoosh (Penutup)', volume: 0.82 },
+      ],
+      voiceover: {
+        text: 'Selamat datang di Kinetix 3D Studio! Animasi ini memadukan karakter 3D dengan suara. Musik latar otomatis merunduk saat narator berbicara, sementara efek suara tersinkron tepat dengan keyframe hingga seratus persen!',
+        voice: 'id-ID-ArdiNeural',
+        startTime: 0.4,
+        name: 'Voiceover Narator Indonesia (Ardi)',
+        volume: 1.05,
+      },
+    },
+    subtitles: [
+      { startTime: 0.4, endTime: 3.1, text: 'Selamat datang di Kinetix 3D Studio! Animasi ini memadukan karakter 3D dengan suara.' },
+      { startTime: 3.2, endTime: 6.0, text: 'Musik latar otomatis merunduk saat narator berbicara, sementara grafik naik ke 100%.' },
+      { startTime: 6.1, endTime: 8.9, text: 'Setiap efek suara Impact, Whoosh, Ding, dan Pop tersinkron tepat dengan keyframe.' },
+      { startTime: 9.0, endTime: 11.8, text: 'Buka panel Audio untuk mengedit narasi, musik, SFX, lalu ekspor langsung menjadi video!' },
+    ],
+    items: [
+      {
+        assetKey: 'stage_plinth',
+        name: 'Panggung Studio Audio',
+        kind: 'realistic',
+        position: [0, 0, 0],
+        scale: [1.65, 1, 1.65],
+        materialOverride: {
+          color: '#111827',
+          roughness: 0.24,
+          metalness: 0.68,
+          clearcoat: 0.5,
+          texturePreset: 'grid_tech',
+        },
+        locked: true,
+        keyframes: [],
+      },
+      // Presenter Manusia dengan Lip-Sync & Animasi Bicara aktif
+      {
+        refId: 'audio_presenter',
+        assetKey: 'realistic_human',
+        name: 'Presenter Narator (Lip-Sync Aktif)',
+        kind: 'realistic',
+        position: [-1.35, 0.36, 0.45],
+        rotation: [0, 0.38, 0],
+        scale: [1.05, 1.05, 1.05],
+        characterAction: 'talk',
+        characterSpeed: 1.0,
+        lipSyncEnabled: true,
+        keyframes: [
+          { time: 0, position: [-1.35, 0.36, 0.45], rotation: [0, 0.38, 0], easing: 'easeInOut' },
+          { time: 5.5, position: [-1.25, 0.36, 0.55], rotation: [0, 0.22, 0], easing: 'easeInOut' },
+          { time: 9.5, position: [-1.35, 0.36, 0.45], rotation: [0, 0.35, 0], easing: 'easeInOut' },
+          { time: 12, position: [-1.35, 0.36, 0.45], rotation: [0, 0.38, 0], easing: 'easeInOut' },
+        ],
+      },
+      // Kartu Judul Utama (Pop masuk tepat saat SFX Impact 0.15s)
+      {
+        assetKey: 'callout_3d',
+        name: 'Judul: Studio Animasi & Suara (SFX Impact)',
+        kind: 'shape2d',
+        position: [0, 3.05, -0.5],
+        scale: [0.05, 0.05, 0.05],
+        customCallout: {
+          title: 'ANIMASI + SUARA & SFX',
+          subtitle: 'Voiceover AI · BGM Auto-Ducking · Lip-Sync',
+          accentColor: '#f59e0b',
+          bgColor: '#171c2b',
+          textColor: '#fef3c7',
+          billboard: true,
+          pointerEnabled: false,
+        },
+        keyframes: [
+          { time: 0, position: [0, 2.7, -0.5], scale: [0.05, 0.05, 0.05], easing: 'bounce' },
+          { time: 0.35, position: [0, 3.05, -0.5], scale: [0.82, 0.82, 0.82], easing: 'easeOut' },
+          { time: 12, position: [0, 3.05, -0.5], scale: [0.82, 0.82, 0.82], easing: 'linear' },
+        ],
+      },
+      // Label Presenter Lip-Sync
+      {
+        assetKey: 'callout_3d',
+        name: 'Info: Lip-Sync + BGM Auto-Ducking',
+        kind: 'shape2d',
+        position: [-1.45, 2.55, 0.5],
+        scale: [0.54, 0.54, 0.54],
+        customCallout: {
+          title: 'VOICEOVER + LIP-SYNC',
+          subtitle: 'Musik merunduk otomatis saat bicara',
+          accentColor: '#38bdf8',
+          bgColor: '#0c1f33',
+          textColor: '#e0f2fe',
+          billboard: true,
+          pointerEnabled: true,
+        },
+        keyframes: [],
+      },
+      // Grafik 3D (Muncul melesat tepat saat SFX Whoosh 2.65s)
+      {
+        assetKey: 'explainer_chart_bars',
+        name: 'Grafik Audio 3D (SFX Whoosh 2.65s)',
+        kind: 'realistic',
+        position: [1.3, 0.36, 0.15],
+        rotation: [0, -0.35, 0],
+        scale: [0.02, 0.02, 0.02],
+        keyframes: [
+          { time: 0, position: [1.3, 0.36, 0.15], rotation: [0, -0.35, 0], scale: [0.02, 0.02, 0.02], easing: 'linear' },
+          { time: 2.6, position: [1.3, 0.36, 0.15], rotation: [0, -0.55, 0], scale: [0.02, 0.02, 0.02], easing: 'elastic' },
+          { time: 3.35, position: [1.3, 0.36, 0.15], rotation: [0, -0.25, 0], scale: [0.95, 0.95, 0.95], easing: 'easeOut' },
+          { time: 12, position: [1.3, 0.36, 0.15], rotation: [0, 0.15, 0], scale: [0.95, 0.95, 0.95], easing: 'linear' },
+        ],
+      },
+      // Counter Angka Naik ke 100% tepat saat SFX Ding 5.10s
+      {
+        assetKey: 'counter_3d',
+        name: 'Counter Sinkron (SFX Ding 5.10s)',
+        kind: 'shape2d',
+        position: [1.35, 2.35, 0.3],
+        scale: [0.7, 0.7, 0.7],
+        customCounter: {
+          label: 'SINKRONISASI AUDIO',
+          startValue: 0,
+          endValue: 100,
+          prefix: '',
+          suffix: '%',
+          decimals: 0,
+          startTime: 2.8,
+          endTime: 5.1,
+          accentColor: '#34d399',
+          bgColor: '#0b221a',
+          textColor: '#d1fae5',
+          billboard: true,
+        },
+        keyframes: [
+          { time: 0, position: [1.35, 2.35, 0.3], scale: [0.68, 0.68, 0.68], easing: 'linear' },
+          { time: 5.05, position: [1.35, 2.35, 0.3], scale: [0.68, 0.68, 0.68], easing: 'bounce' },
+          { time: 5.3, position: [1.35, 2.48, 0.3], scale: [0.84, 0.84, 0.84], easing: 'easeInOut' },
+          { time: 5.8, position: [1.35, 2.35, 0.3], scale: [0.72, 0.72, 0.72], easing: 'easeOut' },
+        ],
+      },
+      // Lencana Centang Muncul Memantul saat SFX Pop 7.45s
+      {
+        assetKey: 'explainer_check_badge',
+        name: 'Lencana Selesai (SFX Pop 7.45s)',
+        kind: 'realistic',
+        position: [2.55, 1.35, 0.65],
+        scale: [0.01, 0.01, 0.01],
+        keyframes: [
+          { time: 0, position: [2.55, 1.35, 0.65], rotation: [0, -0.3, 0], scale: [0.01, 0.01, 0.01], easing: 'linear' },
+          { time: 7.4, position: [2.55, 1.35, 0.65], rotation: [0, -0.4, 0], scale: [0.01, 0.01, 0.01], easing: 'bounce' },
+          { time: 7.85, position: [2.55, 1.55, 0.65], rotation: [0, 0.1, 0], scale: [0.88, 0.88, 0.88], easing: 'easeOut' },
+          { time: 12, position: [2.55, 1.55, 0.65], rotation: [0, 0.35, 0], scale: [0.88, 0.88, 0.88], easing: 'linear' },
+        ],
+      },
+      // Panah Alur dari Presenter menuju Grafik
+      {
+        assetKey: 'flow_arrow_3d',
+        name: 'Panah Alur Presentasi',
+        kind: 'shape2d',
+        position: [0.05, 1.0, 0.35],
+        rotation: [0, 0, 0],
+        scale: [0.75, 0.75, 0.75],
+        keyframes: [],
+      },
+      // Lampu Studio Penunjang
+      {
+        assetKey: 'studio_lamp',
+        name: 'Lampu Studio Kiri',
+        kind: 'realistic',
+        position: [-3.1, 0, 1.5],
+        rotation: [0, 0.78, 0],
+        scale: [1.05, 1.05, 1.05],
+        keyframes: [],
+      },
+      // Kamera Sinema Sinkron dengan SFX Whoosh, Ding, Pop & Swoosh
+      {
+        assetKey: 'director_camera',
+        name: 'Kamera Presentasi Audio',
+        kind: 'camera',
+        position: [0, 2.3, 6.7],
+        cameraTarget: [0, 1.35, 0.2],
+        cameraFov: 44,
+        keyframes: [
+          { time: 0, position: [0, 2.35, 6.8], cameraTarget: [0, 1.4, 0.2], cameraFov: 46, easing: 'easeInOut' },
+          { time: 2.6, position: [-0.9, 1.95, 5.4], cameraTarget: [-0.4, 1.35, 0.3], cameraFov: 42, easing: 'easeInOut' },
+          { time: 5.05, position: [1.0, 2.15, 5.1], cameraTarget: [0.95, 1.65, 0.25], cameraFov: 39, easing: 'easeInOut' },
+          { time: 7.45, position: [1.65, 2.05, 5.5], cameraTarget: [1.2, 1.45, 0.35], cameraFov: 41, easing: 'easeInOut' },
+          { time: 9.8, position: [0.1, 2.4, 7.1], cameraTarget: [0, 1.4, 0.2], cameraFov: 46, easing: 'easeInOut' },
+          { time: 12, position: [0, 2.35, 6.8], cameraTarget: [0, 1.4, 0.2], cameraFov: 46, easing: 'easeInOut' },
         ],
       },
     ],

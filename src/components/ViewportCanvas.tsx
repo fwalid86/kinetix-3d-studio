@@ -7,6 +7,7 @@ import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUnifo
 import {
   AudioClip,
   CameraViewMode,
+  CompositingConfig,
   EditSubMode,
   EnvironmentPreset,
   SCREEN_PREVIEW_PRESETS,
@@ -18,6 +19,7 @@ import {
   StudioMode,
   SubtitleConfig,
   SubtitleCue,
+  TexturePaintBrushConfig,
   TransformMode,
   Vec3Tuple,
   sanitizeLightingConfig,
@@ -61,6 +63,8 @@ import {
 } from '../engine/modelerGeometry';
 import { ExportFrameDriver } from '../engine/videoExporter';
 import { createContactShadowTexture, createSkyDomeTexture } from '../engine/proceduralTextures';
+import { collectOwnMeshes, ensureUvAttribute } from '../engine/uvEditorEngine';
+import { fillPaintTexture, paintStrokeAtUv } from '../engine/texturePaintEngine';
 
 export interface ViewportHandle {
   registerObject: (id: string, obj: THREE.Object3D, clips?: THREE.AnimationClip[]) => void;
@@ -98,6 +102,7 @@ export interface ViewportHandle {
     } | null
   ) => ExportFrameDriver | null;
   takePngSnapshot: () => void;
+  captureCompositedDataUrl: () => Promise<string | null>;
   getPreviewPixelSize: () => { width: number; height: number };
 }
 
@@ -154,6 +159,10 @@ interface ViewportCanvasProps {
   effectsConfig?: SceneEffectsConfig;
   stagedPoseNodeIds?: string[];
   stagedMaterialNodeIds?: string[];
+  texturePaintActive?: boolean;
+  texturePaintBrush?: TexturePaintBrushConfig;
+  onTexturePaintMutated?: () => void;
+  compositingConfig?: CompositingConfig;
   onWebGLInfo?: (isSoftwareGl: boolean, maxAniso: number) => void;
 }
 
@@ -223,6 +232,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       effectsConfig,
       stagedPoseNodeIds = [],
       stagedMaterialNodeIds = [],
+      texturePaintActive = false,
+      texturePaintBrush,
+      onTexturePaintMutated,
+      compositingConfig,
       onWebGLInfo,
     },
     ref
@@ -328,6 +341,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onDirectorCameraMove,
       audioClips,
       effectsConfig,
+      texturePaintActive,
+      texturePaintBrush,
+      onTexturePaintMutated,
+      compositingConfig,
     });
     propsRef.current = {
       nodes,
@@ -370,6 +387,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onDirectorCameraMove,
       audioClips,
       effectsConfig,
+      texturePaintActive,
+      texturePaintBrush,
+      onTexturePaintMutated,
+      compositingConfig,
     };
 
     const isUserMovingDirectorRef = useRef(false);
@@ -1197,6 +1218,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
       const raycaster = new THREE.Raycaster();
       let isSculpting = false;
+      let isTexturePainting = false;
+      let activePaintMesh: THREE.Mesh | null = null;
+      let lastPaintUv: { u: number; v: number } | null = null;
+      let lastPaintNotifyAt = 0;
       let pointerDownPos = { x: 0, y: 0 };
 
       const updateRayFromEvent = (ev: PointerEvent) => {
@@ -1204,6 +1229,40 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         _mouse.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
         _mouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(_mouse, camera);
+      };
+
+      const doTexturePaintHit = (hit: THREE.Intersection, isStart: boolean) => {
+        const eng = engineRef.current;
+        const {
+          selectedId: selId,
+          nodes: curNodes,
+          texturePaintBrush: brush,
+          onTexturePaintMutated: notifyPaint,
+        } = propsRef.current;
+        if (!eng || !selId || !brush || !hit.uv) return;
+        const mesh = hit.object as THREE.Mesh;
+        const nodeMeta = curNodes.find((n) => n.id === selId);
+        const baseColor = nodeMeta?.material.color ?? '#d4d8e1';
+
+        if (isStart && brush.mode === 'fill') {
+          fillPaintTexture(mesh, brush.color, baseColor, eng.maxAniso);
+          lastPaintUv = { u: hit.uv.x, v: hit.uv.y };
+          requestRender();
+          notifyPaint?.();
+          return;
+        }
+
+        const u0 = !isStart && lastPaintUv ? lastPaintUv.u : hit.uv.x;
+        const v0 = !isStart && lastPaintUv ? lastPaintUv.v : hit.uv.y;
+        paintStrokeAtUv(mesh, u0, v0, hit.uv.x, hit.uv.y, brush, baseColor, eng.maxAniso);
+        lastPaintUv = { u: hit.uv.x, v: hit.uv.y };
+        requestRender();
+
+        const now = performance.now();
+        if (now - lastPaintNotifyAt > 85) {
+          lastPaintNotifyAt = now;
+          notifyPaint?.();
+        }
       };
 
       const doSculptAtPointer = (ev: PointerEvent) => {
@@ -1245,7 +1304,27 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
       const onPointerDown = (ev: PointerEvent) => {
         pointerDownPos = { x: ev.clientX, y: ev.clientY };
-        const { studioMode: mode, selectedId: selId } = propsRef.current;
+        const { studioMode: mode, selectedId: selId, texturePaintActive: paintOn } = propsRef.current;
+        if (paintOn && ev.button === 0 && selId) {
+          const eng = engineRef.current;
+          const rootObj = eng ? eng.objectMap.get(selId) ?? null : null;
+          const ownMeshes = collectOwnMeshes(rootObj).map((m) => {
+            ensureUvAttribute(m.mesh.geometry);
+            return m.mesh;
+          });
+          if (ownMeshes.length > 0) {
+            updateRayFromEvent(ev);
+            const hits = raycaster.intersectObjects(ownMeshes, false);
+            if (hits.length > 0 && hits[0].uv) {
+              isTexturePainting = true;
+              activePaintMesh = hits[0].object as THREE.Mesh;
+              lastPaintUv = null;
+              controls.enabled = false;
+              doTexturePaintHit(hits[0], true);
+              return;
+            }
+          }
+        }
         if (mode === 'sculpt' && ev.button === 0 && selId) {
           const eng = engineRef.current;
           const mesh = eng ? findEditableMesh(eng.objectMap.get(selId) ?? null) : null;
@@ -1263,6 +1342,14 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       };
 
       const onPointerMove = (ev: PointerEvent) => {
+        if (isTexturePainting && propsRef.current.texturePaintActive && activePaintMesh) {
+          updateRayFromEvent(ev);
+          const hits = raycaster.intersectObject(activePaintMesh, false);
+          if (hits.length > 0 && hits[0].uv) {
+            doTexturePaintHit(hits[0], false);
+          }
+          return;
+        }
         if (propsRef.current.studioMode !== 'sculpt') return;
         if (isSculpting) {
           doSculptAtPointer(ev);
@@ -1289,6 +1376,14 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       };
 
       const onPointerUp = (ev: PointerEvent) => {
+        if (isTexturePainting) {
+          isTexturePainting = false;
+          activePaintMesh = null;
+          lastPaintUv = null;
+          controls.enabled = true;
+          propsRef.current.onTexturePaintMutated?.();
+          return;
+        }
         if (isSculpting) {
           isSculpting = false;
           controls.enabled = true;
@@ -1686,7 +1781,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         }
       }
 
-      if (studioMode === 'animate' && effectiveSelectedIds.length > 0 && !isDirectorActive) {
+      if (
+        studioMode === 'animate' &&
+        effectiveSelectedIds.length > 0 &&
+        !isDirectorActive &&
+        !texturePaintActive
+      ) {
         const selSet = new Set(effectiveSelectedIds);
         const nodeMap = new Map(nodes.map((n) => [n.id, n]));
         const unlockedEntries: Array<{ id: string; obj: THREE.Object3D }> = [];
@@ -1769,6 +1869,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       selectedVertexIds,
       polyDrawPoints,
       polyDrawElevation,
+      texturePaintActive,
     ]);
 
     // Apply keyframe timeline evaluation at currentTime
@@ -2441,17 +2542,122 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       },
       requestRender: () => engineRef.current?.requestRender(),
       getPreviewPixelSize: () => ({ width: frameDims.w, height: frameDims.h }),
+      captureCompositedDataUrl: async () => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const prevTc = eng.transformControls.getHelper().visible;
+        const prevCur = eng.cursor3DGroup.visible;
+        const prevSel = eng.selectionOverlayGroup.visible;
+        eng.transformControls.getHelper().visible = false;
+        eng.cursor3DGroup.visible = false;
+        eng.selectionOverlayGroup.visible = false;
+        eng.renderer.render(eng.scene, eng.camera);
+
+        const src = eng.renderer.domElement;
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = Math.max(1, src.width);
+        outCanvas.height = Math.max(1, src.height);
+        const ctx = outCanvas.getContext('2d');
+        const comp = propsRef.current.compositingConfig;
+        if (ctx) {
+          if (comp?.enabled) {
+            const tempFilter =
+              comp.temperature > 0.02
+                ? ` sepia(${(comp.temperature * 0.35).toFixed(2)})`
+                : comp.temperature < -0.02
+                ? ` hue-rotate(${Math.round(comp.temperature * 18)}deg)`
+                : '';
+            ctx.filter = `brightness(${comp.exposure}) contrast(${comp.contrast}) saturate(${comp.saturation})${tempFilter}`;
+            ctx.drawImage(src, 0, 0, outCanvas.width, outCanvas.height);
+            ctx.filter = 'none';
+
+            if (comp.bloom > 0.01) {
+              ctx.save();
+              ctx.globalCompositeOperation = 'screen';
+              ctx.globalAlpha = Math.min(0.65, comp.bloom * 0.55);
+              ctx.filter = `blur(${Math.round(8 + comp.bloom * 16)}px) brightness(${(1 + comp.bloom * 0.4).toFixed(2)})`;
+              ctx.drawImage(src, 0, 0, outCanvas.width, outCanvas.height);
+              ctx.restore();
+            }
+
+            const edgeVal = Math.max(comp.vignette, comp.dofStrength * 0.65);
+            if (edgeVal > 0.01) {
+              const cx = outCanvas.width / 2;
+              const cy = outCanvas.height / 2;
+              const r = Math.hypot(cx, cy);
+              const grad = ctx.createRadialGradient(cx, cy, r * 0.36, cx, cy, r);
+              grad.addColorStop(0, 'rgba(2,6,23,0)');
+              grad.addColorStop(1, `rgba(2,6,23,${Math.min(0.85, edgeVal * 0.78).toFixed(3)})`);
+              ctx.fillStyle = grad;
+              ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+            }
+          } else {
+            ctx.drawImage(src, 0, 0, outCanvas.width, outCanvas.height);
+          }
+        }
+
+        eng.transformControls.getHelper().visible = prevTc;
+        eng.cursor3DGroup.visible = prevCur;
+        eng.selectionOverlayGroup.visible = prevSel;
+        eng.requestRender();
+        return outCanvas.toDataURL('image/png');
+      },
       takePngSnapshot: () => {
         const eng = engineRef.current;
         if (!eng) return;
         const prevTc = eng.transformControls.getHelper().visible;
         const prevCur = eng.cursor3DGroup.visible;
+        const prevSel = eng.selectionOverlayGroup.visible;
         eng.transformControls.getHelper().visible = false;
         eng.cursor3DGroup.visible = false;
+        eng.selectionOverlayGroup.visible = false;
         eng.renderer.render(eng.scene, eng.camera);
-        eng.renderer.domElement.toBlob((blob) => {
+
+        const src = eng.renderer.domElement;
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = Math.max(1, src.width);
+        outCanvas.height = Math.max(1, src.height);
+        const ctx = outCanvas.getContext('2d');
+        const comp = propsRef.current.compositingConfig;
+        if (ctx) {
+          if (comp?.enabled) {
+            const tempFilter =
+              comp.temperature > 0.02
+                ? ` sepia(${(comp.temperature * 0.35).toFixed(2)})`
+                : comp.temperature < -0.02
+                ? ` hue-rotate(${Math.round(comp.temperature * 18)}deg)`
+                : '';
+            ctx.filter = `brightness(${comp.exposure}) contrast(${comp.contrast}) saturate(${comp.saturation})${tempFilter}`;
+            ctx.drawImage(src, 0, 0, outCanvas.width, outCanvas.height);
+            ctx.filter = 'none';
+            if (comp.bloom > 0.01) {
+              ctx.save();
+              ctx.globalCompositeOperation = 'screen';
+              ctx.globalAlpha = Math.min(0.65, comp.bloom * 0.55);
+              ctx.filter = `blur(${Math.round(8 + comp.bloom * 16)}px) brightness(${(1 + comp.bloom * 0.4).toFixed(2)})`;
+              ctx.drawImage(src, 0, 0, outCanvas.width, outCanvas.height);
+              ctx.restore();
+            }
+            const edgeVal = Math.max(comp.vignette, comp.dofStrength * 0.65);
+            if (edgeVal > 0.01) {
+              const cx = outCanvas.width / 2;
+              const cy = outCanvas.height / 2;
+              const r = Math.hypot(cx, cy);
+              const grad = ctx.createRadialGradient(cx, cy, r * 0.36, cx, cy, r);
+              grad.addColorStop(0, 'rgba(2,6,23,0)');
+              grad.addColorStop(1, `rgba(2,6,23,${Math.min(0.85, edgeVal * 0.78).toFixed(3)})`);
+              ctx.fillStyle = grad;
+              ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+            }
+          } else {
+            ctx.drawImage(src, 0, 0, outCanvas.width, outCanvas.height);
+          }
+        }
+
+        outCanvas.toBlob((blob) => {
           eng.transformControls.getHelper().visible = prevTc;
           eng.cursor3DGroup.visible = prevCur;
+          eng.selectionOverlayGroup.visible = prevSel;
           eng.requestRender();
           if (blob) {
             const url = URL.createObjectURL(blob);
@@ -2750,11 +2956,35 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
     const activePreset = SCREEN_PREVIEW_PRESETS.find((p) => p.id === screenPreview);
     const isFramed = screenPreview !== 'full';
 
+    const compFilterStyle =
+      compositingConfig?.enabled
+        ? [
+            `brightness(${compositingConfig.exposure})`,
+            `contrast(${compositingConfig.contrast})`,
+            `saturate(${compositingConfig.saturation})`,
+            compositingConfig.temperature > 0.02
+              ? `sepia(${(compositingConfig.temperature * 0.35).toFixed(2)})`
+              : compositingConfig.temperature < -0.02
+              ? `hue-rotate(${Math.round(compositingConfig.temperature * 18)}deg)`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : undefined;
+
+    const compEdgeStrength = compositingConfig?.enabled
+      ? Math.max(compositingConfig.vignette, compositingConfig.dofStrength * 0.65)
+      : 0;
+    const effectiveEdgeStrength = Math.max(
+      effectsConfig?.dofEnabled ? Math.max(0, Math.min(1, effectsConfig.dofStrength ?? 0.45)) : 0,
+      compEdgeStrength
+    );
+
     return (
       <div
         ref={stageWrapperRef}
         className={`relative flex-1 h-full flex items-center justify-center bg-[#0b0d12] overflow-hidden ${
-          placeCursorMode ? 'cursor-crosshair' : ''
+          placeCursorMode || texturePaintActive ? 'cursor-crosshair' : ''
         }`}
         onContextMenu={(e) => {
           if (e.shiftKey) e.preventDefault();
@@ -2789,11 +3019,28 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               : ''
           }`}
         >
-          <div ref={canvasMountRef} className="w-full h-full" />
+          <div
+            ref={canvasMountRef}
+            style={compFilterStyle ? { filter: compFilterStyle } : undefined}
+            className="w-full h-full"
+          />
 
-          {/* Cinematic Soft Focus / Radial Vignette Overlay (GPU & software-WebGL safe, no backdrop-filter) */}
-          {effectsConfig?.dofEnabled && (() => {
-            const strength = Math.max(0, Math.min(1, effectsConfig.dofStrength ?? 0.45));
+          {/* Compositing Glare / Bloom Soft Screen Glow */}
+          {compositingConfig?.enabled && compositingConfig.bloom > 0.02 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[4] mix-blend-screen"
+              style={{
+                opacity: Math.min(0.65, compositingConfig.bloom * 0.55),
+                background:
+                  'radial-gradient(circle at 50% 45%, rgba(255,244,214,0.45) 0%, rgba(167,139,250,0.18) 45%, rgba(0,0,0,0) 78%)',
+              }}
+            />
+          )}
+
+          {/* Cinematic Soft Focus / Compositing Vignette Overlay (GPU & software-WebGL safe, no backdrop-filter) */}
+          {effectiveEdgeStrength > 0.01 && (() => {
+            const strength = Math.max(0, Math.min(1, effectiveEdgeStrength));
             const edgeAlpha = (strength * 0.72).toFixed(3);
             const midAlpha = (strength * 0.22).toFixed(3);
             const clearStop = Math.round(52 - strength * 16);

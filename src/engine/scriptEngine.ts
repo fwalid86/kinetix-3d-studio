@@ -1686,6 +1686,32 @@ export function executeStudioScript(
     error: (...args: unknown[]) => pushLog('error', args),
   };
 
+  const preprocessScriptCompat = (raw: string): string => {
+    // Convert Python-style # full-line comments, import bpy/math lines, and standalone True/False/None tokens outside strings
+    return raw
+      .split('\n')
+      .map((line) => {
+        const trimmed = line.trim();
+        if (/^(import\s+(?:bpy|math|kx|random)\b|from\s+math\s+import\b)/.test(trimmed)) {
+          return `// ${line}`;
+        }
+        if (trimmed.startsWith('#')) {
+          return line.replace(/^(\s*)#/, '$1//');
+        }
+        return line;
+      })
+      .join('\n')
+      .replace(/(['"`])((?:\\.|(?!\1).)*)\1|\b(True|False|None)\b/g, (full, q, inner, kw) => {
+        if (q) return full;
+        if (kw === 'True') return 'true';
+        if (kw === 'False') return 'false';
+        if (kw === 'None') return 'null';
+        return full;
+      });
+  };
+
+  const compiledCode = preprocessScriptCompat(code);
+
   try {
     // Shadow browser globals so user scripts run against the clean Kinetix API
     const runner = new Function(
@@ -1693,6 +1719,7 @@ export function executeStudioScript(
       'kinetix',
       'bpy',
       'THREE',
+      'math',
       'print',
       'log',
       'console',
@@ -1701,7 +1728,7 @@ export function executeStudioScript(
       'fetch',
       'localStorage',
       'sessionStorage',
-      `"use strict";\n${code}`
+      `"use strict";\n${compiledCode}`
     );
 
     runner(
@@ -1709,6 +1736,7 @@ export function executeStudioScript(
       kx,
       bpy,
       THREE,
+      Math,
       sandboxConsole.log,
       sandboxConsole.log,
       sandboxConsole,

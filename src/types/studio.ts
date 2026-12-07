@@ -539,3 +539,111 @@ export const DEFAULT_EFFECTS_CONFIG: SceneEffectsConfig = {
   dofEnabled: false,
   dofStrength: 0.45,
 };
+
+export type BlenderWorkspaceId =
+  | 'layout'
+  | 'modeling'
+  | 'sculpting'
+  | 'uv_editing'
+  | 'texture_paint'
+  | 'shading'
+  | 'animation'
+  | 'rendering'
+  | 'compositing'
+  | 'geometry_nodes'
+  | 'scripting';
+
+export interface CompositingConfig {
+  enabled: boolean;
+  bloom: number; // 0 .. 1
+  exposure: number; // 0.5 .. 1.8
+  contrast: number; // 0.6 .. 1.6
+  saturation: number; // 0 .. 2.0
+  temperature: number; // -1 .. 1 (cool .. warm)
+  vignette: number; // 0 .. 1
+  dofStrength: number; // 0 .. 1
+}
+
+export const DEFAULT_COMPOSITING_CONFIG: CompositingConfig = {
+  enabled: false,
+  bloom: 0.25,
+  exposure: 1.0,
+  contrast: 1.04,
+  saturation: 1.05,
+  temperature: 0,
+  vignette: 0.2,
+  dofStrength: 0,
+};
+
+export type TexturePaintToolMode = 'draw' | 'erase' | 'fill';
+
+export interface TexturePaintBrushConfig {
+  mode: TexturePaintToolMode;
+  color: string;
+  radius: number; // px on 512x512 canvas (4 .. 64)
+  opacity: number; // 0.05 .. 1.0
+  hardness: number; // 0.1 .. 1.0
+  showUvOverlay: boolean;
+}
+
+export const DEFAULT_TEXTURE_PAINT_BRUSH: TexturePaintBrushConfig = {
+  mode: 'draw',
+  color: '#f59e0b',
+  radius: 18,
+  opacity: 0.9,
+  hardness: 0.75,
+  showUvOverlay: true,
+};
+
+export type GeometryNodeBaseShape =
+  | 'cube'
+  | 'sphere'
+  | 'cylinder'
+  | 'cone'
+  | 'torus'
+  | 'plane';
+
+export interface GeometryNodesGraphConfig {
+  baseShape: GeometryNodeBaseShape;
+  subdivideEnabled: boolean;
+  subdivideLevel: 1 | 2;
+  noiseEnabled: boolean;
+  noiseAmp: number;
+  noiseFreq: number;
+  twistEnabled: boolean;
+  twistAngle: number; // degrees -360..360
+  taperEnabled: boolean;
+  taperAmount: number; // -0.8..1.2
+  bendEnabled: boolean;
+  bendAngle: number; // degrees -180..180
+  radialArrayEnabled: boolean;
+  radialCount: number; // 1..10
+  radialRadius: number; // 0.4..3.5
+  solidifyEnabled: boolean;
+  solidifyThickness: number; // 0.02..0.35
+  smoothEnabled: boolean;
+  smoothIterations: number; // 1..4
+}
+
+export const DEFAULT_GEOMETRY_NODES_CONFIG: GeometryNodesGraphConfig = {
+  baseShape: 'cube',
+  subdivideEnabled: true,
+  subdivideLevel: 1,
+  noiseEnabled: false,
+  noiseAmp: 0.14,
+  noiseFreq: 2.2,
+  twistEnabled: true,
+  twistAngle: 90,
+  taperEnabled: false,
+  taperAmount: 0.35,
+  bendEnabled: false,
+  bendAngle: 45,
+  radialArrayEnabled: false,
+  radialCount: 6,
+  radialRadius: 1.4,
+  solidifyEnabled: false,
+  solidifyThickness: 0.08,
+  smoothEnabled: false,
+  smoothIterations: 1,
+};
+

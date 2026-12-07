@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Sliders,
   Box,
@@ -19,6 +19,7 @@ import {
   Link2,
   Crosshair,
   Eye,
+  Grid3X3,
 } from 'lucide-react';
 import {
   CharacterActionId,
@@ -111,6 +112,9 @@ interface InspectorSidebarProps {
   onSetNodeParent: (childId: string, parentId: string | null) => void;
   onShiftPivot: (nodeId: string, mode: 'cursor3d' | 'top' | 'center' | 'bottom') => void;
   onUngroupNode?: (groupId: string) => void;
+  onOpenUvEditor?: () => void;
+  uvEditorOpen?: boolean;
+  tabSignal?: { tab: 'properties' | 'lighting' | 'blender'; seq: number };
 }
 
 const TEXTURE_PRESETS: Array<{ id: ProceduralTextureId; label: string }> = [
@@ -194,9 +198,17 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   onSetNodeParent,
   onShiftPivot,
   onUngroupNode,
+  onOpenUvEditor,
+  uvEditorOpen,
+  tabSignal,
 }) => {
   const [tab, setTab] = useState<'properties' | 'lighting' | 'blender'>('lighting');
   const [joinTargetId, setJoinTargetId] = useState<string>('');
+  useEffect(() => {
+    if (tabSignal && tabSignal.seq > 0) {
+      setTab(tabSignal.tab);
+    }
+  }, [tabSignal]);
   const safeLighting = sanitizeLightingConfig(lightingConfig, environmentPreset);
 
   if (collapsed) {
@@ -1116,6 +1128,20 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                           </option>
                         ))}
                       </select>
+                      {onOpenUvEditor && (
+                        <button
+                          type="button"
+                          onClick={onOpenUvEditor}
+                          className={`w-full mt-1.5 py-1.5 px-2.5 rounded border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                            uvEditorOpen
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                              : 'bg-[#0d1017] hover:bg-amber-500/15 border-amber-500/35 text-amber-300'
+                          }`}
+                        >
+                          <Grid3X3 className="w-3.5 h-3.5" />
+                          {uvEditorOpen ? 'Tutup UV Editor' : 'Buka UV Editor (Mapping)'}
+                        </button>
+                      )}
                     </div>
 
                     {(
@@ -1288,6 +1314,20 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   Poly-Pen
                 </button>
               </div>
+              {onOpenUvEditor && (
+                <button
+                  type="button"
+                  onClick={onOpenUvEditor}
+                  className={`w-full py-1.5 px-2.5 rounded border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    uvEditorOpen
+                      ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                      : 'bg-[#0f131b] hover:bg-amber-500/15 border-amber-500/35 text-amber-300'
+                  }`}
+                >
+                  <Grid3X3 className="w-3.5 h-3.5" />
+                  {uvEditorOpen ? 'Tutup UV Editor' : 'Buka UV Editor'}
+                </button>
+              )}
 
               {/* Edit Mode: Vertex / Edge / Face */}
               {studioMode === 'model_edit' && (

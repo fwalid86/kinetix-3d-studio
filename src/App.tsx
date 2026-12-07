@@ -4,7 +4,6 @@ import {
   Camera,
   Clapperboard,
   Code2,
-  Crosshair,
   Eye,
   FilePlus2,
   FileText,
@@ -16,31 +15,28 @@ import {
   Laptop,
   Maximize2,
   Mic,
-  Minimize2,
   Monitor,
-  Moon,
-  Move,
-  RotateCw,
   Save,
-  Scaling,
-  Scan,
   Smartphone,
   Sparkles,
-  Spline,
   Square,
-  Sun,
-  Sunrise,
   Tablet,
   Undo2,
   Redo2,
 } from 'lucide-react';
 import {
   AudioClip,
+  BlenderWorkspaceId,
   CameraViewMode,
+  CompositingConfig,
+  DEFAULT_COMPOSITING_CONFIG,
   DEFAULT_EFFECTS_CONFIG,
+  DEFAULT_GEOMETRY_NODES_CONFIG,
   DEFAULT_SUBTITLE_CONFIG,
+  DEFAULT_TEXTURE_PAINT_BRUSH,
   EditSubMode,
   EnvironmentPreset,
+  GeometryNodesGraphConfig,
   Keyframe,
   LIGHTING_PRESETS,
   MeshOperationId,
@@ -56,6 +52,7 @@ import {
   StudioPluginDefinition,
   SubtitleConfig,
   SubtitleCue,
+  TexturePaintBrushConfig,
   TransformMode,
   Vec3Tuple,
   VideoExportConfig,
@@ -81,6 +78,7 @@ import {
   ManualStarterKind,
   Point2D,
   SketchBuildOptions,
+  applySculptBrush,
   bendGeometry,
   bevelGeometry,
   buildGeometryFrom2DSketch,
@@ -120,7 +118,29 @@ import {
 } from './engine/pluginSystem';
 import { exportAnimationVideo } from './engine/videoExporter';
 import { SAMPLE_PROJECTS, SampleProjectId } from './engine/sampleProjects';
-import { computeBgmDuckingMultiplier } from './engine/proceduralSfx';
+import {
+  UvProjectionMode,
+  applyUvProjection,
+  collectOwnMeshes,
+  ensureUvAttribute,
+  extractUvMeshSnapshot,
+  fitUvHandlesToUnitSquare,
+  packUvIslands,
+  rotateUvHandles,
+  scaleUvHandles,
+  translateUvHandles,
+} from './engine/uvEditorEngine';
+import { evaluateGeometryNodesGraph } from './engine/geometryNodesEngine';
+import {
+  clearPaintTextureFromMesh,
+  downloadPaintTexturePng,
+  getFirstPaintableMesh,
+} from './engine/texturePaintEngine';
+import {
+  computeBgmDuckingMultiplier,
+  generateProceduralBgm,
+  generateProceduralSfx,
+} from './engine/proceduralSfx';
 import {
   DEFAULT_CALLOUT_CONFIG,
   DEFAULT_COUNTER_CONFIG,
@@ -169,6 +189,18 @@ import { AudioSubtitlePanel } from './components/AudioSubtitlePanel';
 import { GeneratedStoryboardPlan, StoryboardPanel } from './components/StoryboardPanel';
 import { ScriptEditorPanel } from './components/ScriptEditorPanel';
 import { AiPromptModal } from './components/AiPromptModal';
+import { UvEditorModal } from './components/UvEditorModal';
+import { WorkspaceBar } from './components/WorkspaceBar';
+import { TexturePaintPanel } from './components/TexturePaintPanel';
+import { ShadingNodeEditor } from './components/ShadingNodeEditor';
+import { CompositingPanel } from './components/CompositingPanel';
+import { RenderingPanel } from './components/RenderingPanel';
+import { GeometryNodesPanel } from './components/GeometryNodesPanel';
+import {
+  WorkspaceToolHeader,
+  WorkspaceToolbar,
+  WorkspaceToolbarProps,
+} from './components/WorkspaceToolbar';
 import { ExternalAiPromptMode } from './engine/aiPromptExporter';
 import { ScriptExecutionResult, executeStudioScript } from './engine/scriptEngine';
 import {
@@ -434,6 +466,23 @@ export default function App() {
   }));
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
+  const [uvEditorOpen, setUvEditorOpen] = useState(false);
+  const [activeWorkspace, setActiveWorkspace] = useState<BlenderWorkspaceId>('layout');
+  const [compositingConfig, setCompositingConfig] = useState<CompositingConfig>(() => ({
+    ...DEFAULT_COMPOSITING_CONFIG,
+  }));
+  const [texturePaintBrush, setTexturePaintBrush] = useState<TexturePaintBrushConfig>(() => ({
+    ...DEFAULT_TEXTURE_PAINT_BRUSH,
+  }));
+  const [texturePaintEpoch, setTexturePaintEpoch] = useState(0);
+  const [uvToolbarEpoch, setUvToolbarEpoch] = useState(0);
+  const [geometryNodesConfig, setGeometryNodesConfig] = useState<GeometryNodesGraphConfig>(() => ({
+    ...DEFAULT_GEOMETRY_NODES_CONFIG,
+  }));
+  const [inspectorTabSignal, setInspectorTabSignal] = useState<{
+    tab: 'properties' | 'lighting' | 'blender';
+    seq: number;
+  }>({ tab: 'properties', seq: 0 });
   const [aiPromptOpen, setAiPromptOpen] = useState(false);
   const [aiPromptMode, setAiPromptMode] = useState<ExternalAiPromptMode>('full_project');
   const [storyboardScenes, setStoryboardScenes] = useState<StoryboardSceneRecord[]>([]);
@@ -445,6 +494,7 @@ export default function App() {
   const [audioSyncEpoch, setAudioSyncEpoch] = useState(0);
   const currentTimeRef = useRef(0);
   const lastAudioTimeRef = useRef(0);
+  const sampleLoadSeqRef = useRef(0);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [webglCaps, setWebglCaps] = useState({ isSoftwareGl: false, maxAniso: 4 });
 
@@ -721,6 +771,83 @@ export default function App() {
           updateAnimatedCounterAtTime(built.object, item.customCounter, 0);
         }
 
+        let hasEditedUvs = false;
+        if (item.uvEdits) {
+          const uvSpec = item.uvEdits;
+          const ownMeshes = collectOwnMeshes(built.object);
+          for (const { mesh } of ownMeshes) {
+            const geo = mesh.geometry;
+            if (uvSpec.projection) {
+              applyUvProjection(geo, uvSpec.projection);
+            }
+            if (uvSpec.packIslands) {
+              packUvIslands(geo);
+            }
+            if (uvSpec.fitUnitSquare) {
+              const snap = extractUvMeshSnapshot(geo);
+              fitUvHandlesToUnitSquare(geo, snap, new Set());
+            }
+            if (uvSpec.rotateDeg) {
+              const snap = extractUvMeshSnapshot(geo);
+              rotateUvHandles(geo, snap, new Set(), (uvSpec.rotateDeg * Math.PI) / 180);
+            }
+            if (uvSpec.scale) {
+              const snap = extractUvMeshSnapshot(geo);
+              scaleUvHandles(geo, snap, new Set(), uvSpec.scale[0], uvSpec.scale[1], 0, 0);
+            }
+            if (uvSpec.offset) {
+              const snap = extractUvMeshSnapshot(geo);
+              translateUvHandles(geo, snap, new Set(), uvSpec.offset[0], uvSpec.offset[1]);
+            }
+            hasEditedUvs = true;
+          }
+        }
+
+        let hasEditedSculpt = false;
+        if (item.sculptEdits) {
+          const sc = item.sculptEdits;
+          const ownMeshes = collectOwnMeshes(built.object);
+          for (const { mesh } of ownMeshes) {
+            if (sc.subdivide && sc.subdivide > 0) {
+              const passes = Math.min(2, sc.subdivide);
+              for (let s = 0; s < passes; s++) {
+                const subGeo = subdivideGeometry(mesh.geometry);
+                mesh.geometry.dispose();
+                mesh.geometry = subGeo;
+              }
+            }
+            const geo = mesh.geometry;
+            if (sc.noise) {
+              displaceNoiseGeometry(geo, sc.noise.amplitude, sc.noise.frequency);
+            }
+            if (sc.strokes && sc.strokes.length > 0) {
+              for (const st of sc.strokes) {
+                const reps = Math.max(1, st.repeat ?? 1);
+                const pt = new THREE.Vector3(st.point[0], st.point[1], st.point[2]);
+                const nrm = new THREE.Vector3(st.normal[0], st.normal[1], st.normal[2]).normalize();
+                for (let r = 0; r < reps; r++) {
+                  applySculptBrush(
+                    geo,
+                    pt,
+                    nrm,
+                    st.mode,
+                    st.radius,
+                    st.strength,
+                    Boolean(st.mirrorX)
+                  );
+                }
+              }
+            }
+            if (sc.smooth) {
+              const iters = Math.max(1, sc.smooth.iterations ?? 1);
+              for (let k = 0; k < iters; k++) {
+                smoothGeometry(geo, sc.smooth.factor);
+              }
+            }
+            hasEditedSculpt = true;
+          }
+        }
+
         vp.registerObject(id, built.object);
 
         const kfs: Keyframe[] = item.keyframes.map((k, idx) => ({
@@ -740,6 +867,7 @@ export default function App() {
           scale: item.scale ?? [1, 1, 1],
           pivotOffset: item.pivotOffset ? ([...item.pivotOffset] as Vec3Tuple) : undefined,
           material: nextMat,
+          hasCustomGeometry: hasEditedUvs || hasEditedSculpt ? true : undefined,
           cameraTarget: item.cameraTarget,
           cameraFov: item.cameraFov,
           characterAction: item.characterAction,
@@ -774,8 +902,16 @@ export default function App() {
 
       const nextEnv: EnvironmentPreset = bp.environment ?? 'studio_dark';
       const is2DProject = projectId === 'motion_2d_showcase';
+      const preferredHeroId =
+        projectId === 'uv_mapping_showcase'
+          ? refToNodeId.get('uv_box_atlas')
+          : projectId === 'compositing_neon_showcase'
+          ? refToNodeId.get('comp_plasma_core')
+          : projectId === 'sculpting_clay_showcase'
+          ? refToNodeId.get('sculpt_creature_head')
+          : undefined;
       setNodes(builtNodes);
-      setSelectedId(camNodeId || builtNodes[0]?.id || null);
+      setSelectedId(preferredHeroId || camNodeId || builtNodes[0]?.id || null);
       setActiveSampleId(projectId);
       setEnvironmentPreset(nextEnv);
       setLightingConfig({
@@ -785,12 +921,83 @@ export default function App() {
       setShowGrid((nextEnv === 'studio_dark' || nextEnv === 'studio_light') && !is2DProject);
       setCurrentProjectId(makeId('proj'));
       setCurrentProjectTitle(bp.title);
-      setStudioMode('animate');
+      setStudioMode(bp.recommendedWorkspace === 'sculpting' ? 'sculpt' : 'animate');
       setSelectedFaceIndices([]);
       setSelectedVertexIds([]);
       setDuration(bp.duration);
       setCurrentTime(0);
-      setAudioClips([]);
+
+      const loadSeq = ++sampleLoadSeqRef.current;
+      const immediateAudio: AudioClip[] = [];
+      if (bp.audioPresets?.bgm) {
+        const bgmSpec = bp.audioPresets.bgm;
+        const bgmAsset = generateProceduralBgm(bgmSpec.style, bp.duration);
+        immediateAudio.push({
+          id: makeId('bgm'),
+          name: bgmSpec.name ?? bgmAsset.name,
+          kind: 'bgm',
+          dataUrl: bgmAsset.dataUrl,
+          startTime: 0,
+          duration: bgmAsset.duration,
+          volume: bgmSpec.volume ?? 0.55,
+          muted: false,
+          autoDuck: true,
+          duckLevel: bgmSpec.duckLevel ?? 0.24,
+          provider: 'sfx_builtin',
+        });
+      }
+      if (bp.audioPresets?.sfx && bp.audioPresets.sfx.length > 0) {
+        bp.audioPresets.sfx.forEach((sfxSpec, sIdx) => {
+          const sfxAsset = generateProceduralSfx(sfxSpec.id);
+          immediateAudio.push({
+            id: makeId(`sfx${sIdx}`),
+            name: sfxSpec.name ?? sfxAsset.name,
+            kind: 'sfx',
+            dataUrl: sfxAsset.dataUrl,
+            startTime: sfxSpec.startTime,
+            duration: sfxAsset.duration,
+            volume: sfxSpec.volume ?? 0.85,
+            muted: false,
+            provider: 'sfx_builtin',
+          });
+        });
+      }
+      setAudioClips(immediateAudio);
+
+      if (bp.audioPresets?.voiceover) {
+        const voSpec = bp.audioPresets.voiceover;
+        const voVoice = voSpec.voice ?? 'id-ID-ArdiNeural';
+        void generateTtsAudio({
+          provider: 'edge_free',
+          text: voSpec.text,
+          voice: voVoice,
+          rate: 1.0,
+        })
+          .then((ttsRes) => {
+            if (sampleLoadSeqRef.current !== loadSeq) return;
+            const voClip: AudioClip = {
+              id: makeId('vo'),
+              name: voSpec.name ?? 'Voiceover Narator AI',
+              kind: 'voiceover',
+              dataUrl: ttsRes.dataUrl,
+              startTime: voSpec.startTime ?? 0.4,
+              duration: ttsRes.duration,
+              volume: voSpec.volume ?? 1.05,
+              muted: false,
+              provider: 'edge_free',
+              voiceName: ttsRes.voice,
+              sourceText: voSpec.text,
+            };
+            setAudioClips((prev) => [...prev, voClip]);
+            setAudioSyncEpoch((e) => e + 1);
+            showToast('Voiceover narator AI aktif & disinkronkan dengan BGM!');
+          })
+          .catch(() => {
+            if (sampleLoadSeqRef.current !== loadSeq) return;
+            showToast('Musik latar & 5 SFX aktif (TTS narator butuh koneksi server)');
+          });
+      }
+
       if (bp.subtitles && bp.subtitles.length > 0) {
         setSubtitles(
           bp.subtitles.map((cue, idx) => ({
@@ -803,14 +1010,55 @@ export default function App() {
         setSubtitles([]);
       }
       setEffectsConfig({ ...DEFAULT_EFFECTS_CONFIG });
+      setCompositingConfig(
+        bp.compositingConfig
+          ? { ...bp.compositingConfig }
+          : { ...DEFAULT_COMPOSITING_CONFIG }
+      );
+      if (bp.recommendedWorkspace === 'compositing') {
+        setActiveWorkspace('compositing');
+        setLeftCollapsed(true);
+        setRightCollapsed(true);
+        setTimelineCollapsed(true);
+        setUvEditorOpen(false);
+        setScriptOpen(false);
+      } else if (bp.recommendedWorkspace === 'sculpting') {
+        setActiveWorkspace('sculpting');
+        setLeftCollapsed(false);
+        setRightCollapsed(false);
+        setTimelineCollapsed(true);
+        setUvEditorOpen(false);
+        setScriptOpen(false);
+        setMirrorX(true);
+        setInspectorTabSignal((s) => ({ tab: 'blender', seq: s.seq + 1 }));
+      } else if (bp.recommendedWorkspace === 'animation') {
+        setActiveWorkspace('animation');
+        setLeftCollapsed(false);
+        setRightCollapsed(false);
+        setTimelineCollapsed(false);
+        setUvEditorOpen(false);
+        setScriptOpen(false);
+      } else if (bp.recommendedWorkspace) {
+        setActiveWorkspace(bp.recommendedWorkspace);
+      } else {
+        setActiveWorkspace('layout');
+        setLeftCollapsed(false);
+        setRightCollapsed(false);
+        setTimelineCollapsed(false);
+      }
       setStoryboardScenes([]);
       setActiveStoryboardSceneId(null);
       setStoryboardPlayingAll(false);
       if (bp.screenPreview) {
         setScreenPreview(bp.screenPreview);
       }
-      setCameraViewMode(camNodeId ? 'director' : 'orbit');
-      setIsPlaying(true);
+      if (bp.recommendedWorkspace === 'sculpting') {
+        setCameraViewMode('orbit');
+        setIsPlaying(false);
+      } else {
+        setCameraViewMode(camNodeId ? 'director' : 'orbit');
+        setIsPlaying(true);
+      }
       showToast(`Memuat proyek "${bp.title}"`);
     },
     [webglCaps, showToast]
@@ -1828,9 +2076,11 @@ export default function App() {
     async (
       prompt: string,
       scopeOverride?: AiActionScope,
-      options?: { replaceMessageId?: string }
+      options?: { replaceMessageId?: string; styleOverride?: AiGenerationStyle; retryAttempt?: number }
     ) => {
       const effectiveScope = scopeOverride ?? aiActionScope;
+      const effectiveStyle = options?.styleOverride ?? aiGenerationStyle;
+      const currentAttempt = options?.retryAttempt ?? 1;
       const replaceId = options?.replaceMessageId;
 
       let historyForRequest = aiMessages;
@@ -1917,7 +2167,7 @@ export default function App() {
           ctx,
           historyForRequest,
           effectiveScope,
-          aiGenerationStyle
+          effectiveStyle
         );
         const summary = applyAiScenePlan(plan, effectiveScope);
 
@@ -1945,10 +2195,12 @@ export default function App() {
             error: true,
             retryPrompt: prompt,
             retryScope: effectiveScope,
+            retryStyle: effectiveStyle,
+            retryAttempt: currentAttempt,
             timestamp: Date.now(),
           },
         ]);
-        showToast('Permintaan AI gagal. Lihat detail di panel AI.');
+        showToast('Permintaan AI gagal. Klik "Coba Lagi" di panel AI.');
       } finally {
         setAiLoading(false);
       }
@@ -2008,6 +2260,7 @@ export default function App() {
         environmentPreset,
         lightingConfig,
         effectsConfig,
+        compositingConfig,
         showGrid,
         screenPreview,
         audioClips,
@@ -2027,6 +2280,7 @@ export default function App() {
       environmentPreset,
       lightingConfig,
       effectsConfig,
+      compositingConfig,
       showGrid,
       screenPreview,
       audioClips,
@@ -2823,6 +3077,11 @@ export default function App() {
         data.effectsConfig
           ? { ...DEFAULT_EFFECTS_CONFIG, ...data.effectsConfig }
           : { ...DEFAULT_EFFECTS_CONFIG }
+      );
+      setCompositingConfig(
+        data.compositingConfig
+          ? { ...DEFAULT_COMPOSITING_CONFIG, ...data.compositingConfig }
+          : { ...DEFAULT_COMPOSITING_CONFIG }
       );
       setStoryboardScenes(Array.isArray(data.storyboardScenes) ? data.storyboardScenes : []);
       setActiveStoryboardSceneId(data.activeStoryboardSceneId ?? null);
@@ -3975,6 +4234,7 @@ export default function App() {
   // Keyboard Shortcuts (Blender + Video Editor style)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const targetEl = e.target as HTMLElement | null;
       const tag = targetEl?.tagName;
       if (e.key === 'Escape') {
@@ -4017,6 +4277,10 @@ export default function App() {
         }
         if (scriptOpen) {
           setScriptOpen(false);
+          return;
+        }
+        if (uvEditorOpen) {
+          setUvEditorOpen(false);
           return;
         }
         if (placeCursorMode) {
@@ -4198,6 +4462,7 @@ export default function App() {
     audioPanelOpen,
     storyboardOpen,
     scriptOpen,
+    uvEditorOpen,
     extrudeDist,
     markNodeCustomGeometry,
     cameraViewMode,
@@ -5075,6 +5340,623 @@ export default function App() {
     setTimelineCollapsed(next);
   };
 
+  const switchWorkspace = useCallback(
+    (ws: BlenderWorkspaceId) => {
+      setActiveWorkspace(ws);
+      setAiOpen(false);
+      setAudioPanelOpen(false);
+      setStoryboardOpen(false);
+      setAiPromptOpen(false);
+
+      const ensureEditableSelected = () => {
+        const cur = nodesRef.current.find((n) => n.id === selectedIdRef.current);
+        if (!cur || cur.kind === 'camera' || cur.kind === 'light' || cur.kind === 'group') {
+          const editable = nodesRef.current.find(
+            (n) => n.kind !== 'camera' && n.kind !== 'light' && n.kind !== 'group'
+          );
+          if (editable) setSelectedId(editable.id);
+        }
+      };
+
+      switch (ws) {
+        case 'layout':
+          setStudioMode('animate');
+          setLeftCollapsed(false);
+          setRightCollapsed(false);
+          setTimelineCollapsed(false);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          setInspectorTabSignal((s) => ({ tab: 'properties', seq: s.seq + 1 }));
+          break;
+        case 'modeling':
+          ensureEditableSelected();
+          setIsPlaying(false);
+          setCameraViewMode('orbit');
+          setStudioMode('model_edit');
+          setRightCollapsed(false);
+          setTimelineCollapsed(true);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          setInspectorTabSignal((s) => ({ tab: 'blender', seq: s.seq + 1 }));
+          break;
+        case 'sculpting':
+          ensureEditableSelected();
+          setIsPlaying(false);
+          setCameraViewMode('orbit');
+          setStudioMode('sculpt');
+          setRightCollapsed(false);
+          setTimelineCollapsed(true);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          setInspectorTabSignal((s) => ({ tab: 'blender', seq: s.seq + 1 }));
+          break;
+        case 'uv_editing':
+          ensureEditableSelected();
+          setIsPlaying(false);
+          setCameraViewMode('orbit');
+          setStudioMode('animate');
+          setLeftCollapsed(true);
+          setRightCollapsed(true);
+          setTimelineCollapsed(true);
+          setUvEditorOpen(true);
+          setScriptOpen(false);
+          break;
+        case 'texture_paint':
+          ensureEditableSelected();
+          setIsPlaying(false);
+          setCameraViewMode('orbit');
+          setStudioMode('animate');
+          setLeftCollapsed(true);
+          setRightCollapsed(true);
+          setTimelineCollapsed(true);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          break;
+        case 'shading':
+          ensureEditableSelected();
+          setCameraViewMode('orbit');
+          setStudioMode('animate');
+          setLeftCollapsed(true);
+          setRightCollapsed(false);
+          setTimelineCollapsed(true);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          setInspectorTabSignal((s) => ({ tab: 'properties', seq: s.seq + 1 }));
+          break;
+        case 'animation':
+          setStudioMode('animate');
+          setShowMotionPath(true);
+          setLeftCollapsed(false);
+          setRightCollapsed(false);
+          setTimelineCollapsed(false);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          setInspectorTabSignal((s) => ({ tab: 'properties', seq: s.seq + 1 }));
+          break;
+        case 'rendering':
+          setStudioMode('animate');
+          if (nodesRef.current.some((n) => n.kind === 'camera')) {
+            setCameraViewMode('director');
+          }
+          setLeftCollapsed(true);
+          setRightCollapsed(true);
+          setTimelineCollapsed(true);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          break;
+        case 'compositing':
+          setStudioMode('animate');
+          setCompositingConfig((prev) => (prev.enabled ? prev : { ...prev, enabled: true }));
+          setLeftCollapsed(true);
+          setRightCollapsed(true);
+          setTimelineCollapsed(true);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          break;
+        case 'geometry_nodes':
+          setCameraViewMode('orbit');
+          setStudioMode('animate');
+          setLeftCollapsed(true);
+          setRightCollapsed(true);
+          setTimelineCollapsed(true);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          break;
+        case 'scripting':
+          setStudioMode('animate');
+          setLeftCollapsed(true);
+          setRightCollapsed(true);
+          setTimelineCollapsed(true);
+          setUvEditorOpen(false);
+          setScriptOpen(true);
+          break;
+      }
+    },
+    []
+  );
+
+  const handleSpawnGeometryNodesObject = useCallback(
+    (geo: THREE.BufferGeometry, name: string) => {
+      pushSceneHistory('Buat Geometry Nodes');
+      ensureUvAttribute(geo);
+      const matCfg: StudioMaterialConfig = {
+        ...DEFAULT_MATERIAL_CONFIG,
+        color: '#14b8a6',
+        roughness: 0.28,
+        metalness: 0.25,
+      };
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: matCfg.color,
+        roughness: matCfg.roughness,
+        metalness: matCfg.metalness,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+
+      const id = makeId('geonode');
+      const pos: Vec3Tuple = [...cursor3D];
+      mesh.position.set(pos[0], pos[1], pos[2]);
+      viewportRef.current?.registerObject(id, mesh);
+      const node: SceneNodeMeta = {
+        id,
+        name,
+        kind: 'custom_mesh',
+        assetKey: 'geometry_nodes',
+        visible: true,
+        locked: false,
+        position: pos,
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: matCfg,
+        keyframes: [],
+        hasCustomGeometry: true,
+      };
+      setNodes((prev) => [...prev, node]);
+      setSelectedId(id);
+      setCameraViewMode('orbit');
+      setIsPlaying(false);
+      window.setTimeout(() => viewportRef.current?.focusObject(id), 40);
+      showToast(`"${name}" dibuat dengan Geometry Nodes`);
+    },
+    [cursor3D, pushSceneHistory, showToast]
+  );
+
+  const handleApplyGeometryNodesToSelected = useCallback(
+    (geo: THREE.BufferGeometry, label: string) => {
+      const selId = selectedIdRef.current;
+      if (!selId) {
+        handleSpawnGeometryNodesObject(geo, label);
+        return;
+      }
+      const obj = viewportRef.current?.getObject(selId);
+      const mesh = findEditableMesh(obj ?? null);
+      if (!mesh) {
+        handleSpawnGeometryNodesObject(geo, label);
+        return;
+      }
+      viewportRef.current?.pushGeoSnapshot(selId);
+      ensureUvAttribute(geo);
+      mesh.geometry.dispose();
+      mesh.geometry = geo;
+      markNodeCustomGeometry(selId);
+      viewportRef.current?.refreshEditHandles();
+      viewportRef.current?.requestRender();
+    },
+    [handleSpawnGeometryNodesObject, markNodeCustomGeometry]
+  );
+
+  const handleRunStudioScript = useCallback(
+    (code: string): ScriptExecutionResult => {
+      const vp = viewportRef.current;
+      if (!vp) {
+        return {
+          ok: false,
+          durationMs: 0,
+          logs: [
+            {
+              id: `err_${Date.now()}`,
+              level: 'error',
+              message: 'Viewport 3D belum siap.',
+              timestamp: '',
+            },
+          ],
+          createdCount: 0,
+          removedCount: 0,
+          totalNodes: nodesRef.current.length,
+          errorMessage: 'Viewport 3D belum siap.',
+        };
+      }
+      pushSceneHistory('Jalankan Script', 0);
+      const result = executeStudioScript(code, {
+        initialNodes: nodesRef.current,
+        selectedIds: selectedIdsRef.current,
+        isSoftwareGl: webglCaps.isSoftwareGl,
+        maxAniso: webglCaps.maxAniso,
+        clearViewport: () => vp.clearScene(),
+        registerObject: (id, obj) => vp.registerObject(id, obj),
+        removeObject: (id) => {
+          cacheObjectForUndo(id);
+          vp.removeObject(id);
+        },
+        getObject: (id) => vp.getObject(id),
+        setObjectParent: (cid, pid, preserve = true) =>
+          vp.setObjectParent(cid, pid, preserve),
+        shiftObjectPivotToWorld: (id, wp) => vp.shiftObjectPivotToWorld(id, wp),
+        getObjectLocalBounds: (id) => vp.getObjectLocalBounds(id),
+        syncLightProps: (obj, node) => syncLightObjectProps(obj, node),
+        commitNodes: (nextNodes, nextSelected) => {
+          setNodes(nextNodes);
+          setSelectedIds(nextSelected);
+          setSelectedId(nextSelected[0] ?? null);
+          setStudioMode('animate');
+          setSelectedFaceIndices([]);
+          setSelectedVertexIds([]);
+        },
+        setDuration: (sec) => setDuration(sec),
+        setCurrentTime: (sec) => setCurrentTime(sec),
+        setIsPlaying: (playing) => setIsPlaying(playing),
+        setEnvironment: (preset) => {
+          const safeEnv = normalizeEnvironmentPreset(preset);
+          setEnvironmentPreset(safeEnv);
+          setLightingConfig({ ...LIGHTING_PRESETS[safeEnv] });
+        },
+        setCameraViewMode: (mode) => setCameraViewMode(mode),
+        setScreenPreview: (preview) => setScreenPreview(preview),
+        setEffectsConfig: (patch) =>
+          setEffectsConfig((prev) => ({ ...prev, ...patch })),
+        addAudioClip: (clip) => setAudioClips((prev) => [...prev, clip]),
+        addSubtitle: (cue) => {
+          setSubtitles((prev) => [...prev, cue].sort((a, b) => a.startTime - b.startTime));
+          setSubtitleConfig((prev) => ({ ...prev, enabled: true }));
+        },
+        clearSubtitles: () => setSubtitles([]),
+        requestRender: () => vp.requestRender(),
+      });
+      if (result.ok) {
+        showToast(`Script selesai (${result.durationMs} ms · ${result.totalNodes} objek)`);
+      } else {
+        showToast(`Script error: ${result.errorMessage ?? 'cek console'}`);
+      }
+      return result;
+    },
+    [cacheObjectForUndo, pushSceneHistory, showToast, webglCaps]
+  );
+
+  const handleToolbarUvProjection = (mode: UvProjectionMode) => {
+    if (!selectedId) {
+      showToast('Pilih objek terlebih dahulu untuk memproyeksikan UV');
+      return;
+    }
+    const obj = viewportRef.current?.getObject(selectedId) ?? null;
+    const meshes = collectOwnMeshes(obj);
+    if (meshes.length === 0) {
+      showToast('Objek yang dipilih tidak memiliki mesh');
+      return;
+    }
+    viewportRef.current?.pushGeoSnapshot(selectedId);
+    meshes.forEach((m) => applyUvProjection(m.mesh.geometry, mode));
+    markNodeCustomGeometry(selectedId);
+    setUvToolbarEpoch((e) => e + 1);
+    viewportRef.current?.requestRender();
+    const labelMap: Record<UvProjectionMode, string> = {
+      box: 'Smart Box Unwrap',
+      planar_xy: 'Planar Depan (XY)',
+      planar_xz: 'Planar Atas (XZ)',
+      planar_yz: 'Planar Samping (YZ)',
+      cylindrical: 'Cylindrical',
+      spherical: 'Spherical',
+    };
+    showToast(`Proyeksi UV "${labelMap[mode]}" diterapkan`);
+  };
+
+  const handleToolbarUvPack = () => {
+    if (!selectedId) return;
+    const obj = viewportRef.current?.getObject(selectedId) ?? null;
+    const meshes = collectOwnMeshes(obj);
+    if (meshes.length === 0) return;
+    viewportRef.current?.pushGeoSnapshot(selectedId);
+    meshes.forEach((m) => packUvIslands(m.mesh.geometry));
+    markNodeCustomGeometry(selectedId);
+    setUvToolbarEpoch((e) => e + 1);
+    viewportRef.current?.requestRender();
+    showToast('Pulau UV dirapikan (Pack Islands)');
+  };
+
+  const handleToolbarUvFit = () => {
+    if (!selectedId) return;
+    const obj = viewportRef.current?.getObject(selectedId) ?? null;
+    const meshes = collectOwnMeshes(obj);
+    if (meshes.length === 0) return;
+    viewportRef.current?.pushGeoSnapshot(selectedId);
+    meshes.forEach((m) => {
+      const snap = extractUvMeshSnapshot(m.mesh.geometry);
+      const allHandles = new Set(snap.vertices.map((v) => v.id));
+      fitUvHandlesToUnitSquare(m.mesh.geometry, snap, allHandles);
+    });
+    markNodeCustomGeometry(selectedId);
+    setUvToolbarEpoch((e) => e + 1);
+    viewportRef.current?.requestRender();
+    showToast('UV disamakan ke kotak tekstur 0..1');
+  };
+
+  const handleToolbarPaintReset = () => {
+    if (!selectedId || !selectedNode) return;
+    const obj = viewportRef.current?.getObject(selectedId) ?? null;
+    const mesh = getFirstPaintableMesh(obj);
+    if (!mesh) {
+      showToast('Pilih objek mesh untuk mereset kanvas tekstur');
+      return;
+    }
+    clearPaintTextureFromMesh(
+      mesh,
+      selectedNode.material.color,
+      selectedNode.material.texturePreset,
+      webglCaps.maxAniso
+    );
+    setTexturePaintEpoch((e) => e + 1);
+    viewportRef.current?.requestRender();
+    showToast('Kanvas tekstur lukisan direset');
+  };
+
+  const handleToolbarPaintDownload = () => {
+    if (!selectedId) return;
+    const obj = viewportRef.current?.getObject(selectedId) ?? null;
+    const mesh = getFirstPaintableMesh(obj);
+    if (!mesh) {
+      showToast('Pilih objek mesh terlebih dahulu untuk mengunduh tekstur');
+      return;
+    }
+    const ok = downloadPaintTexturePng(mesh, selectedNode?.name || 'texture');
+    if (!ok) {
+      showToast('Lukis terlebih dahulu pada model 3D atau kanvas 2D untuk mengunduh PNG');
+    } else {
+      showToast('Tekstur lukisan diunduh sebagai PNG');
+    }
+  };
+
+  const handleToolbarApplyGeometryNodes = (
+    cfg: GeometryNodesGraphConfig,
+    spawnNew = false
+  ) => {
+    setGeometryNodesConfig(cfg);
+    const res = evaluateGeometryNodesGraph(cfg);
+    if (spawnNew) {
+      handleSpawnGeometryNodesObject(res.geometry, 'Objek Geometry Nodes');
+    } else {
+      handleApplyGeometryNodesToSelected(res.geometry, 'Geometry Nodes');
+    }
+  };
+
+  const handleToolbarRunScriptSnippet = (
+    snippetId: 'cube' | 'sphere' | 'light' | 'grid3x3'
+  ) => {
+    if (snippetId === 'cube') {
+      handleRunStudioScript(
+        `const id = kx.add('box', { name: 'Kubus Script', pos: [${cursor3D[0]}, ${cursor3D[1]}, ${cursor3D[2]}], color: '#38bdf8' });\nkx.select(id);`
+      );
+    } else if (snippetId === 'sphere') {
+      handleRunStudioScript(
+        `const id = kx.add('sphere', { name: 'Bola Script', pos: [${cursor3D[0]}, ${cursor3D[1]}, ${cursor3D[2]}], color: '#f59e0b' });\nkx.select(id);`
+      );
+    } else if (snippetId === 'light') {
+      handleRunStudioScript(
+        `kx.add('point_light', { name: 'Lampu Script', pos: [${cursor3D[0]}, ${Number((cursor3D[1] + 3.5).toFixed(2))}, ${cursor3D[2]}], color: '#fde68a' });`
+      );
+    } else {
+      handleRunStudioScript(
+        `for (let ix = -1; ix <= 1; ix++) {\n  for (let iz = -1; iz <= 1; iz++) {\n    kx.add('box', { name: 'Grid_' + (ix + 1) + '_' + (iz + 1), pos: [ix * 1.4, 0.5, iz * 1.4], scale: [0.85, 0.85, 0.85], color: (ix + iz) % 2 === 0 ? '#8b5cf6' : '#38bdf8' });\n  }\n}`
+      );
+    }
+  };
+
+  const workspaceToolbarProps: WorkspaceToolbarProps = {
+    activeWorkspace,
+    selectedNode: inspectorSelectedNode,
+    hasAnySelection: Boolean(selectedId) || selectedIds.length > 0,
+    hasMultipleSelection: selectedIds.length >= 2,
+    hasDirectorCamera: nodes.some((n) => n.kind === 'camera'),
+    studioMode,
+    editSubMode,
+    transformMode,
+    cameraViewMode,
+    placeCursorMode,
+    sculptBrush,
+    sculptRadius,
+    sculptStrength,
+    mirrorX,
+    snapGrid,
+    extrudeDist,
+    insetRatio,
+    showGrid,
+    showMotionPath,
+    showSafeZone,
+    isPlaying,
+    loopPlayback,
+    autoKey,
+    environmentPreset,
+    lightingConfig,
+    texturePaintBrush,
+    compositingConfig,
+    geometryNodesConfig,
+    onSelectTransformMode: setTransformMode,
+    onTogglePlaceCursor: () => {
+      setPlaceCursorMode((m) => {
+        const next = !m;
+        if (next) {
+          setCameraViewMode('orbit');
+          showToast(
+            'Klik di mana saja pada scene untuk memindahkan 3D Cursor (atau Shift+Klik Kanan)'
+          );
+        }
+        return next;
+      });
+    },
+    onClearSelection: () => {
+      setSelectedId(null);
+      setSelectedIds([]);
+      setSelectedFaceIndices([]);
+      setSelectedVertexIds([]);
+    },
+    onSpawnQuickAsset: (assetKey) => {
+      pushSceneHistory('Tambah objek cepat');
+      const isLight = assetKey.endsWith('_light');
+      const spawnPos: Vec3Tuple = isLight
+        ? [cursor3D[0], Number((cursor3D[1] + 3.5).toFixed(2)), cursor3D[2]]
+        : [...cursor3D];
+      spawnAsset(assetKey, spawnPos);
+      showToast(`Ditambahkan di (${spawnPos[0]}, ${spawnPos[1]}, ${spawnPos[2]})`);
+    },
+    onDuplicateSelected: () => {
+      if (selectedId) handleDuplicateNode(selectedId);
+    },
+    onFocusSelected: () => {
+      if (selectedId) viewportRef.current?.focusObject(selectedId);
+    },
+    onGroupSelected: handleGroupSelectedNodes,
+    onDeleteSelected: () => {
+      if (selectedIds.length > 1) {
+        handleBatchDelete();
+      } else if (selectedId) {
+        handleDeleteNode(selectedId);
+      }
+    },
+    onChangeEditSubMode: (sub) => {
+      setEditSubMode(sub);
+      setSelectedFaceIndices([]);
+      setSelectedVertexIds([]);
+    },
+    onChangeStudioMode: (mode) => {
+      setStudioMode(mode);
+      if (mode !== 'animate') {
+        setIsPlaying(false);
+        setCameraViewMode('orbit');
+        if (
+          !selectedId ||
+          selectedNode?.kind === 'camera' ||
+          selectedNode?.kind === 'light' ||
+          selectedNode?.kind === 'group'
+        ) {
+          const editable = nodes.find(
+            (n) => n.kind !== 'camera' && n.kind !== 'light' && n.kind !== 'group'
+          );
+          if (editable) setSelectedId(editable.id);
+        }
+      }
+    },
+    onSelectAllSubElements: () => viewportRef.current?.selectAllSubElements(),
+    onMeshOp: handleMeshOp,
+    onUndoGeo: () => {
+      if (selectedId && viewportRef.current?.undoGeo(selectedId)) {
+        showToast('Undo geometri');
+      } else {
+        handleSceneUndo();
+      }
+    },
+    onToggleMirrorX: () => setMirrorX((m) => !m),
+    onToggleSnapGrid: () => setSnapGrid((s) => !s),
+    onChangeExtrudeDist: setExtrudeDist,
+    onChangeInsetRatio: setInsetRatio,
+    onChangeSculptBrush: setSculptBrush,
+    onChangeSculptRadius: setSculptRadius,
+    onChangeSculptStrength: setSculptStrength,
+    onUvProjection: handleToolbarUvProjection,
+    onUvPack: handleToolbarUvPack,
+    onUvFit: handleToolbarUvFit,
+    onUvToggleChecker: () => {
+      if (!selectedId || !selectedNode) return;
+      const next =
+        selectedNode.material.texturePreset === 'checker' ? 'none' : 'checker';
+      handleUpdateMaterial(selectedId, { texturePreset: next });
+      showToast(
+        next === 'checker' ? 'Pola UV Checker diaktifkan' : 'Pola UV Checker dimatikan'
+      );
+    },
+    onChangePaintBrush: (patch) =>
+      setTexturePaintBrush((prev) => ({ ...prev, ...patch })),
+    onPaintResetTexture: handleToolbarPaintReset,
+    onPaintDownloadPng: handleToolbarPaintDownload,
+    onUpdateSelectedMaterial: (patch) => {
+      if (selectedId) handleUpdateMaterial(selectedId, patch);
+    },
+    onTogglePlay: () => setIsPlaying((p) => !p),
+    onStopPlay: () => {
+      setIsPlaying(false);
+      setCurrentTime(0);
+    },
+    onToggleLoop: () => setLoopPlayback((l) => !l),
+    onToggleAutoKey: () => setAutoKey((a) => !a),
+    onInsertKeyframe: () => {
+      if (selectedId) {
+        insertKeyframeAt(selectedId, currentTime);
+        showToast(`Keyframe ditambahkan pada ${currentTime.toFixed(2)}s`);
+      }
+    },
+    onToggleMotionPath: () => setShowMotionPath((m) => !m),
+    onApplyMotionPreset: (preset) => {
+      if (!selectedId) return;
+      const target = nodes.find((n) => n.id === selectedId);
+      if (!target) return;
+      pushSceneHistory('Terapkan preset gerak');
+      setStagedPoseNodeIds((prev) => prev.filter((x) => x !== selectedId));
+      setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== selectedId));
+      const kfs = generateMotionPresetKeyframes(target, preset, duration);
+      setNodes((prev) =>
+        prev.map((n) => (n.id === selectedId ? { ...n, keyframes: kfs } : n))
+      );
+      setCurrentTime(0);
+      setIsPlaying(true);
+      showToast(`Preset gerak "${preset}" diterapkan`);
+    },
+    onChangeCameraViewMode: setCameraViewMode,
+    onSetCameraPreset: (preset) => {
+      setCameraViewMode('orbit');
+      viewportRef.current?.setCameraPreset(preset);
+    },
+    onCycleEnvironment: () => {
+      const order: EnvironmentPreset[] = [
+        'daylight_world',
+        'sunset_world',
+        'night_world',
+        'studio_dark',
+        'studio_light',
+      ];
+      const next = order[(order.indexOf(environmentPreset) + 1) % order.length];
+      setEnvironmentPreset(next);
+      setLightingConfig({ ...LIGHTING_PRESETS[next] });
+      const labels: Record<EnvironmentPreset, string> = {
+        daylight_world: 'Siang Cerah',
+        sunset_world: 'Senja Emas',
+        night_world: 'Malam Berbintang',
+        studio_dark: 'Studio Gelap',
+        studio_light: 'Studio Terang',
+      };
+      showToast(`Atmosfer: ${labels[next]}`);
+    },
+    onToggleShadows: () =>
+      setLightingConfig((prev) =>
+        sanitizeLightingConfig(
+          { ...prev, shadowsEnabled: !prev.shadowsEnabled },
+          environmentPreset
+        )
+      ),
+    onToggleGrid: () => setShowGrid((g) => !g),
+    onToggleSafeZone: () => setShowSafeZone((s) => !s),
+    onCapturePng: () => viewportRef.current?.takePngSnapshot(),
+    onOpenVideoExport: () => setExportOpen(true),
+    onChangeCompositing: (patch) =>
+      setCompositingConfig((prev) => ({ ...prev, ...patch })),
+    onApplyGeometryNodesConfig: handleToolbarApplyGeometryNodes,
+    onRunScriptSnippet: handleToolbarRunScriptSnippet,
+    onOpenAiScriptPrompt: () => {
+      setAiPromptMode('script');
+      setAiPromptOpen(true);
+    },
+    onUndoScene: handleSceneUndo,
+    isZenMode,
+    onToggleZenMode: toggleZenMode,
+  };
+
   const activeScreenPreset =
     SCREEN_PREVIEW_PRESETS.find((p) => p.id === screenPreview) ?? SCREEN_PREVIEW_PRESETS[0];
 
@@ -5283,14 +6165,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  if (activeWorkspace === 'scripting') {
+                    switchWorkspace('layout');
+                    return;
+                  }
                   setAiOpen(false);
                   setAudioPanelOpen(false);
                   setStoryboardOpen(false);
+                  setUvEditorOpen(false);
                   setScriptOpen((o) => !o);
                 }}
                 title="Scripting Editor (JavaScript / bpy + THREE) seperti di Blender"
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
-                  scriptOpen
+                  scriptOpen || activeWorkspace === 'scripting'
                     ? 'bg-violet-500/20 text-violet-200 border border-violet-400/50'
                     : 'text-violet-300 hover:bg-white/5 border border-transparent'
                 }`}
@@ -5301,9 +6188,33 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  if (activeWorkspace === 'uv_editing') {
+                    switchWorkspace('layout');
+                    return;
+                  }
+                  setAiOpen(false);
+                  setAudioPanelOpen(false);
+                  setStoryboardOpen(false);
+                  setScriptOpen(false);
+                  setUvEditorOpen((o) => !o);
+                }}
+                title="UV Editor — Atur mapping tekstur, proyeksi Box/Planar/Silinder & layout UV"
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                  uvEditorOpen || activeWorkspace === 'uv_editing'
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
+                    : 'text-amber-300 hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                <Grid3X3 className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">UV Editor</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setAiOpen(false);
                   setAudioPanelOpen(false);
                   setScriptOpen(false);
+                  setUvEditorOpen(false);
                   setStoryboardOpen((o) => !o);
                 }}
                 title="Multi-Scene Storyboard & AI Script-to-Storyboard untuk Reels/Shorts"
@@ -5327,6 +6238,7 @@ export default function App() {
                   setAiOpen(false);
                   setStoryboardOpen(false);
                   setScriptOpen(false);
+                  setUvEditorOpen(false);
                   setAudioPanelOpen((o) => !o);
                 }}
                 title="Voiceover TTS (Gratis & Premium), Audio BGM/SFX, dan Subtitle Animasi"
@@ -5352,6 +6264,7 @@ export default function App() {
                 setAudioPanelOpen(false);
                 setStoryboardOpen(false);
                 setScriptOpen(false);
+                setUvEditorOpen(false);
                 setAiOpen((o) => !o);
               }}
               title="Buka AI Studio Director untuk membuat & mengedit scene 3D/2D otomatis"
@@ -5387,6 +6300,12 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {/* Blender-style Workspaces Tab Strip */}
+        <WorkspaceBar
+          activeWorkspace={activeWorkspace}
+          onSelectWorkspace={switchWorkspace}
+        />
 
         {/* Row 2: Dedicated Responsive Screen & Device Preview Bar (Studio, Desktop, Tablet, Mobile) */}
         <div className="h-9 px-3.5 bg-[#0e1118] flex items-center justify-between gap-3">
@@ -5508,250 +6427,229 @@ export default function App() {
           onImportPersonalAssetFile={handleImportPersonalAssetFile}
         />
 
-        {/* Center 3D Viewport + Minimal Floating Top Toolbar */}
+        {/* Center 3D Viewport + Per-Workspace Blender Tool Header & Left T-Panel Toolbar */}
         <main className="flex-1 flex flex-col min-w-0 relative">
-          {/* Compact Top-Center Viewport Bar (unobstructive, solid rgba background, no backdrop-blur) */}
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141821]/95 border border-white/10 shadow-lg">
-            {/* Transform Gizmos */}
-            <div className="flex items-center gap-0.5 pr-1.5 border-r border-white/10">
-              <button
-                type="button"
-                onClick={() => setTransformMode('translate')}
-                title="Geser (G)"
-                className={`p-1.5 rounded transition-colors ${
-                  transformMode === 'translate' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                <Move className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setTransformMode('rotate')}
-                title="Putar (R)"
-                className={`p-1.5 rounded transition-colors ${
-                  transformMode === 'rotate' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                <RotateCw className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setTransformMode('scale')}
-                title="Skala (S)"
-                className={`p-1.5 rounded transition-colors ${
-                  transformMode === 'scale' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                <Scaling className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPlaceCursorMode((m) => {
-                    const next = !m;
+          <WorkspaceToolHeader {...workspaceToolbarProps} />
+
+          <div className="flex-1 flex min-h-0 relative overflow-hidden">
+            <WorkspaceToolbar {...workspaceToolbarProps} />
+
+            <div className="flex-1 flex flex-col min-w-0 relative">
+              {/* Active Mode Indicator when modeling/sculpting/texture painting */}
+              {(studioMode !== 'animate' || activeWorkspace === 'texture_paint') && (
+                <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded bg-[#141821]/95 border border-sky-500/40 text-[11px] text-sky-200 flex items-center gap-2 whitespace-nowrap shadow-lg">
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>
+                    {activeWorkspace === 'texture_paint'
+                      ? 'Mode Texture Paint — Klik & seret kuas langsung di atas model 3D atau kanvas UV 2D'
+                      : studioMode === 'model_edit'
+                      ? `Mode Edit Manual (${editSubMode.toUpperCase()}) — Klik / Shift+Klik elemen mesh · G/R/S untuk ubah`
+                      : studioMode === 'poly_draw'
+                      ? 'Mode Poly-Pen 3D — Klik langsung di viewport untuk menambah titik 3D'
+                      : 'Mode Sculpting 3D — Seret kuas langsung di atas permukaan mesh'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeWorkspace === 'texture_paint') {
+                        switchWorkspace('layout');
+                      } else {
+                        setStudioMode('animate');
+                      }
+                    }}
+                    className="text-amber-300 hover:underline ml-1"
+                  >
+                    Selesai
+                  </button>
+                </div>
+              )}
+
+              {/* Toast Feedback */}
+              {toastMsg && (
+                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-lg bg-[#151a24] border border-amber-500/40 text-xs font-medium text-amber-200 shadow-xl whitespace-nowrap">
+                  {toastMsg}
+                </div>
+              )}
+
+              <ViewportCanvas
+                ref={viewportRef}
+                nodes={nodes}
+                selectedId={selectedId}
+                selectedIds={selectedIds}
+                studioMode={studioMode}
+                editSubMode={editSubMode}
+                transformMode={transformMode}
+                cameraViewMode={cameraViewMode}
+                environmentPreset={environmentPreset}
+                lightingConfig={lightingConfig}
+                sculptBrush={sculptBrush}
+                sculptRadius={sculptRadius}
+                sculptStrength={sculptStrength}
+                proportionalRadius={proportionalRadius}
+                selectedFaceIndices={selectedFaceIndices}
+                selectedVertexIds={selectedVertexIds}
+                selectQuad={selectQuad}
+                mirrorX={mirrorX}
+                snapGrid={snapGrid}
+                polyDrawPoints={polyDrawPoints}
+                polyDrawElevation={polyDrawElevation}
+                showGrid={showGrid}
+                showMotionPath={showMotionPath}
+                showSafeZone={showSafeZone}
+                subtitles={subtitles}
+                subtitleConfig={subtitleConfig}
+                audioClips={audioClips}
+                effectsConfig={effectsConfig}
+                stagedPoseNodeIds={stagedPoseNodeIds}
+                stagedMaterialNodeIds={stagedMaterialNodeIds}
+                screenPreview={screenPreview}
+                currentTime={currentTime}
+                duration={duration}
+                isPlaying={isPlaying}
+                loopPlayback={storyboardPlayingAll ? false : loopPlayback}
+                playbackSpeed={playbackSpeed}
+                onTimeUpdate={setCurrentTime}
+                onPlaybackStop={() => {
+                  if (storyboardPlayingAll && storyboardScenes.length > 0) {
+                    const idx = storyboardScenes.findIndex((s) => s.id === activeStoryboardSceneId);
+                    const next = idx >= 0 ? storyboardScenes[idx + 1] : undefined;
                     if (next) {
-                      setCameraViewMode('orbit');
-                      showToast('Klik di mana saja pada scene untuk memindahkan 3D Cursor (atau Shift+Klik Kanan)');
+                      loadStoryboardSceneIntoViewport(next, true);
+                      return;
                     }
-                    return next;
-                  });
+                    setStoryboardPlayingAll(false);
+                    showToast('Pemutaran seluruh Storyboard selesai');
+                  }
+                  setIsPlaying(false);
                 }}
-                onDoubleClick={() => {
-                  setCursor3D([0, 0, 0]);
+                onSelectNode={(id, additive) => {
+                  handleSelectNode(id, { toggle: Boolean(additive) });
+                }}
+                onTransformCommit={handleTransformCommit}
+                onMultiTransformCommit={handleMultiTransformCommit}
+                onDropAssetKey={(key, pos) => {
+                  pushSceneHistory('Tambah objek');
+                  setCursor3D(pos);
+                  const isLight = key.endsWith('_light');
+                  const spawnPos: Vec3Tuple = isLight
+                    ? [pos[0], Number((pos[1] + 3.5).toFixed(2)), pos[2]]
+                    : pos;
+                  spawnAsset(key, spawnPos);
+                  showToast(`Objek ditempatkan di (${pos[0]}, ${pos[1]}, ${pos[2]})`);
+                }}
+                onDropExternalFiles={(files, pos) => {
+                  setCursor3D(pos);
+                  handleImportFiles(files, pos);
+                }}
+                onFacesSelected={(faces) => setSelectedFaceIndices(faces)}
+                onVertexIdsSelected={(ids) => setSelectedVertexIds(ids)}
+                onPolyPointAdd={(pt) => setPolyDrawPoints((prev) => [...prev, pt])}
+                onGeometryMutated={() => {
+                  markNodeCustomGeometry(selectedId);
+                  showToast('Geometri mesh diperbarui');
+                }}
+                cursor3D={cursor3D}
+                placeCursorMode={placeCursorMode}
+                onSetCursor3D={(pos) => {
+                  setCursor3D(pos);
                   setPlaceCursorMode(false);
-                  showToast('3D Cursor direset ke (0, 0, 0)');
+                  showToast(`3D Cursor dipindah ke (${pos[0]}, ${pos[1]}, ${pos[2]})`);
                 }}
-                title={`3D Cursor (${cursor3D[0]}, ${cursor3D[1]}, ${cursor3D[2]}) — Klik untuk tempatkan titik spawn (Shift+Klik Kanan · Shift+C reset)`}
-                className={`p-1.5 rounded transition-colors ${
-                  placeCursorMode
-                    ? 'bg-rose-500 text-white'
-                    : 'text-rose-300 hover:bg-white/10'
-                }`}
-              >
-                <Crosshair className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Director Cam vs Orbit Editor Toggle */}
-            <div className="flex items-center gap-0.5 pr-1.5 border-r border-white/10">
-              <button
-                type="button"
-                onClick={() => setCameraViewMode('orbit')}
-                title="Mode Orbit Editor (Bebas putar kamera & lihat jalur kamera)"
-                className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
-                  cameraViewMode === 'orbit'
-                    ? 'bg-amber-500 text-slate-950 font-semibold'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                Orbit Editor
-              </button>
-              <button
-                type="button"
-                disabled={!nodes.some((n) => n.kind === 'camera')}
-                onClick={() => setCameraViewMode('director')}
-                title="Lihat dari lensa Kamera Dinamis (Director View)"
-                className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap disabled:opacity-40 transition-colors ${
-                  cameraViewMode === 'director'
-                    ? 'bg-sky-500 text-slate-950 font-semibold'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                <Camera className="w-3 h-3" />
-                Kamera Sinema
-              </button>
-            </div>
-
-            {/* Camera Angle Presets (switches to Orbit view automatically) */}
-            <div className="flex items-center gap-1 pr-1.5 border-r border-white/10">
-              {(
-                [
-                  ['perspective', '3D'],
-                  ['front', 'Depan'],
-                  ['top', 'Atas'],
-                  ['side', 'Samping'],
-                ] as const
-              ).map(([preset, lbl]) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => {
-                    setCameraViewMode('orbit');
-                    viewportRef.current?.setCameraPreset(preset);
-                  }}
-                  className="px-2 py-1 rounded text-[11px] text-slate-300 hover:bg-white/10 hover:text-white whitespace-nowrap"
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-
-            {/* Guides & Zen Toggle */}
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const order: EnvironmentPreset[] = [
-                    'daylight_world',
-                    'sunset_world',
-                    'night_world',
-                    'studio_dark',
-                    'studio_light',
-                  ];
-                  const next = order[(order.indexOf(environmentPreset) + 1) % order.length];
-                  setEnvironmentPreset(next);
-                  setLightingConfig({ ...LIGHTING_PRESETS[next] });
-                  const labels: Record<EnvironmentPreset, string> = {
-                    daylight_world: 'Siang Cerah',
-                    sunset_world: 'Senja Emas',
-                    night_world: 'Malam Berbintang',
-                    studio_dark: 'Studio Gelap',
-                    studio_light: 'Studio Terang',
-                  };
-                  showToast(`Atmosfer: ${labels[next]}`);
-                }}
-                title="Ganti Preset Atmosfer & Langit (Detail lengkap di tab Cahaya)"
-                className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap"
-              >
-                {environmentPreset === 'daylight_world' || environmentPreset === 'studio_light' ? (
-                  <Sun className="w-3.5 h-3.5 text-amber-300" />
-                ) : environmentPreset === 'sunset_world' ? (
-                  <Sunrise className="w-3.5 h-3.5 text-orange-400" />
-                ) : (
-                  <Moon className="w-3.5 h-3.5 text-sky-300" />
-                )}
-                <span>
-                  {environmentPreset === 'daylight_world'
-                    ? 'Siang'
-                    : environmentPreset === 'sunset_world'
-                    ? 'Senja'
-                    : environmentPreset === 'night_world'
-                    ? 'Malam'
-                    : environmentPreset === 'studio_light'
-                    ? 'Terang'
-                    : 'Studio'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowGrid((g) => !g)}
-                title="Tampilkan / Sembunyikan Grid"
-                className={`p-1.5 rounded transition-colors ${
-                  showGrid ? 'text-amber-300 bg-white/10' : 'text-slate-400 hover:bg-white/10'
-                }`}
-              >
-                <Grid3X3 className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowMotionPath((m) => !m)}
-                title="Tampilkan Jalur Gerak Keyframe"
-                className={`p-1.5 rounded transition-colors ${
-                  showMotionPath ? 'text-amber-300 bg-white/10' : 'text-slate-400 hover:bg-white/10'
-                }`}
-              >
-                <Spline className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSafeZone((s) => !s)}
-                title="Panduan Safe-Zone Reels / YouTube Shorts (9:16)"
-                className={`p-1.5 rounded transition-colors ${
-                  showSafeZone ? 'text-emerald-300 bg-white/10' : 'text-slate-400 hover:bg-white/10'
-                }`}
-              >
-                <Scan className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={toggleZenMode}
-                title="Mode Fokus / Zen (H)"
-                className="p-1.5 rounded text-slate-300 hover:bg-white/10"
-              >
-                {isZenMode ? <Minimize2 className="w-3.5 h-3.5 text-amber-300" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              </button>
+                onDirectorCameraMove={handleDirectorCameraMove}
+                texturePaintActive={activeWorkspace === 'texture_paint'}
+                texturePaintBrush={texturePaintBrush}
+                onTexturePaintMutated={() => setTexturePaintEpoch((e) => e + 1)}
+                compositingConfig={compositingConfig}
+                onWebGLInfo={(isSw, maxAniso) => setWebglCaps({ isSoftwareGl: isSw, maxAniso })}
+              />
             </div>
           </div>
+        </main>
 
-          {/* Active Mode Indicator when modeling/sculpting */}
-          {studioMode !== 'animate' && (
-            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded bg-[#141821]/95 border border-sky-500/40 text-[11px] text-sky-200 flex items-center gap-2 whitespace-nowrap">
-              <Eye className="w-3.5 h-3.5" />
-              <span>
-                {studioMode === 'model_edit'
-                  ? `Mode Edit Manual (${editSubMode.toUpperCase()}) — Klik / Shift+Klik elemen mesh · G/R/S untuk ubah`
-                  : studioMode === 'poly_draw'
-                  ? 'Mode Poly-Pen 3D — Klik langsung di viewport untuk menambah titik 3D'
-                  : 'Mode Sculpting 3D — Seret kuas langsung di atas permukaan mesh'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setStudioMode('animate')}
-                className="text-amber-300 hover:underline ml-1"
-              >
-                Selesai
-              </button>
-            </div>
-          )}
-
-          {/* Toast Feedback */}
-          {toastMsg && (
-            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-lg bg-[#151a24] border border-amber-500/40 text-xs font-medium text-amber-200 shadow-xl whitespace-nowrap">
-              {toastMsg}
-            </div>
-          )}
-
-          <ViewportCanvas
-            ref={viewportRef}
+        {/* Right Split Dock or Inspector Sidebar depending on active Blender Workspace */}
+        {activeWorkspace === 'uv_editing' ? (
+          <UvEditorModal
+            open={true}
+            dockedSplit={true}
+            externalRefreshEpoch={uvToolbarEpoch}
+            onClose={() => switchWorkspace('layout')}
+            selectedNode={selectedNode}
+            getObject={(id) => viewportRef.current?.getObject(id)}
+            selectedFaceIndices={selectedFaceIndices}
+            onUvMutated={(nodeId, label) => {
+              markNodeCustomGeometry(nodeId);
+              viewportRef.current?.requestRender();
+              if (label) showToast(label);
+            }}
+            onUpdateMaterial={handleUpdateMaterial}
+          />
+        ) : activeWorkspace === 'texture_paint' ? (
+          <TexturePaintPanel
+            open={true}
+            onClose={() => switchWorkspace('layout')}
+            selectedNode={selectedNode}
+            getObject={(id) => viewportRef.current?.getObject(id)}
+            brush={texturePaintBrush}
+            onChangeBrush={(patch) =>
+              setTexturePaintBrush((prev) => ({ ...prev, ...patch }))
+            }
+            paintEpoch={texturePaintEpoch}
+            onPaintMutated={(label) => {
+              viewportRef.current?.requestRender();
+              if (label) showToast(label);
+            }}
+            maxAnisotropy={webglCaps.maxAniso}
+          />
+        ) : activeWorkspace === 'rendering' ? (
+          <RenderingPanel
+            open={true}
+            onClose={() => switchWorkspace('layout')}
+            hasDirectorCamera={nodes.some((n) => n.kind === 'camera')}
+            cameraViewMode={cameraViewMode}
+            onChangeCameraViewMode={setCameraViewMode}
+            screenPreview={screenPreview}
+            onChangeScreenPreview={setScreenPreview}
+            environmentPreset={environmentPreset}
+            onSelectEnvironmentPreset={(preset) => {
+              const safeEnv = normalizeEnvironmentPreset(preset);
+              setEnvironmentPreset(safeEnv);
+              setLightingConfig({ ...LIGHTING_PRESETS[safeEnv] });
+              setShowGrid(safeEnv === 'studio_dark' || safeEnv === 'studio_light');
+            }}
+            lightingConfig={lightingConfig}
+            onUpdateLightingConfig={(patch) =>
+              setLightingConfig((prev) =>
+                sanitizeLightingConfig({ ...prev, ...patch }, environmentPreset)
+              )
+            }
+            compositingConfig={compositingConfig}
+            onCaptureRenderDataUrl={async () =>
+              (await viewportRef.current?.captureCompositedDataUrl()) ?? null
+            }
+            onDownloadPngRender={() => viewportRef.current?.takePngSnapshot()}
+            onOpenVideoExport={() => setExportOpen(true)}
+          />
+        ) : activeWorkspace === 'scripting' ? (
+          <ScriptEditorPanel
+            open={true}
+            dockedSplit={true}
+            onClose={() => switchWorkspace('layout')}
+            canUndo={historyCounts.undo > 0}
+            onUndoLastRun={() => handleSceneUndo()}
+            onOpenAiPrompt={() => {
+              setAiPromptMode('script');
+              setAiPromptOpen(true);
+            }}
+            onRunScript={handleRunStudioScript}
+          />
+        ) : (
+          <InspectorSidebar
+            collapsed={rightCollapsed}
+            onToggleCollapse={() => setRightCollapsed((c) => !c)}
             nodes={nodes}
-            selectedId={selectedId}
-            selectedIds={selectedIds}
+            selectedNode={inspectorSelectedNode}
             studioMode={studioMode}
             editSubMode={editSubMode}
-            transformMode={transformMode}
-            cameraViewMode={cameraViewMode}
-            environmentPreset={environmentPreset}
-            lightingConfig={lightingConfig}
             sculptBrush={sculptBrush}
             sculptRadius={sculptRadius}
             sculptStrength={sculptStrength}
@@ -5761,185 +6659,109 @@ export default function App() {
             selectQuad={selectQuad}
             mirrorX={mirrorX}
             snapGrid={snapGrid}
+            extrudeDist={extrudeDist}
+            insetRatio={insetRatio}
             polyDrawPoints={polyDrawPoints}
             polyDrawElevation={polyDrawElevation}
-            showGrid={showGrid}
-            showMotionPath={showMotionPath}
-            showSafeZone={showSafeZone}
-            subtitles={subtitles}
-            subtitleConfig={subtitleConfig}
-            audioClips={audioClips}
-            effectsConfig={effectsConfig}
-            stagedPoseNodeIds={stagedPoseNodeIds}
-            stagedMaterialNodeIds={stagedMaterialNodeIds}
-            screenPreview={screenPreview}
-            currentTime={currentTime}
-            duration={duration}
-            isPlaying={isPlaying}
-            loopPlayback={storyboardPlayingAll ? false : loopPlayback}
-            playbackSpeed={playbackSpeed}
-            onTimeUpdate={setCurrentTime}
-            onPlaybackStop={() => {
-              if (storyboardPlayingAll && storyboardScenes.length > 0) {
-                const idx = storyboardScenes.findIndex((s) => s.id === activeStoryboardSceneId);
-                const next = idx >= 0 ? storyboardScenes[idx + 1] : undefined;
-                if (next) {
-                  loadStoryboardSceneIntoViewport(next, true);
-                  return;
+            polyDrawOutput={polyDrawOutput}
+            polyDrawParam={polyDrawParam}
+            onChangeStudioMode={(m) => {
+              setStudioMode(m);
+              if (m !== 'animate') {
+                setIsPlaying(false);
+                setCameraViewMode('orbit');
+                if (!selectedId || selectedNode?.kind === 'camera' || selectedNode?.kind === 'light' || selectedNode?.kind === 'group') {
+                  const editable = nodes.find((n) => n.kind !== 'camera' && n.kind !== 'light' && n.kind !== 'group');
+                  if (editable) setSelectedId(editable.id);
                 }
-                setStoryboardPlayingAll(false);
-                showToast('Pemutaran seluruh Storyboard selesai');
               }
-              setIsPlaying(false);
             }}
-            onSelectNode={(id, additive) => {
-              handleSelectNode(id, { toggle: Boolean(additive) });
+            onChangeEditSubMode={(sub) => {
+              setEditSubMode(sub);
+              setSelectedFaceIndices([]);
+              setSelectedVertexIds([]);
             }}
-            onTransformCommit={handleTransformCommit}
-            onMultiTransformCommit={handleMultiTransformCommit}
-            onDropAssetKey={(key, pos) => {
-              pushSceneHistory('Tambah objek');
-              setCursor3D(pos);
-              const isLight = key.endsWith('_light');
-              const spawnPos: Vec3Tuple = isLight
-                ? [pos[0], Number((pos[1] + 3.5).toFixed(2)), pos[2]]
-                : pos;
-              spawnAsset(key, spawnPos);
-              showToast(`Objek ditempatkan di (${pos[0]}, ${pos[1]}, ${pos[2]})`);
+            onChangeSculptBrush={setSculptBrush}
+            onChangeSculptRadius={setSculptRadius}
+            onChangeSculptStrength={setSculptStrength}
+            onChangeProportionalRadius={setProportionalRadius}
+            onToggleSelectQuad={() => setSelectQuad((q) => !q)}
+            onToggleMirrorX={() => setMirrorX((m) => !m)}
+            onToggleSnapGrid={() => setSnapGrid((s) => !s)}
+            onChangeExtrudeDist={setExtrudeDist}
+            onChangeInsetRatio={setInsetRatio}
+            onChangePolyElevation={setPolyDrawElevation}
+            onChangePolyOutput={setPolyDrawOutput}
+            onChangePolyParam={setPolyDrawParam}
+            onUndoPolyPoint={() => setPolyDrawPoints((prev) => prev.slice(0, -1))}
+            onClearPolyPoints={() => setPolyDrawPoints([])}
+            onCommitPolyDraw={handleCommitPolyDraw}
+            onSelectAllSubElements={() => viewportRef.current?.selectAllSubElements()}
+            onClearSubSelection={() => {
+              setSelectedFaceIndices([]);
+              setSelectedVertexIds([]);
             }}
-            onDropExternalFiles={(files, pos) => {
-              setCursor3D(pos);
-              handleImportFiles(files, pos);
+            onUndoGeo={() => {
+              if (selectedId && viewportRef.current?.undoGeo(selectedId)) {
+                showToast('Undo geometri');
+              } else {
+                handleSceneUndo();
+              }
             }}
-            onFacesSelected={(faces) => setSelectedFaceIndices(faces)}
-            onVertexIdsSelected={(ids) => setSelectedVertexIds(ids)}
-            onPolyPointAdd={(pt) => setPolyDrawPoints((prev) => [...prev, pt])}
-            onGeometryMutated={() => {
-              markNodeCustomGeometry(selectedId);
-              showToast('Geometri mesh diperbarui');
+            onRedoGeo={() => {
+              if (selectedId && viewportRef.current?.redoGeo(selectedId)) {
+                showToast('Redo geometri');
+              } else {
+                handleSceneRedo();
+              }
             }}
+            onQuickCreateManualMesh={handleQuickCreateManualMesh}
+            onJoinNodeWith={handleJoinNodeWith}
+            environmentPreset={environmentPreset}
+            lightingConfig={lightingConfig}
+            effectsConfig={effectsConfig}
+            onSelectEnvironmentPreset={(preset) => {
+              const safeEnv = normalizeEnvironmentPreset(preset);
+              setEnvironmentPreset(safeEnv);
+              setLightingConfig({ ...LIGHTING_PRESETS[safeEnv] });
+              setShowGrid(safeEnv === 'studio_dark' || safeEnv === 'studio_light');
+            }}
+            onUpdateLightingConfig={(patch) =>
+              setLightingConfig((prev) => sanitizeLightingConfig({ ...prev, ...patch }, environmentPreset))
+            }
+            onUpdateEffectsConfig={(patch) =>
+              setEffectsConfig((prev) => ({ ...prev, ...patch }))
+            }
+            onAddLight={(lightKey) => {
+              pushSceneHistory('Tambah lampu');
+              spawnAsset(lightKey, [
+                cursor3D[0],
+                Number((cursor3D[1] + 3.5).toFixed(2)),
+                cursor3D[2],
+              ]);
+              showToast(`Lampu ${lightKey.replace('_', ' ')} ditambahkan di 3D Cursor`);
+            }}
+            onSelectNode={(id) => setSelectedId(id)}
+            onUpdateNodeMeta={handleUpdateNodeMeta}
+            onUpdateMaterial={handleUpdateMaterial}
+            onGenerateSketchModel={handleGenerateSketchModel}
+            onMeshOp={handleMeshOp}
+            onExportSelected={handleExportSelectedModel}
             cursor3D={cursor3D}
-            placeCursorMode={placeCursorMode}
-            onSetCursor3D={(pos) => {
-              setCursor3D(pos);
-              setPlaceCursorMode(false);
-              showToast(`3D Cursor dipindah ke (${pos[0]}, ${pos[1]}, ${pos[2]})`);
+            onSetNodeParent={handleSetNodeParent}
+            onShiftPivot={handleShiftPivot}
+            onUngroupNode={handleUngroupNode}
+            uvEditorOpen={uvEditorOpen}
+            onOpenUvEditor={() => {
+              setAiOpen(false);
+              setAudioPanelOpen(false);
+              setStoryboardOpen(false);
+              setScriptOpen(false);
+              setUvEditorOpen((o) => !o);
             }}
-            onDirectorCameraMove={handleDirectorCameraMove}
-            onWebGLInfo={(isSw, maxAniso) => setWebglCaps({ isSoftwareGl: isSw, maxAniso })}
+            tabSignal={inspectorTabSignal}
           />
-        </main>
-
-        {/* Right Sidebar: Transform/PBR Properties & Blender 2D/3D Modeling */}
-        <InspectorSidebar
-          collapsed={rightCollapsed}
-          onToggleCollapse={() => setRightCollapsed((c) => !c)}
-          nodes={nodes}
-          selectedNode={inspectorSelectedNode}
-          studioMode={studioMode}
-          editSubMode={editSubMode}
-          sculptBrush={sculptBrush}
-          sculptRadius={sculptRadius}
-          sculptStrength={sculptStrength}
-          proportionalRadius={proportionalRadius}
-          selectedFaceIndices={selectedFaceIndices}
-          selectedVertexIds={selectedVertexIds}
-          selectQuad={selectQuad}
-          mirrorX={mirrorX}
-          snapGrid={snapGrid}
-          extrudeDist={extrudeDist}
-          insetRatio={insetRatio}
-          polyDrawPoints={polyDrawPoints}
-          polyDrawElevation={polyDrawElevation}
-          polyDrawOutput={polyDrawOutput}
-          polyDrawParam={polyDrawParam}
-          onChangeStudioMode={(m) => {
-            setStudioMode(m);
-            if (m !== 'animate') {
-              setIsPlaying(false);
-              setCameraViewMode('orbit');
-              if (!selectedId || selectedNode?.kind === 'camera' || selectedNode?.kind === 'light' || selectedNode?.kind === 'group') {
-                const editable = nodes.find((n) => n.kind !== 'camera' && n.kind !== 'light' && n.kind !== 'group');
-                if (editable) setSelectedId(editable.id);
-              }
-            }
-          }}
-          onChangeEditSubMode={(sub) => {
-            setEditSubMode(sub);
-            setSelectedFaceIndices([]);
-            setSelectedVertexIds([]);
-          }}
-          onChangeSculptBrush={setSculptBrush}
-          onChangeSculptRadius={setSculptRadius}
-          onChangeSculptStrength={setSculptStrength}
-          onChangeProportionalRadius={setProportionalRadius}
-          onToggleSelectQuad={() => setSelectQuad((q) => !q)}
-          onToggleMirrorX={() => setMirrorX((m) => !m)}
-          onToggleSnapGrid={() => setSnapGrid((s) => !s)}
-          onChangeExtrudeDist={setExtrudeDist}
-          onChangeInsetRatio={setInsetRatio}
-          onChangePolyElevation={setPolyDrawElevation}
-          onChangePolyOutput={setPolyDrawOutput}
-          onChangePolyParam={setPolyDrawParam}
-          onUndoPolyPoint={() => setPolyDrawPoints((prev) => prev.slice(0, -1))}
-          onClearPolyPoints={() => setPolyDrawPoints([])}
-          onCommitPolyDraw={handleCommitPolyDraw}
-          onSelectAllSubElements={() => viewportRef.current?.selectAllSubElements()}
-          onClearSubSelection={() => {
-            setSelectedFaceIndices([]);
-            setSelectedVertexIds([]);
-          }}
-          onUndoGeo={() => {
-            if (selectedId && viewportRef.current?.undoGeo(selectedId)) {
-              showToast('Undo geometri');
-            } else {
-              handleSceneUndo();
-            }
-          }}
-          onRedoGeo={() => {
-            if (selectedId && viewportRef.current?.redoGeo(selectedId)) {
-              showToast('Redo geometri');
-            } else {
-              handleSceneRedo();
-            }
-          }}
-          onQuickCreateManualMesh={handleQuickCreateManualMesh}
-          onJoinNodeWith={handleJoinNodeWith}
-          environmentPreset={environmentPreset}
-          lightingConfig={lightingConfig}
-          effectsConfig={effectsConfig}
-          onSelectEnvironmentPreset={(preset) => {
-            const safeEnv = normalizeEnvironmentPreset(preset);
-            setEnvironmentPreset(safeEnv);
-            setLightingConfig({ ...LIGHTING_PRESETS[safeEnv] });
-            setShowGrid(safeEnv === 'studio_dark' || safeEnv === 'studio_light');
-          }}
-          onUpdateLightingConfig={(patch) =>
-            setLightingConfig((prev) => sanitizeLightingConfig({ ...prev, ...patch }, environmentPreset))
-          }
-          onUpdateEffectsConfig={(patch) =>
-            setEffectsConfig((prev) => ({ ...prev, ...patch }))
-          }
-          onAddLight={(lightKey) => {
-            pushSceneHistory('Tambah lampu');
-            spawnAsset(lightKey, [
-              cursor3D[0],
-              Number((cursor3D[1] + 3.5).toFixed(2)),
-              cursor3D[2],
-            ]);
-            showToast(`Lampu ${lightKey.replace('_', ' ')} ditambahkan di 3D Cursor`);
-          }}
-          onSelectNode={(id) => setSelectedId(id)}
-          onUpdateNodeMeta={handleUpdateNodeMeta}
-          onUpdateMaterial={handleUpdateMaterial}
-          onGenerateSketchModel={handleGenerateSketchModel}
-          onMeshOp={handleMeshOp}
-          onExportSelected={handleExportSelectedModel}
-          cursor3D={cursor3D}
-          onSetNodeParent={handleSetNodeParent}
-          onShiftPivot={handleShiftPivot}
-          onUngroupNode={handleUngroupNode}
-        />
+        )}
       </div>
 
       {/* Auto-save Draft Recovery Bar (only shown on empty workspace when a draft exists) */}
@@ -5971,96 +6793,125 @@ export default function App() {
         </div>
       )}
 
-      {/* Bottom Keyframe Timeline & Dopesheet */}
-      <TimelineDock
-        collapsed={timelineCollapsed}
-        onToggleCollapse={() => setTimelineCollapsed((c) => !c)}
-        nodes={nodes}
-        selectedId={selectedId}
-        currentTime={currentTime}
-        duration={duration}
-        isPlaying={isPlaying}
-        loopPlayback={loopPlayback}
-        playbackSpeed={playbackSpeed}
-        autoKey={autoKey}
-        onTogglePlay={() => setIsPlaying((p) => !p)}
-        onStop={() => {
-          setIsPlaying(false);
-          setCurrentTime(0);
-        }}
-        onToggleLoop={() => setLoopPlayback((l) => !l)}
-        onChangeSpeed={setPlaybackSpeed}
-        onChangeDuration={setDuration}
-        onSeek={(t) => setCurrentTime(t)}
-        onToggleAutoKey={() => setAutoKey((a) => !a)}
-        onAddKeyframe={() => {
-          if (selectedId) {
-            insertKeyframeAt(selectedId, currentTime);
-            showToast(`Keyframe ditambahkan pada ${currentTime.toFixed(2)}s`);
+      {/* Bottom Dock: Shading / Compositing / Geometry Nodes / Timeline */}
+      {activeWorkspace === 'shading' ? (
+        <ShadingNodeEditor
+          open={true}
+          onClose={() => switchWorkspace('layout')}
+          selectedNode={inspectorSelectedNode}
+          onUpdateMaterial={handleUpdateMaterial}
+        />
+      ) : activeWorkspace === 'compositing' ? (
+        <CompositingPanel
+          open={true}
+          onClose={() => switchWorkspace('layout')}
+          config={compositingConfig}
+          onChangeConfig={(patch) =>
+            setCompositingConfig((prev) => ({ ...prev, ...patch }))
           }
-        }}
-        onUpdateKeyframe={(nodeId, kfId, patch) => {
-          setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
-          setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
-          setNodes((prev) =>
-            prev.map((n) => {
-              if (n.id !== nodeId) return n;
-              const updated = n.keyframes
-                .map((k) => (k.id === kfId ? { ...k, ...patch } : k))
-                .sort((a, b) => a.time - b.time);
-              return { ...n, keyframes: updated };
-            })
-          );
-        }}
-        onDeleteKeyframe={(nodeId, kfId) => {
-          setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
-          setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
-          setNodes((prev) =>
-            prev.map((n) =>
-              n.id === nodeId ? { ...n, keyframes: n.keyframes.filter((k) => k.id !== kfId) } : n
-            )
-          );
-        }}
-        onPasteKeyframe={(nodeId, kf) => {
-          pushSceneHistory('Tempel keyframe');
-          setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
-          setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
-          const t = Number(Math.max(0, Math.min(duration, kf.time)).toFixed(2));
-          setNodes((prev) =>
-            prev.map((n) => {
-              if (n.id !== nodeId) return n;
-              const filtered = n.keyframes.filter((k) => Math.abs(k.time - t) >= 0.04);
-              const nextKf: Keyframe = {
-                ...kf,
-                id: makeId('kf'),
-                time: t,
-              };
-              return { ...n, keyframes: [...filtered, nextKf].sort((a, b) => a.time - b.time) };
-            })
-          );
-          showToast(`Keyframe ditempel pada ${t.toFixed(2)}s`);
-        }}
-        onApplyPreset={(nodeId, preset) => {
-          const target = nodes.find((n) => n.id === nodeId);
-          if (!target) return;
-          setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
-          setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
-          const kfs = generateMotionPresetKeyframes(target, preset, duration);
-          setNodes((prev) =>
-            prev.map((n) => (n.id === nodeId ? { ...n, keyframes: kfs } : n))
-          );
-          setCurrentTime(0);
-          setIsPlaying(true);
-          showToast(`Preset gerak "${preset}" diterapkan`);
-        }}
-        onSelectNode={(id) => setSelectedId(id)}
-        audioClips={audioClips}
-        subtitles={subtitles}
-        onOpenAudioPanel={() => {
-          setAiOpen(false);
-          setAudioPanelOpen(true);
-        }}
-      />
+        />
+      ) : activeWorkspace === 'geometry_nodes' ? (
+        <GeometryNodesPanel
+          open={true}
+          onClose={() => switchWorkspace('layout')}
+          selectedNode={selectedNode}
+          config={geometryNodesConfig}
+          onChangeConfig={setGeometryNodesConfig}
+          onApplyToSelectedMesh={handleApplyGeometryNodesToSelected}
+          onSpawnNewFromGeometry={handleSpawnGeometryNodesObject}
+        />
+      ) : (
+        <TimelineDock
+          collapsed={timelineCollapsed}
+          expandedHeight={activeWorkspace === 'animation'}
+          onToggleCollapse={() => setTimelineCollapsed((c) => !c)}
+          nodes={nodes}
+          selectedId={selectedId}
+          currentTime={currentTime}
+          duration={duration}
+          isPlaying={isPlaying}
+          loopPlayback={loopPlayback}
+          playbackSpeed={playbackSpeed}
+          autoKey={autoKey}
+          onTogglePlay={() => setIsPlaying((p) => !p)}
+          onStop={() => {
+            setIsPlaying(false);
+            setCurrentTime(0);
+          }}
+          onToggleLoop={() => setLoopPlayback((l) => !l)}
+          onChangeSpeed={setPlaybackSpeed}
+          onChangeDuration={setDuration}
+          onSeek={(t) => setCurrentTime(t)}
+          onToggleAutoKey={() => setAutoKey((a) => !a)}
+          onAddKeyframe={() => {
+            if (selectedId) {
+              insertKeyframeAt(selectedId, currentTime);
+              showToast(`Keyframe ditambahkan pada ${currentTime.toFixed(2)}s`);
+            }
+          }}
+          onUpdateKeyframe={(nodeId, kfId, patch) => {
+            setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
+            setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
+            setNodes((prev) =>
+              prev.map((n) => {
+                if (n.id !== nodeId) return n;
+                const updated = n.keyframes
+                  .map((k) => (k.id === kfId ? { ...k, ...patch } : k))
+                  .sort((a, b) => a.time - b.time);
+                return { ...n, keyframes: updated };
+              })
+            );
+          }}
+          onDeleteKeyframe={(nodeId, kfId) => {
+            setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
+            setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
+            setNodes((prev) =>
+              prev.map((n) =>
+                n.id === nodeId ? { ...n, keyframes: n.keyframes.filter((k) => k.id !== kfId) } : n
+              )
+            );
+          }}
+          onPasteKeyframe={(nodeId, kf) => {
+            pushSceneHistory('Tempel keyframe');
+            setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
+            setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
+            const t = Number(Math.max(0, Math.min(duration, kf.time)).toFixed(2));
+            setNodes((prev) =>
+              prev.map((n) => {
+                if (n.id !== nodeId) return n;
+                const filtered = n.keyframes.filter((k) => Math.abs(k.time - t) >= 0.04);
+                const nextKf: Keyframe = {
+                  ...kf,
+                  id: makeId('kf'),
+                  time: t,
+                };
+                return { ...n, keyframes: [...filtered, nextKf].sort((a, b) => a.time - b.time) };
+              })
+            );
+            showToast(`Keyframe ditempel pada ${t.toFixed(2)}s`);
+          }}
+          onApplyPreset={(nodeId, preset) => {
+            const target = nodes.find((n) => n.id === nodeId);
+            if (!target) return;
+            setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
+            setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
+            const kfs = generateMotionPresetKeyframes(target, preset, duration);
+            setNodes((prev) =>
+              prev.map((n) => (n.id === nodeId ? { ...n, keyframes: kfs } : n))
+            );
+            setCurrentTime(0);
+            setIsPlaying(true);
+            showToast(`Preset gerak "${preset}" diterapkan`);
+          }}
+          onSelectNode={(id) => setSelectedId(id)}
+          audioClips={audioClips}
+          subtitles={subtitles}
+          onOpenAudioPanel={() => {
+            setAiOpen(false);
+            setAudioPanelOpen(true);
+          }}
+        />
+      )}
 
       {/* Video & 3D Export Modal */}
       <ExportModal
@@ -6380,13 +7231,35 @@ export default function App() {
         generationStyle={aiGenerationStyle}
         onChangeGenerationStyle={setAiGenerationStyle}
         onSendPrompt={handleSendAiPrompt}
-        onRetryMessage={(messageId, prompt, scope) =>
-          handleSendAiPrompt(prompt, scope, { replaceMessageId: messageId })
+        onRetryMessage={(messageId, prompt, scope, style, nextAttempt) =>
+          handleSendAiPrompt(prompt, scope, {
+            replaceMessageId: messageId,
+            styleOverride: style,
+            retryAttempt: nextAttempt,
+          })
         }
         onClearHistory={() => setAiMessages([])}
         sceneNodeCount={nodes.length}
         selectedNodeName={selectedNode?.name ?? null}
       />
+
+      {/* Interactive UV Editor Slide-Over Panel (hidden when docked in uv_editing workspace) */}
+      {activeWorkspace !== 'uv_editing' && (
+        <UvEditorModal
+          open={uvEditorOpen}
+          externalRefreshEpoch={uvToolbarEpoch}
+          onClose={() => setUvEditorOpen(false)}
+          selectedNode={selectedNode}
+          getObject={(id) => viewportRef.current?.getObject(id)}
+          selectedFaceIndices={selectedFaceIndices}
+          onUvMutated={(nodeId, label) => {
+            markNodeCustomGeometry(nodeId);
+            viewportRef.current?.requestRender();
+            if (label) showToast(label);
+          }}
+          onUpdateMaterial={handleUpdateMaterial}
+        />
+      )}
 
       {/* Voiceover TTS, Audio & Animated Subtitle Slide-Over Panel */}
       <AudioSubtitlePanel
@@ -6511,90 +7384,20 @@ export default function App() {
         }}
       />
 
-      {/* Blender-style Scripting Editor Panel */}
-      <ScriptEditorPanel
-        open={scriptOpen}
-        onClose={() => setScriptOpen(false)}
-        canUndo={historyCounts.undo > 0}
-        onUndoLastRun={() => handleSceneUndo()}
-        onOpenAiPrompt={() => {
-          setAiPromptMode('script');
-          setAiPromptOpen(true);
-        }}
-        onRunScript={(code): ScriptExecutionResult => {
-          const vp = viewportRef.current;
-          if (!vp) {
-            return {
-              ok: false,
-              durationMs: 0,
-              logs: [
-                {
-                  id: `err_${Date.now()}`,
-                  level: 'error',
-                  message: 'Viewport 3D belum siap.',
-                  timestamp: '',
-                },
-              ],
-              createdCount: 0,
-              removedCount: 0,
-              totalNodes: nodes.length,
-              errorMessage: 'Viewport 3D belum siap.',
-            };
-          }
-          pushSceneHistory('Jalankan Script', 0);
-          const result = executeStudioScript(code, {
-            initialNodes: nodes,
-            selectedIds,
-            isSoftwareGl: webglCaps.isSoftwareGl,
-            maxAniso: webglCaps.maxAniso,
-            clearViewport: () => vp.clearScene(),
-            registerObject: (id, obj) => vp.registerObject(id, obj),
-            removeObject: (id) => {
-              cacheObjectForUndo(id);
-              vp.removeObject(id);
-            },
-            getObject: (id) => vp.getObject(id),
-            setObjectParent: (cid, pid, preserve = true) =>
-              vp.setObjectParent(cid, pid, preserve),
-            shiftObjectPivotToWorld: (id, wp) => vp.shiftObjectPivotToWorld(id, wp),
-            getObjectLocalBounds: (id) => vp.getObjectLocalBounds(id),
-            syncLightProps: (obj, node) => syncLightObjectProps(obj, node),
-            commitNodes: (nextNodes, nextSelected) => {
-              setNodes(nextNodes);
-              setSelectedIds(nextSelected);
-              setSelectedId(nextSelected[0] ?? null);
-              setStudioMode('animate');
-              setSelectedFaceIndices([]);
-              setSelectedVertexIds([]);
-            },
-            setDuration: (sec) => setDuration(sec),
-            setCurrentTime: (sec) => setCurrentTime(sec),
-            setIsPlaying: (playing) => setIsPlaying(playing),
-            setEnvironment: (preset) => {
-              const safeEnv = normalizeEnvironmentPreset(preset);
-              setEnvironmentPreset(safeEnv);
-              setLightingConfig({ ...LIGHTING_PRESETS[safeEnv] });
-            },
-            setCameraViewMode: (mode) => setCameraViewMode(mode),
-            setScreenPreview: (preview) => setScreenPreview(preview),
-            setEffectsConfig: (patch) =>
-              setEffectsConfig((prev) => ({ ...prev, ...patch })),
-            addAudioClip: (clip) => setAudioClips((prev) => [...prev, clip]),
-            addSubtitle: (cue) => {
-              setSubtitles((prev) => [...prev, cue].sort((a, b) => a.startTime - b.startTime));
-              setSubtitleConfig((prev) => ({ ...prev, enabled: true }));
-            },
-            clearSubtitles: () => setSubtitles([]),
-            requestRender: () => vp.requestRender(),
-          });
-          if (result.ok) {
-            showToast(`Script selesai (${result.durationMs} ms · ${result.totalNodes} objek)`);
-          } else {
-            showToast(`Script error: ${result.errorMessage ?? 'cek console'}`);
-          }
-          return result;
-        }}
-      />
+      {/* Blender-style Scripting Editor Panel (hidden when docked in scripting workspace) */}
+      {activeWorkspace !== 'scripting' && (
+        <ScriptEditorPanel
+          open={scriptOpen}
+          onClose={() => setScriptOpen(false)}
+          canUndo={historyCounts.undo > 0}
+          onUndoLastRun={() => handleSceneUndo()}
+          onOpenAiPrompt={() => {
+            setAiPromptMode('script');
+            setAiPromptOpen(true);
+          }}
+          onRunScript={handleRunStudioScript}
+        />
+      )}
 
       {/* External LLM Raw Prompt Preview & Download Modal */}
       <AiPromptModal

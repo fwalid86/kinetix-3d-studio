@@ -240,5 +240,13 @@ export interface AiChatMessage {
   error?: boolean;
   retryPrompt?: string;
   retryScope?: AiActionScope;
+  retryStyle?: AiGenerationStyle;
+  retryAttempt?: number;
   timestamp: number;
+}
+
+export interface AiPromptHistoryEntry {
+  text: string;
+  timestamp: number;
+  scope?: AiActionScope;
 }

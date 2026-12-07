@@ -65,6 +65,7 @@ const AUTOCOMPLETE_ITEMS: Array<{ trigger: string; insert: string; detail: strin
 
 interface ScriptEditorPanelProps {
   open: boolean;
+  dockedSplit?: boolean;
   onClose: () => void;
   onRunScript: (code: string) => ScriptExecutionResult;
   onUndoLastRun: () => void;
@@ -74,6 +75,7 @@ interface ScriptEditorPanelProps {
 
 export const ScriptEditorPanel: React.FC<ScriptEditorPanelProps> = ({
   open,
+  dockedSplit = false,
   onClose,
   onRunScript,
   onUndoLastRun,
@@ -341,11 +343,15 @@ export const ScriptEditorPanel: React.FC<ScriptEditorPanelProps> = ({
   return (
     <aside
       aria-label="Scripting Editor"
-      className={`fixed z-40 rounded-xl bg-[#12161f] border border-violet-500/40 shadow-2xl flex flex-col overflow-hidden transition-all ${
-        expanded
-          ? 'top-[88px] left-4 right-4 bottom-4'
-          : 'top-[88px] right-4 bottom-4 w-[560px] max-w-[calc(100vw-2rem)]'
-      }`}
+      className={
+        dockedSplit && !expanded
+          ? 'w-[46%] min-w-[380px] max-w-[740px] shrink-0 bg-[#12161f] border-l border-violet-500/35 flex flex-col h-full z-10 overflow-hidden'
+          : `fixed z-40 rounded-xl bg-[#12161f] border border-violet-500/40 shadow-2xl flex flex-col overflow-hidden transition-all ${
+              expanded
+                ? 'top-[88px] left-4 right-4 bottom-4'
+                : 'top-[88px] right-4 bottom-4 w-[560px] max-w-[calc(100vw-2rem)]'
+            }`
+      }
     >
       {/* Header */}
       <div className="px-3.5 py-2.5 bg-[#171c28] border-b border-white/10 flex items-center justify-between gap-2 shrink-0">

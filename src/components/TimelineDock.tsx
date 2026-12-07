@@ -47,6 +47,7 @@ interface TimelineDockProps {
   audioClips?: AudioClip[];
   subtitles?: SubtitleCue[];
   onOpenAudioPanel?: () => void;
+  expandedHeight?: boolean;
 }
 
 export const TimelineDock: React.FC<TimelineDockProps> = ({
@@ -76,6 +77,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   audioClips = [],
   subtitles = [],
   onOpenAudioPanel,
+  expandedHeight = false,
 }) => {
   const trackContainerRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -162,7 +164,11 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   }
 
   return (
-    <section className="h-52 shrink-0 bg-[#12161f] border-t border-white/10 flex flex-col z-10 select-none">
+    <section
+      className={`${
+        expandedHeight ? 'h-72' : 'h-52'
+      } shrink-0 bg-[#12161f] border-t border-white/10 flex flex-col z-10 select-none transition-all`}
+    >
       {/* Transport & Keyframe Toolbar */}
       <div className="h-10 px-3 border-b border-white/10 flex items-center justify-between gap-3 bg-[#151a25]">
         <div className="flex items-center gap-1.5">

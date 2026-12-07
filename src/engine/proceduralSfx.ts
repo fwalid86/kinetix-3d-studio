@@ -228,3 +228,99 @@ export function computeVoiceoverAmplitudeAtTime(t: number, allClips: AudioClip[]
   }
   return Math.max(0, Math.min(1, peak));
 }
+
+export type ProceduralBgmStyle = 'uplifting_ambient' | 'tech_pulse';
+
+const bgmCache = new Map<string, { dataUrl: string; duration: number; name: string }>();
+
+/**
+ * Generates a warm, musical polyphonic backing track WAV Data URL deterministically.
+ */
+export function generateProceduralBgm(
+  style: ProceduralBgmStyle = 'uplifting_ambient',
+  durationSec = 12
+): { dataUrl: string; duration: number; name: string } {
+  const safeDur = Math.max(4, Math.min(30, Math.round(durationSec)));
+  const cacheKey = `${style}_${safeDur}`;
+  const cached = bgmCache.get(cacheKey);
+  if (cached) return cached;
+
+  const sampleRate = 22050;
+  const length = Math.floor(safeDur * sampleRate);
+  const samples = new Float32Array(length);
+
+  // 4-chord progression (3 seconds per chord on 12s loop = 80 BPM feel)
+  const chords: Array<{ bass: number; pad: [number, number, number]; arp: [number, number, number, number] }> =
+    style === 'tech_pulse'
+      ? [
+          { bass: 110.0, pad: [220.0, 261.63, 329.63], arp: [440.0, 523.25, 659.25, 783.99] }, // Am7
+          { bass: 87.31, pad: [174.61, 220.0, 261.63], arp: [349.23, 440.0, 523.25, 659.25] }, // Fmaj7
+          { bass: 130.81, pad: [261.63, 329.63, 392.0], arp: [523.25, 659.25, 783.99, 987.77] }, // Cmaj7
+          { bass: 98.0, pad: [196.0, 246.94, 293.66], arp: [392.0, 493.88, 587.33, 783.99] }, // G6
+        ]
+      : [
+          { bass: 130.81, pad: [261.63, 329.63, 392.0], arp: [523.25, 659.25, 783.99, 587.33] }, // Cmaj9
+          { bass: 110.0, pad: [220.0, 261.63, 329.63], arp: [440.0, 523.25, 659.25, 783.99] }, // Am7
+          { bass: 87.31, pad: [174.61, 220.0, 261.63], arp: [349.23, 440.0, 523.25, 659.25] }, // Fmaj7
+          { bass: 98.0, pad: [196.0, 246.94, 329.63], arp: [392.0, 493.88, 587.33, 659.25] }, // G6
+        ];
+
+  const barDur = safeDur / chords.length;
+  const stepDur = 0.375; // 160 eighth-notes/min groove
+
+  for (let i = 0; i < length; i++) {
+    const t = i / sampleRate;
+    const barIdx = Math.min(chords.length - 1, Math.floor(t / barDur));
+    const localBarT = t - barIdx * barDur;
+    const chord = chords[barIdx];
+
+    // Smooth chord pad envelope
+    const padIn = Math.min(1, localBarT / 0.28);
+    const padOut = Math.min(1, (barDur - localBarT) / 0.22);
+    const padEnv = padIn * padOut;
+    let padSum = 0;
+    for (let p = 0; p < chord.pad.length; p++) {
+      const f = chord.pad[p];
+      padSum += Math.sin(2 * Math.PI * f * t) * 0.16 + Math.sin(2 * Math.PI * f * 2 * t) * 0.03;
+    }
+
+    // Warm bass pulse on beats
+    const bassBeatT = localBarT % 0.75;
+    const bassEnv = Math.min(1, bassBeatT / 0.02) * Math.exp(-bassBeatT * 3.1);
+    const bassTone =
+      (Math.sin(2 * Math.PI * chord.bass * t) * 0.72 +
+        Math.sin(2 * Math.PI * chord.bass * 2 * t) * 0.2) *
+      bassEnv *
+      0.34;
+
+    // Gentle bell arpeggio
+    const stepIdx = Math.floor(t / stepDur);
+    const stepLocalT = t - stepIdx * stepDur;
+    const arpFreq = chord.arp[stepIdx % chord.arp.length];
+    const arpEnv = Math.min(1, stepLocalT / 0.012) * Math.exp(-stepLocalT * 6.5);
+    const arpTone =
+      (Math.sin(2 * Math.PI * arpFreq * t) * 0.75 +
+        Math.sin(2 * Math.PI * arpFreq * 2 * t) * 0.18) *
+      arpEnv *
+      0.24;
+
+    // Overall clip fade-in/out
+    const fadeIn = Math.min(1, t / 0.3);
+    const fadeOut = Math.min(1, (safeDur - t) / 0.45);
+    samples[i] = Math.max(
+      -0.9,
+      Math.min(0.9, (padSum * padEnv + bassTone + arpTone) * fadeIn * fadeOut * 0.78)
+    );
+  }
+
+  const label =
+    style === 'tech_pulse' ? 'BGM: Tech Pulse Ambient' : 'BGM: Uplifting Studio Ambient';
+  const result = {
+    dataUrl: encodeMonoPcm16WavToDataUrl(samples, sampleRate),
+    duration: safeDur,
+    name: label,
+  };
+  bgmCache.set(cacheKey, result);
+  return result;
+}
+

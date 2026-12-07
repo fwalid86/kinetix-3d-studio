@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import {
   AudioClip,
   CameraViewMode,
+  CompositingConfig,
+  DEFAULT_COMPOSITING_CONFIG,
   DEFAULT_EFFECTS_CONFIG,
   DEFAULT_SUBTITLE_CONFIG,
   EnvironmentPreset,
@@ -81,6 +83,7 @@ export interface KinetixProjectData {
   environmentPreset?: EnvironmentPreset;
   lightingConfig?: SceneLightingConfig;
   effectsConfig?: SceneEffectsConfig;
+  compositingConfig?: CompositingConfig;
   showGrid?: boolean;
   screenPreview?: ScreenPreviewId;
   audioClips?: AudioClip[];
@@ -671,6 +674,10 @@ export function parseProjectJsonText(text: string): KinetixProjectData {
     effectsConfig:
       parsed.effectsConfig && typeof parsed.effectsConfig === 'object'
         ? { ...DEFAULT_EFFECTS_CONFIG, ...(parsed.effectsConfig as Partial<SceneEffectsConfig>) }
+        : undefined,
+    compositingConfig:
+      parsed.compositingConfig && typeof parsed.compositingConfig === 'object'
+        ? { ...DEFAULT_COMPOSITING_CONFIG, ...(parsed.compositingConfig as Partial<CompositingConfig>) }
         : undefined,
     showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : undefined,
     screenPreview: typeof parsed.screenPreview === 'string' ? (parsed.screenPreview as ScreenPreviewId) : undefined,
