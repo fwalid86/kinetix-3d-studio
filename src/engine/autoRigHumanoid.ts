@@ -121,7 +121,16 @@ function extractMaterialSummary(mat: THREE.Material | THREE.Material[]): Partial
   if (typeof std.opacity === 'number' && Number.isFinite(std.opacity)) {
     out.opacity = clamp(std.opacity, 0.05, 1);
   }
-  out.wireframe = Boolean((std as THREE.MeshStandardMaterial).wireframe);
+  const phys = primary as THREE.MeshPhysicalMaterial;
+  if (typeof phys.clearcoat === 'number' && Number.isFinite(phys.clearcoat)) {
+    out.clearcoat = clamp(phys.clearcoat, 0, 1);
+  }
+  if (typeof phys.transmission === 'number' && Number.isFinite(phys.transmission)) {
+    out.transmission = clamp(phys.transmission, 0, 1);
+  }
+  out.wireframe = Boolean(std.wireframe);
+  out.flatShading = Boolean(std.flatShading);
+  out.doubleSided = primary.side === THREE.DoubleSide;
   return out;
 }
 
@@ -784,6 +793,56 @@ export function removeAutoRigHumanoid(hostObj: THREE.Object3D): boolean {
   return true;
 }
 
+function readAttrToFloat32Array(
+  attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  targetItemSize = attr.itemSize
+): Float32Array {
+  const count = attr.count;
+  const out = new Float32Array(count * targetItemSize);
+  for (let i = 0; i < count; i++) {
+    const base = i * targetItemSize;
+    if (targetItemSize >= 1) out[base] = attr.getX(i);
+    if (targetItemSize >= 2) out[base + 1] = attr.getY(i);
+    if (targetItemSize >= 3) out[base + 2] = attr.getZ(i);
+    if (targetItemSize >= 4) out[base + 3] = attr.getW(i);
+  }
+  return out;
+}
+
+function unpackGeometryToStandardFloat32(geo: THREE.BufferGeometry): void {
+  const standardAttrs: Array<{ name: string; expectedSize?: number }> = [
+    { name: 'position', expectedSize: 3 },
+    { name: 'normal', expectedSize: 3 },
+    { name: 'uv', expectedSize: 2 },
+    { name: 'uv1', expectedSize: 2 },
+    { name: 'color' },
+  ];
+  const keepNames = new Set(standardAttrs.map((a) => a.name));
+
+  for (const attrName of Object.keys(geo.attributes)) {
+    if (!keepNames.has(attrName)) {
+      // Remove tangent / bone / custom interleaved or quantized attributes that break applyMatrix4 or winding flips
+      geo.deleteAttribute(attrName);
+      continue;
+    }
+    const attr = geo.getAttribute(attrName);
+    if (!attr) continue;
+    const isInterleaved = Boolean((attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute);
+    const isNormalized = Boolean(attr.normalized);
+    const isFloat32 = !isInterleaved && attr.array instanceof Float32Array;
+    if (isInterleaved || isNormalized || !isFloat32) {
+      const targetSize =
+        attrName === 'position' || attrName === 'normal'
+          ? 3
+          : attrName === 'uv' || attrName === 'uv1'
+          ? 2
+          : Math.max(1, Math.min(4, attr.itemSize));
+      const floatArr = readAttrToFloat32Array(attr, targetSize);
+      geo.setAttribute(attrName, new THREE.BufferAttribute(floatArr, targetSize, false));
+    }
+  }
+}
+
 /**
  * Splits a single BufferGeometry into disconnected triangle components ("Loose Parts").
  * Useful when a GLB/FBX/OBJ model has multiple parts baked into one single mesh.
@@ -792,7 +851,23 @@ export function splitGeometryByLooseParts(
   sourceGeo: THREE.BufferGeometry,
   maxParts = 40
 ): THREE.BufferGeometry[] {
-  const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  const srcIndex = sourceGeo.index;
+  const srcIndexCount = srcIndex ? srcIndex.count : sourceGeo.getAttribute('position')?.count ?? 0;
+  const srcTriCount = Math.floor(srcIndexCount / 3);
+  const srcTriMatIdx = new Int32Array(srcTriCount);
+  if (sourceGeo.groups && sourceGeo.groups.length > 0) {
+    for (const grp of sourceGeo.groups) {
+      const mIdx = grp.materialIndex ?? 0;
+      const startTri = Math.floor(grp.start / 3);
+      const endTri = Math.min(srcTriCount, Math.ceil((grp.start + grp.count) / 3));
+      for (let t = startTri; t < endTri; t++) {
+        srcTriMatIdx[t] = mIdx;
+      }
+    }
+  }
+
+  const geo = srcIndex ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  unpackGeometryToStandardFloat32(geo);
   const posAttr = geo.getAttribute('position');
   if (!posAttr || posAttr.count < 3) {
     geo.dispose();
@@ -804,7 +879,7 @@ export function splitGeometryByLooseParts(
     return [];
   }
 
-  // Union-Find over triangles connected by shared welded vertices
+  // Union-Find over triangles connected by shared indices and/or welded vertices
   const parent = new Int32Array(triCount);
   for (let i = 0; i < triCount; i++) parent[i] = i;
 
@@ -825,13 +900,36 @@ export function splitGeometryByLooseParts(
     if (ra !== rb) parent[rb] = ra;
   };
 
+  if (srcIndex) {
+    const idxOwner = new Map<number, number>();
+    for (let t = 0; t < triCount; t++) {
+      for (let k = 0; k < 3; k++) {
+        const origIdx = srcIndex.getX(t * 3 + k);
+        const prevTri = idxOwner.get(origIdx);
+        if (prevTri === undefined) {
+          idxOwner.set(origIdx, t);
+        } else {
+          union(prevTri, t);
+        }
+      }
+    }
+  }
+
+  geo.computeBoundingBox();
+  const bboxSize = new THREE.Vector3();
+  if (geo.boundingBox && !geo.boundingBox.isEmpty()) {
+    geo.boundingBox.getSize(bboxSize);
+  }
+  const maxDim = Math.max(bboxSize.x, bboxSize.y, bboxSize.z, 1e-4);
+  const weldScale = Math.max(10, Math.min(1e7, 1e4 / maxDim));
+
   const vertOwner = new Map<string, number>();
   for (let t = 0; t < triCount; t++) {
     for (let k = 0; k < 3; k++) {
       const vi = t * 3 + k;
-      const key = `${Math.round(posAttr.getX(vi) * 5000)}_${Math.round(
-        posAttr.getY(vi) * 5000
-      )}_${Math.round(posAttr.getZ(vi) * 5000)}`;
+      const key = `${Math.round(posAttr.getX(vi) * weldScale)}_${Math.round(
+        posAttr.getY(vi) * weldScale
+      )}_${Math.round(posAttr.getZ(vi) * weldScale)}`;
       const prevTri = vertOwner.get(key);
       if (prevTri === undefined) {
         vertOwner.set(key, t);
@@ -869,18 +967,25 @@ export function splitGeometryByLooseParts(
 
   const normAttr = geo.getAttribute('normal');
   const uvAttr = geo.getAttribute('uv');
+  const uv1Attr = geo.getAttribute('uv1');
   const colorAttr = geo.getAttribute('color');
 
+  const hasGroups = Boolean(sourceGeo.groups && sourceGeo.groups.length > 0);
   const resultGeos: THREE.BufferGeometry[] = [];
   for (const tris of finalBuckets) {
-    const vCount = tris.length * 3;
+    const orderedTris = hasGroups
+      ? [...tris].sort((a, b) => (srcTriMatIdx[a] ?? 0) - (srcTriMatIdx[b] ?? 0))
+      : tris;
+    const vCount = orderedTris.length * 3;
     const pArr = new Float32Array(vCount * 3);
     const nArr = normAttr ? new Float32Array(vCount * 3) : null;
     const uArr = uvAttr ? new Float32Array(vCount * 2) : null;
-    const cArr = colorAttr ? new Float32Array(vCount * colorAttr.itemSize) : null;
+    const u1Arr = uv1Attr ? new Float32Array(vCount * 2) : null;
+    const cItemSize = colorAttr ? Math.max(1, Math.min(4, colorAttr.itemSize)) : 0;
+    const cArr = colorAttr ? new Float32Array(vCount * cItemSize) : null;
 
     let cursor = 0;
-    for (const t of tris) {
+    for (const t of orderedTris) {
       for (let k = 0; k < 3; k++) {
         const srcVi = t * 3 + k;
         pArr[cursor * 3] = posAttr.getX(srcVi);
@@ -895,10 +1000,16 @@ export function splitGeometryByLooseParts(
           uArr[cursor * 2] = uvAttr.getX(srcVi);
           uArr[cursor * 2 + 1] = uvAttr.getY(srcVi);
         }
+        if (u1Arr && uv1Attr) {
+          u1Arr[cursor * 2] = uv1Attr.getX(srcVi);
+          u1Arr[cursor * 2 + 1] = uv1Attr.getY(srcVi);
+        }
         if (cArr && colorAttr) {
-          for (let ci = 0; ci < colorAttr.itemSize; ci++) {
-            cArr[cursor * colorAttr.itemSize + ci] = colorAttr.array[srcVi * colorAttr.itemSize + ci];
-          }
+          const dstBase = cursor * cItemSize;
+          if (cItemSize >= 1) cArr[dstBase] = colorAttr.getX(srcVi);
+          if (cItemSize >= 2) cArr[dstBase + 1] = colorAttr.getY(srcVi);
+          if (cItemSize >= 3) cArr[dstBase + 2] = colorAttr.getZ(srcVi);
+          if (cItemSize >= 4) cArr[dstBase + 3] = colorAttr.getW(srcVi);
         }
         cursor += 1;
       }
@@ -909,7 +1020,21 @@ export function splitGeometryByLooseParts(
     if (nArr) partGeo.setAttribute('normal', new THREE.BufferAttribute(nArr, 3));
     else partGeo.computeVertexNormals();
     if (uArr) partGeo.setAttribute('uv', new THREE.BufferAttribute(uArr, 2));
-    if (cArr && colorAttr) partGeo.setAttribute('color', new THREE.BufferAttribute(cArr, colorAttr.itemSize));
+    if (u1Arr) partGeo.setAttribute('uv1', new THREE.BufferAttribute(u1Arr, 2));
+    if (cArr && cItemSize > 0) partGeo.setAttribute('color', new THREE.BufferAttribute(cArr, cItemSize));
+    if (hasGroups && orderedTris.length > 0) {
+      let runStart = 0;
+      let runMat = srcTriMatIdx[orderedTris[0]] ?? 0;
+      for (let ti = 1; ti < orderedTris.length; ti++) {
+        const mIdx = srcTriMatIdx[orderedTris[ti]] ?? 0;
+        if (mIdx !== runMat) {
+          partGeo.addGroup(runStart * 3, (ti - runStart) * 3, runMat);
+          runStart = ti;
+          runMat = mIdx;
+        }
+      }
+      partGeo.addGroup(runStart * 3, (orderedTris.length - runStart) * 3, runMat);
+    }
     partGeo.computeBoundingBox();
     partGeo.computeBoundingSphere();
     resultGeos.push(partGeo);
@@ -917,6 +1042,235 @@ export function splitGeometryByLooseParts(
 
   geo.dispose();
   return resultGeos;
+}
+
+function flipGeometryWinding(geo: THREE.BufferGeometry): void {
+  const idx = geo.getIndex();
+  if (idx) {
+    const arr = idx.array;
+    for (let i = 0; i + 2 < arr.length; i += 3) {
+      const tmp = arr[i + 1];
+      (arr as Uint16Array | Uint32Array)[i + 1] = arr[i + 2];
+      (arr as Uint16Array | Uint32Array)[i + 2] = tmp;
+    }
+    idx.needsUpdate = true;
+  } else {
+    for (const attrName of Object.keys(geo.attributes)) {
+      const attr = geo.getAttribute(attrName);
+      if (!attr || (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) continue;
+      if (!('array' in attr) || !attr.array) continue;
+      const itemSize = attr.itemSize;
+      const arr = attr.array as Float32Array;
+      for (let i = 0; i + 2 < attr.count; i += 3) {
+        const b1 = (i + 1) * itemSize;
+        const b2 = (i + 2) * itemSize;
+        for (let k = 0; k < itemSize; k++) {
+          const tmp = arr[b1 + k];
+          arr[b1 + k] = arr[b2 + k];
+          arr[b2 + k] = tmp;
+        }
+      }
+      attr.needsUpdate = true;
+    }
+  }
+}
+
+function bakeMeshLocalGeometry(m: THREE.Mesh): THREE.BufferGeometry {
+  const geo = m.geometry.clone();
+  const skinned = m as THREE.SkinnedMesh;
+  const hasSkeleton =
+    Boolean(skinned.isSkinnedMesh) &&
+    Boolean(skinned.skeleton) &&
+    Array.isArray(skinned.skeleton.bones) &&
+    skinned.skeleton.bones.length > 0 &&
+    Boolean(geo.getAttribute('skinIndex')) &&
+    Boolean(geo.getAttribute('skinWeight'));
+  const hasMorphs = Boolean(m.morphTargetInfluences && m.morphTargetInfluences.length > 0);
+
+  if (hasSkeleton || hasMorphs) {
+    let skinIndexAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
+    let skinWeightAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
+    let bones: THREE.Bone[] = [];
+
+    if (hasSkeleton) {
+      bones = skinned.skeleton.bones;
+      // Ensure any skeleton bones outside m's immediate subtree also have fresh world matrices
+      for (const bone of bones) {
+        if (!bone) continue;
+        let top: THREE.Object3D = bone;
+        while (top.parent) top = top.parent;
+        top.updateMatrixWorld(true);
+      }
+      skinned.updateMatrixWorld(true);
+      skinned.skeleton.update();
+      skinIndexAttr = m.geometry.getAttribute('skinIndex');
+      skinWeightAttr = m.geometry.getAttribute('skinWeight');
+    }
+
+    const canApplyVertexSkin = (vi: number): boolean => {
+      if (!hasSkeleton || !skinIndexAttr || !skinWeightAttr) return false;
+      const w0 = skinWeightAttr.getX(vi);
+      const w1 = skinWeightAttr.getY(vi);
+      const w2 = skinWeightAttr.getZ(vi);
+      const w3 = skinWeightAttr.getW(vi);
+      if (Math.abs(w0) + Math.abs(w1) + Math.abs(w2) + Math.abs(w3) <= 1e-6) return false;
+      if (w0 !== 0 && !bones[skinIndexAttr.getX(vi)]) return false;
+      if (w1 !== 0 && !bones[skinIndexAttr.getY(vi)]) return false;
+      if (w2 !== 0 && !bones[skinIndexAttr.getZ(vi)]) return false;
+      if (w3 !== 0 && !bones[skinIndexAttr.getW(vi)]) return false;
+      return true;
+    };
+
+    const posAttr = geo.getAttribute('position');
+    if (posAttr) {
+      const bakedPos = new Float32Array(posAttr.count * 3);
+      const v = new THREE.Vector3();
+      for (let i = 0; i < posAttr.count; i++) {
+        if (canApplyVertexSkin(i)) {
+          m.getVertexPosition(i, v);
+        } else {
+          // Un-skinned / zero-weight vertex: evaluate morphs if present, without collapsing to (0,0,0)
+          THREE.Mesh.prototype.getVertexPosition.call(m, i, v);
+        }
+        bakedPos[i * 3] = Number.isFinite(v.x) ? v.x : 0;
+        bakedPos[i * 3 + 1] = Number.isFinite(v.y) ? v.y : 0;
+        bakedPos[i * 3 + 2] = Number.isFinite(v.z) ? v.z : 0;
+      }
+      geo.setAttribute('position', new THREE.BufferAttribute(bakedPos, 3));
+    }
+
+    const normAttr = geo.getAttribute('normal');
+    if (hasSkeleton && normAttr) {
+      const bakedNorm = new Float32Array(normAttr.count * 3);
+      const n4 = new THREE.Vector4();
+      const n3 = new THREE.Vector3();
+      for (let i = 0; i < normAttr.count; i++) {
+        if (canApplyVertexSkin(i)) {
+          n4.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i), 0);
+          skinned.applyBoneTransform(i, n4);
+          n3.set(n4.x, n4.y, n4.z);
+        } else {
+          n3.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i));
+        }
+        if (Number.isFinite(n3.x) && Number.isFinite(n3.y) && Number.isFinite(n3.z) && n3.lengthSq() > 1e-10) {
+          n3.normalize();
+        } else {
+          n3.set(0, 1, 0);
+        }
+        bakedNorm[i * 3] = n3.x;
+        bakedNorm[i * 3 + 1] = n3.y;
+        bakedNorm[i * 3 + 2] = n3.z;
+      }
+      geo.setAttribute('normal', new THREE.BufferAttribute(bakedNorm, 3));
+    }
+  }
+
+  if (geo.getAttribute('skinIndex')) geo.deleteAttribute('skinIndex');
+  if (geo.getAttribute('skinWeight')) geo.deleteAttribute('skinWeight');
+  if (geo.morphAttributes) geo.morphAttributes = {};
+  unpackGeometryToStandardFloat32(geo);
+  return geo;
+}
+
+function applyTransformToGeometry(geo: THREE.BufferGeometry, mat: THREE.Matrix4): void {
+  unpackGeometryToStandardFloat32(geo);
+  geo.applyMatrix4(mat);
+  if (mat.determinant() < 0) {
+    flipGeometryWinding(geo);
+  }
+  if (!geo.getAttribute('normal')) {
+    geo.computeVertexNormals();
+  }
+}
+
+function bakeInstancedMeshCombinedGeometry(
+  inst: THREE.InstancedMesh,
+  baseLocalGeo: THREE.BufferGeometry,
+  invRoot: THREE.Matrix4
+): THREE.BufferGeometry | null {
+  const count = Math.min(inst.count, 1000);
+  if (count <= 0) return null;
+
+  const srcGeo = baseLocalGeo.index ? baseLocalGeo.toNonIndexed() : baseLocalGeo.clone();
+  unpackGeometryToStandardFloat32(srcGeo);
+  const srcPos = srcGeo.getAttribute('position');
+  if (!srcPos || srcPos.count === 0) {
+    srcGeo.dispose();
+    return null;
+  }
+  const srcNorm = srcGeo.getAttribute('normal');
+  const srcUv = srcGeo.getAttribute('uv');
+  const srcUv1 = srcGeo.getAttribute('uv1');
+  const srcColor = srcGeo.getAttribute('color');
+  const hasInstColor = Boolean(inst.instanceColor);
+  const vPerInst = srcPos.count;
+  const totalVerts = vPerInst * count;
+
+  const pArr = new Float32Array(totalVerts * 3);
+  const nArr = srcNorm ? new Float32Array(totalVerts * 3) : null;
+  const uArr = srcUv ? new Float32Array(totalVerts * 2) : null;
+  const u1Arr = srcUv1 ? new Float32Array(totalVerts * 2) : null;
+  const cArr = srcColor || hasInstColor ? new Float32Array(totalVerts * 3) : null;
+
+  const instMat = new THREE.Matrix4();
+  const relMat = new THREE.Matrix4();
+  const normalMat = new THREE.Matrix3();
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const instCol = new THREE.Color(1, 1, 1);
+
+  for (let idx = 0; idx < count; idx++) {
+    inst.getMatrixAt(idx, instMat);
+    relMat.multiplyMatrices(invRoot, inst.matrixWorld).multiply(instMat);
+    normalMat.getNormalMatrix(relMat);
+    if (hasInstColor) {
+      inst.getColorAt(idx, instCol);
+    }
+    const baseOffset = idx * vPerInst;
+    for (let vi = 0; vi < vPerInst; vi++) {
+      const dst = baseOffset + vi;
+      v.set(srcPos.getX(vi), srcPos.getY(vi), srcPos.getZ(vi)).applyMatrix4(relMat);
+      pArr[dst * 3] = v.x;
+      pArr[dst * 3 + 1] = v.y;
+      pArr[dst * 3 + 2] = v.z;
+      if (nArr && srcNorm) {
+        n.set(srcNorm.getX(vi), srcNorm.getY(vi), srcNorm.getZ(vi))
+          .applyMatrix3(normalMat)
+          .normalize();
+        nArr[dst * 3] = n.x;
+        nArr[dst * 3 + 1] = n.y;
+        nArr[dst * 3 + 2] = n.z;
+      }
+      if (uArr && srcUv) {
+        uArr[dst * 2] = srcUv.getX(vi);
+        uArr[dst * 2 + 1] = srcUv.getY(vi);
+      }
+      if (u1Arr && srcUv1) {
+        u1Arr[dst * 2] = srcUv1.getX(vi);
+        u1Arr[dst * 2 + 1] = srcUv1.getY(vi);
+      }
+      if (cArr) {
+        const cr = srcColor ? srcColor.getX(vi) : 1;
+        const cg = srcColor ? srcColor.getY(vi) : 1;
+        const cb = srcColor ? srcColor.getZ(vi) : 1;
+        cArr[dst * 3] = cr * instCol.r;
+        cArr[dst * 3 + 1] = cg * instCol.g;
+        cArr[dst * 3 + 2] = cb * instCol.b;
+      }
+    }
+  }
+
+  srcGeo.dispose();
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pArr, 3));
+  if (nArr) merged.setAttribute('normal', new THREE.BufferAttribute(nArr, 3));
+  else merged.computeVertexNormals();
+  if (uArr) merged.setAttribute('uv', new THREE.BufferAttribute(uArr, 2));
+  if (u1Arr) merged.setAttribute('uv1', new THREE.BufferAttribute(u1Arr, 2));
+  if (cArr) merged.setAttribute('color', new THREE.BufferAttribute(cArr, 3));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
 }
 
 /**
@@ -930,7 +1284,12 @@ export function buildSplitModelParts(
   const ownMeshes = collectOwnRenderableMeshes(rootObj);
   if (ownMeshes.length === 0) return [];
 
-  rootObj.updateMatrixWorld(true);
+  let topRoot: THREE.Object3D = rootObj;
+  while (topRoot.parent) topRoot = topRoot.parent;
+  topRoot.updateMatrixWorld(true);
+
+  const rootDet = rootObj.matrixWorld.determinant();
+  if (!Number.isFinite(rootDet) || Math.abs(rootDet) < 1e-12) return [];
   const invRoot = new THREE.Matrix4().copy(rootObj.matrixWorld).invert();
   const entries: SplitPartEntry[] = [];
 
@@ -946,11 +1305,19 @@ export function buildSplitModelParts(
     }
     const center = new THREE.Vector3();
     localGeo.boundingBox.getCenter(center);
+    if (!Number.isFinite(center.x) || !Number.isFinite(center.y) || !Number.isFinite(center.z)) {
+      localGeo.dispose();
+      return;
+    }
     localGeo.translate(-center.x, -center.y, -center.z);
     localGeo.computeBoundingBox();
     localGeo.computeBoundingSphere();
 
-    const clonedMat = cloneMaterialSafely(material);
+    const rawClonedMat = cloneMaterialSafely(material);
+    const clonedMat =
+      Array.isArray(rawClonedMat) && (!localGeo.groups || localGeo.groups.length === 0)
+        ? rawClonedMat[0] ?? new THREE.MeshStandardMaterial()
+        : rawClonedMat;
     const partMesh = new THREE.Mesh(localGeo, clonedMat);
     partMesh.name = name;
     partMesh.castShadow = true;
@@ -967,34 +1334,110 @@ export function buildSplitModelParts(
     });
   };
 
-  if (ownMeshes.length >= 2) {
+  const hasMultiInstance = ownMeshes.some(
+    (m) => (m as THREE.InstancedMesh).isInstancedMesh && (m as THREE.InstancedMesh).count > 1
+  );
+
+  if (ownMeshes.length >= 2 || hasMultiInstance) {
     ownMeshes.forEach((m, idx) => {
-      const geo = m.geometry.clone();
-      if (geo.getAttribute('skinIndex')) geo.deleteAttribute('skinIndex');
-      if (geo.getAttribute('skinWeight')) geo.deleteAttribute('skinWeight');
-      const relMat = new THREE.Matrix4().multiplyMatrices(invRoot, m.matrixWorld);
-      geo.applyMatrix4(relMat);
-      if (!geo.getAttribute('normal')) geo.computeVertexNormals();
       const rawName = (m.name || '').trim();
       const cleanName =
         rawName && !/^mesh_?\d*$/i.test(rawName)
           ? rawName.slice(0, 48)
           : `${baseName}_Bagian_${idx + 1}`;
-      finalizeMeshEntry(cleanName, geo, m.material);
+      const baseLocalGeo = bakeMeshLocalGeometry(m);
+
+      if ((m as THREE.InstancedMesh).isInstancedMesh) {
+        const inst = m as THREE.InstancedMesh;
+        if (inst.count <= 0) {
+          baseLocalGeo.dispose();
+          return;
+        }
+        if (inst.count <= 32) {
+          const instMat = new THREE.Matrix4();
+          const instCol = new THREE.Color();
+          for (let ii = 0; ii < inst.count; ii++) {
+            inst.getMatrixAt(ii, instMat);
+            const relMat = new THREE.Matrix4()
+              .multiplyMatrices(invRoot, m.matrixWorld)
+              .multiply(instMat);
+            const geo = baseLocalGeo.clone();
+            applyTransformToGeometry(geo, relMat);
+            let instMaterial = m.material;
+            if (inst.instanceColor) {
+              inst.getColorAt(ii, instCol);
+              const tinted = cloneMaterialSafely(m.material);
+              const mats = Array.isArray(tinted) ? tinted : [tinted];
+              mats.forEach((mt) => {
+                const std = mt as THREE.MeshStandardMaterial;
+                if (std?.color) std.color.multiply(instCol);
+              });
+              instMaterial = tinted;
+            }
+            finalizeMeshEntry(
+              inst.count === 1 ? cleanName : `${cleanName}_${ii + 1}`,
+              geo,
+              instMaterial
+            );
+          }
+          baseLocalGeo.dispose();
+          return;
+        }
+        const combined = bakeInstancedMeshCombinedGeometry(inst, baseLocalGeo, invRoot);
+        baseLocalGeo.dispose();
+        if (combined) {
+          const matCopy = cloneMaterialSafely(m.material);
+          if (inst.instanceColor) {
+            const mats = Array.isArray(matCopy) ? matCopy : [matCopy];
+            mats.forEach((mt) => {
+              const std = mt as THREE.MeshStandardMaterial;
+              if (std) {
+                std.vertexColors = true;
+                std.needsUpdate = true;
+              }
+            });
+          }
+          finalizeMeshEntry(cleanName, combined, matCopy);
+        }
+        return;
+      }
+
+      const relMat = new THREE.Matrix4().multiplyMatrices(invRoot, m.matrixWorld);
+      applyTransformToGeometry(baseLocalGeo, relMat);
+      finalizeMeshEntry(cleanName, baseLocalGeo, m.material);
     });
     return entries;
   }
 
   // Single mesh: try splitting by disconnected triangle islands (loose parts)
   const single = ownMeshes[0];
-  const localSingleGeo = single.geometry.clone();
-  if (localSingleGeo.getAttribute('skinIndex')) localSingleGeo.deleteAttribute('skinIndex');
-  if (localSingleGeo.getAttribute('skinWeight')) localSingleGeo.deleteAttribute('skinWeight');
+  const localSingleGeo = bakeMeshLocalGeometry(single);
   const relMat = new THREE.Matrix4().multiplyMatrices(invRoot, single.matrixWorld);
-  localSingleGeo.applyMatrix4(relMat);
-  if (!localSingleGeo.getAttribute('normal')) localSingleGeo.computeVertexNormals();
+  let singleMat = single.material;
+  if ((single as THREE.InstancedMesh).isInstancedMesh) {
+    const inst = single as THREE.InstancedMesh;
+    if (inst.count <= 0) {
+      localSingleGeo.dispose();
+      return [];
+    }
+    const instMat = new THREE.Matrix4();
+    inst.getMatrixAt(0, instMat);
+    relMat.multiply(instMat);
+    if (inst.instanceColor) {
+      const instCol = new THREE.Color();
+      inst.getColorAt(0, instCol);
+      const tinted = cloneMaterialSafely(single.material);
+      const mats = Array.isArray(tinted) ? tinted : [tinted];
+      mats.forEach((mt) => {
+        const std = mt as THREE.MeshStandardMaterial;
+        if (std?.color) std.color.multiply(instCol);
+      });
+      singleMat = tinted;
+    }
+  }
+  applyTransformToGeometry(localSingleGeo, relMat);
 
-  const looseParts = splitGeometryByLooseParts(localSingleGeo, 40);
+  const looseParts = splitGeometryByLooseParts(localSingleGeo, 64);
   localSingleGeo.dispose();
 
   if (looseParts.length <= 1) {
@@ -1003,7 +1446,7 @@ export function buildSplitModelParts(
   }
 
   looseParts.forEach((partGeo, idx) => {
-    finalizeMeshEntry(`${baseName}_Bagian_${idx + 1}`, partGeo, single.material);
+    finalizeMeshEntry(`${baseName}_Bagian_${idx + 1}`, partGeo, singleMat);
   });
   return entries;
 }

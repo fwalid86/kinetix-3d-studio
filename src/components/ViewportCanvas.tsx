@@ -102,6 +102,7 @@ export interface ViewportHandle {
   ) => { min: Vec3Tuple; max: Vec3Tuple; center: Vec3Tuple } | null;
   clearScene: () => void;
   getObject: (id: string) => THREE.Object3D | undefined;
+  getObjectClips: (id: string) => THREE.AnimationClip[] | undefined;
   getAllSceneGroup: () => THREE.Group | null;
   focusObject: (id: string) => void;
   focusSelection: () => void;
@@ -2720,8 +2721,18 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       registerObject: (id, obj, clips) => {
         const eng = engineRef.current;
         if (!eng) return;
+        const prev = eng.objectMap.get(id);
+        if (prev && prev !== obj) {
+          if (eng.transformControls.object === prev) eng.transformControls.detach();
+          prev.parent?.remove(prev);
+        }
+        eng.mixerMap.delete(id);
+        eng.clipsMap.delete(id);
+
         obj.userData.nodeId = id;
-        eng.userRoot.add(obj);
+        if (obj.parent !== eng.userRoot) {
+          eng.userRoot.add(obj);
+        }
         eng.objectMap.set(id, obj);
 
         if (clips && clips.length > 0) {
@@ -2904,6 +2915,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.requestRender();
       },
       getObject: (id) => engineRef.current?.objectMap.get(id),
+      getObjectClips: (id) => engineRef.current?.clipsMap.get(id),
       getAllSceneGroup: () => engineRef.current?.userRoot ?? null,
       focusObject: (id) => {
         const eng = engineRef.current;

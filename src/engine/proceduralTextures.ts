@@ -108,6 +108,7 @@ export function getProceduralTexture(
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.anisotropy = maxAnisotropy;
+  texture.userData = { ...(texture.userData || {}), isProceduralPreset: true, presetId: id };
   texture.needsUpdate = true;
 
   textureCache.set(id, texture);

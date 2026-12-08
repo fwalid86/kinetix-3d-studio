@@ -101,22 +101,64 @@ const STORAGE_KEY = 'kinetix_saved_projects_v1';
 
 export function serializeObjectParts(obj: THREE.Object3D): SerializedMeshPart[] {
   const parts: SerializedMeshPart[] = [];
+  obj.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(obj.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+  const relPos = new THREE.Vector3();
+  const relQuat = new THREE.Quaternion();
+  const relScale = new THREE.Vector3();
+  const relEuler = new THREE.Euler();
+
   const visitOwn = (cur: THREE.Object3D) => {
     const mesh = cur as THREE.Mesh;
     if (mesh.isMesh && !mesh.userData.isHelperMesh && mesh.geometry) {
-      const pos = mesh.geometry.attributes.position as THREE.BufferAttribute | undefined;
+      const pos = mesh.geometry.attributes.position as
+        | THREE.BufferAttribute
+        | THREE.InterleavedBufferAttribute
+        | undefined;
       if (pos) {
-        const uv = mesh.geometry.attributes.uv as THREE.BufferAttribute | undefined;
+        const uv = mesh.geometry.attributes.uv as
+          | THREE.BufferAttribute
+          | THREE.InterleavedBufferAttribute
+          | undefined;
         const idx = mesh.geometry.index;
         const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
 
+        const positions: number[] = [];
+        for (let i = 0; i < pos.count; i++) {
+          positions.push(
+            Number(pos.getX(i).toFixed(4)),
+            Number(pos.getY(i).toFixed(4)),
+            Number(pos.getZ(i).toFixed(4))
+          );
+        }
+        let uvs: number[] | undefined;
+        if (uv) {
+          uvs = [];
+          for (let i = 0; i < uv.count; i++) {
+            uvs.push(Number(uv.getX(i).toFixed(4)), Number(uv.getY(i).toFixed(4)));
+          }
+        }
+
+        let partPos: Vec3Tuple = [mesh.position.x, mesh.position.y, mesh.position.z];
+        let partRot: Vec3Tuple = [mesh.rotation.x, mesh.rotation.y, mesh.rotation.z];
+        let partScale: Vec3Tuple = [mesh.scale.x, mesh.scale.y, mesh.scale.z];
+        if (cur !== obj && cur.parent !== obj) {
+          relMat.multiplyMatrices(invRoot, cur.matrixWorld);
+          relMat.decompose(relPos, relQuat, relScale);
+          relEuler.setFromQuaternion(relQuat, 'XYZ');
+          partPos = [relPos.x, relPos.y, relPos.z];
+          partRot = [relEuler.x, relEuler.y, relEuler.z];
+          partScale = [relScale.x, relScale.y, relScale.z];
+        }
+
         parts.push({
-          positions: Array.from(pos.array as ArrayLike<number>, (v) => Number(v.toFixed(4))),
+          positions,
           indices: idx ? Array.from(idx.array as ArrayLike<number>) : undefined,
-          uvs: uv ? Array.from(uv.array as ArrayLike<number>, (v) => Number(v.toFixed(4))) : undefined,
-          position: [mesh.position.x, mesh.position.y, mesh.position.z],
-          rotation: [mesh.rotation.x, mesh.rotation.y, mesh.rotation.z],
-          scale: [mesh.scale.x, mesh.scale.y, mesh.scale.z],
+          uvs,
+          position: partPos,
+          rotation: partRot,
+          scale: partScale,
           color: mat?.color ? `#${mat.color.getHexString()}` : '#cbd5e1',
           roughness: mat?.roughness ?? 0.35,
           metalness: mat?.metalness ?? 0.15,

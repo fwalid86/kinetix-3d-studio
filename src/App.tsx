@@ -391,6 +391,10 @@ export default function App() {
   const lastSelectedIdRef = useRef<string | null>(null);
 
   // Global Scene + Geometry Undo / Redo History (up to 40 chronological snapshots + cached removed Three.js objects)
+  type CachedSceneObjectRef = {
+    object: THREE.Object3D;
+    clips?: THREE.AnimationClip[];
+  };
   type SceneHistorySnapshot = {
     nodes: SceneNodeMeta[];
     selectedId: string | null;
@@ -404,6 +408,7 @@ export default function App() {
     compositingConfig?: CompositingConfig;
     duration?: number;
     showGrid?: boolean;
+    objectRefs?: Map<string, CachedSceneObjectRef>;
     geoEdit?: {
       nodeId: string;
       geometry: THREE.BufferGeometry;
@@ -441,32 +446,73 @@ export default function App() {
   const cloneNodesSnapshot = (list: SceneNodeMeta[]): SceneNodeMeta[] =>
     JSON.parse(JSON.stringify(list)) as SceneNodeMeta[];
 
+  const commitNodes = useCallback(
+    (updater: SceneNodeMeta[] | ((prev: SceneNodeMeta[]) => SceneNodeMeta[])) => {
+      const next = typeof updater === 'function' ? updater(nodesRef.current) : updater;
+      nodesRef.current = next;
+      setNodes(next);
+      return next;
+    },
+    []
+  );
+
+  const applySelectionState = useCallback((nextIds: string[], nextPrimary: string | null) => {
+    multiSelectSyncSkipRef.current = nextPrimary !== selectedIdRef.current;
+    selectedIdsRef.current = nextIds;
+    selectedIdRef.current = nextPrimary;
+    setSelectedIds(nextIds);
+    setSelectedId(nextPrimary);
+    lastSelectedIdRef.current = nextPrimary;
+  }, []);
+
   const captureCurrentSceneSnapshot = useCallback(
     (
       label: string,
       geoEdit?: { nodeId: string; geometry: THREE.BufferGeometry }
-    ): SceneHistorySnapshot => ({
-      nodes: cloneNodesSnapshot(nodesRef.current),
-      selectedId: selectedIdRef.current,
-      selectedIds: [...selectedIdsRef.current],
-      studioMode: studioModeRef.current,
-      stagedPoseNodeIds: [...stagedPoseHistoryRef.current],
-      stagedMaterialNodeIds: [...stagedMaterialHistoryRef.current],
-      environmentPreset: environmentPresetHistoryRef.current,
-      lightingConfig: { ...lightingConfigHistoryRef.current },
-      effectsConfig: { ...effectsConfigHistoryRef.current },
-      compositingConfig: { ...compositingConfigHistoryRef.current },
-      duration: durationHistoryRef.current,
-      showGrid: showGridHistoryRef.current,
-      ...(geoEdit ? { geoEdit } : {}),
-      label,
-    }),
+    ): SceneHistorySnapshot => {
+      const objectRefs = new Map<string, CachedSceneObjectRef>();
+      const vp = viewportRef.current;
+      if (vp) {
+        for (const n of nodesRef.current) {
+          const obj = vp.getObject(n.id);
+          if (obj) {
+            objectRefs.set(n.id, {
+              object: obj,
+              clips: vp.getObjectClips(n.id),
+            });
+          }
+        }
+      }
+      return {
+        nodes: cloneNodesSnapshot(nodesRef.current),
+        selectedId: selectedIdRef.current,
+        selectedIds: [...selectedIdsRef.current],
+        studioMode: studioModeRef.current,
+        stagedPoseNodeIds: [...stagedPoseHistoryRef.current],
+        stagedMaterialNodeIds: [...stagedMaterialHistoryRef.current],
+        environmentPreset: environmentPresetHistoryRef.current,
+        lightingConfig: { ...lightingConfigHistoryRef.current },
+        effectsConfig: { ...effectsConfigHistoryRef.current },
+        compositingConfig: { ...compositingConfigHistoryRef.current },
+        duration: durationHistoryRef.current,
+        showGrid: showGridHistoryRef.current,
+        objectRefs,
+        ...(geoEdit ? { geoEdit } : {}),
+        label,
+      };
+    },
     []
   );
 
   const resetSceneHistory = useCallback(() => {
-    sceneUndoStackRef.current.forEach((s) => s.geoEdit?.geometry.dispose());
-    sceneRedoStackRef.current.forEach((s) => s.geoEdit?.geometry.dispose());
+    sceneUndoStackRef.current.forEach((s) => {
+      s.geoEdit?.geometry.dispose();
+      s.objectRefs?.clear();
+    });
+    sceneRedoStackRef.current.forEach((s) => {
+      s.geoEdit?.geometry.dispose();
+      s.objectRefs?.clear();
+    });
     sceneUndoStackRef.current = [];
     sceneRedoStackRef.current = [];
     deletedObjectCacheRef.current.clear();
@@ -495,8 +541,12 @@ export default function App() {
       if (stack.length > 40) {
         const dropped = stack.shift();
         dropped?.geoEdit?.geometry.dispose();
+        dropped?.objectRefs?.clear();
       }
-      sceneRedoStackRef.current.forEach((s) => s.geoEdit?.geometry.dispose());
+      sceneRedoStackRef.current.forEach((s) => {
+        s.geoEdit?.geometry.dispose();
+        s.objectRefs?.clear();
+      });
       sceneRedoStackRef.current = [];
       setHistoryCounts({ undo: stack.length, redo: 0 });
     },
@@ -886,8 +936,8 @@ export default function App() {
         keyframes: customKeyframes || [],
       };
 
-      setNodes((prev) => [...prev, newNode]);
-      setSelectedId(id);
+      commitNodes((prev) => [...prev, newNode]);
+      applySelectionState([id], id);
 
       // Immediately switch to Orbit Editor & center/zoom camera onto the newly added object
       setCameraViewMode('orbit');
@@ -898,7 +948,7 @@ export default function App() {
 
       return id;
     },
-    [plugins, webglCaps]
+    [applySelectionState, commitNodes, plugins, webglCaps]
   );
 
   const clearProjectLoadDismissTimer = useCallback(() => {
@@ -5508,14 +5558,16 @@ export default function App() {
         locked: false,
         keyframes: [],
       };
-      setNodes((prev) => [...prev, nextNode]);
-      setSelectedId(newId);
+      commitNodes((prev) => [...prev, nextNode]);
+      applySelectionState([newId], newId);
       setCameraViewMode('orbit');
       setIsPlaying(false);
       window.setTimeout(() => viewportRef.current?.focusObject(newId), 40);
       showToast(`Aset "${item.name}" ditambahkan dari Pustaka Saya`);
     },
     [
+      applySelectionState,
+      commitNodes,
       cursor3D,
       plugins,
       pushSceneHistory,
@@ -6042,13 +6094,6 @@ export default function App() {
     });
   }, [nodes]);
 
-  const applySelectionState = useCallback((nextIds: string[], nextPrimary: string | null) => {
-    multiSelectSyncSkipRef.current = nextPrimary !== selectedIdRef.current;
-    setSelectedIds(nextIds);
-    setSelectedId(nextPrimary);
-    lastSelectedIdRef.current = nextPrimary;
-  }, []);
-
   const handleSelectNode = useCallback(
     (id: string | null, opts?: { toggle?: boolean; range?: boolean }) => {
       const toggle = Boolean(opts?.toggle);
@@ -6142,43 +6187,112 @@ export default function App() {
     }
   }, []);
 
+  const diffMaterialConfig = (
+    prevMat: StudioMaterialConfig | undefined,
+    nextMat: StudioMaterialConfig
+  ): Partial<StudioMaterialConfig> | null => {
+    if (!prevMat) return { ...nextMat };
+    const patch: Partial<StudioMaterialConfig> = {};
+    let changed = false;
+    const keys: Array<keyof StudioMaterialConfig> = [
+      'color',
+      'roughness',
+      'metalness',
+      'clearcoat',
+      'transmission',
+      'opacity',
+      'emissive',
+      'emissiveIntensity',
+      'wireframe',
+      'flatShading',
+      'doubleSided',
+      'texturePreset',
+    ];
+    for (const k of keys) {
+      if (prevMat[k] !== nextMat[k]) {
+        (patch as Record<string, unknown>)[k] = nextMat[k];
+        changed = true;
+      }
+    }
+    return changed ? patch : null;
+  };
+
   const applySceneSnapshot = useCallback(
     (snap: SceneHistorySnapshot) => {
       const vp = viewportRef.current;
       if (!vp) return;
-      setStagedPoseNodeIds(snap.stagedPoseNodeIds ? [...snap.stagedPoseNodeIds] : []);
-      setStagedMaterialNodeIds(snap.stagedMaterialNodeIds ? [...snap.stagedMaterialNodeIds] : []);
+      const nextStagedPose = snap.stagedPoseNodeIds ? [...snap.stagedPoseNodeIds] : [];
+      const nextStagedMat = snap.stagedMaterialNodeIds ? [...snap.stagedMaterialNodeIds] : [];
+      stagedPoseHistoryRef.current = nextStagedPose;
+      stagedPoseNodeIdsRef.current = nextStagedPose;
+      stagedMaterialHistoryRef.current = nextStagedMat;
+      stagedMaterialNodeIdsRef.current = nextStagedMat;
+      setStagedPoseNodeIds(nextStagedPose);
+      setStagedMaterialNodeIds(nextStagedMat);
       setSelectedFaceIndices([]);
       setSelectedVertexIds([]);
 
-      const targetIds = new Set(snap.nodes.map((n) => n.id));
-      // Cache & remove any currently live objects absent from the snapshot
+      const prevById = new Map(nodesRef.current.map((n) => [n.id, n]));
+      const targetById = new Map(snap.nodes.map((n) => [n.id, n]));
+      const keptLiveIds = new Set<string>();
+      const restoredFromLiveRefIds = new Set<string>();
+
+      // Cache & remove objects absent from snapshot OR replaced with a different Object3D instance (e.g. Split/Flatten/Join)
       for (const cur of nodesRef.current) {
-        if (!targetIds.has(cur.id)) {
+        const target = targetById.get(cur.id);
+        const liveObj = vp.getObject(cur.id);
+        const snapRef = snap.objectRefs?.get(cur.id);
+        const needsRemovalOrSwap =
+          !target ||
+          (snapRef !== undefined && liveObj !== snapRef.object) ||
+          (snapRef === undefined &&
+            (cur.kind !== target.kind || cur.assetKey !== target.assetKey));
+        if (needsRemovalOrSwap) {
           cacheObjectForUndo(cur.id);
           vp.removeObject(cur.id);
+        } else if (liveObj) {
+          keptLiveIds.add(cur.id);
         }
       }
 
-      // Restore missing objects from cache (or create Group / rebuild builtin node)
+      // Restore missing or swapped objects from snapshot objectRefs -> cache -> Group -> rebuild fallback
       for (const n of snap.nodes) {
         if (!vp.getObject(n.id)) {
-          const cached = deletedObjectCacheRef.current.get(n.id);
-          if (cached) {
-            vp.registerObject(n.id, cached);
-            deletedObjectCacheRef.current.delete(n.id);
-          } else if (n.kind === 'group') {
-            const g = new THREE.Group();
-            g.name = n.name || 'Grup';
-            vp.registerObject(n.id, g);
+          const snapRef = snap.objectRefs?.get(n.id);
+          if (snapRef) {
+            vp.registerObject(n.id, snapRef.object, snapRef.clips);
+            if (
+              snapRef.clips &&
+              snapRef.clips.length > 0 &&
+              (n.activeClip || n.animationSpeed !== undefined)
+            ) {
+              vp.updateObjectClipPlayback(n.id, {
+                clipName: n.activeClip,
+                speed: n.animationSpeed ?? 1,
+                loop: true,
+              });
+            }
+            restoredFromLiveRefIds.add(n.id);
           } else {
-            const rebuilt = rebuildObjectFromProjectNode(
-              { meta: n },
-              plugins,
-              webglCaps.isSoftwareGl,
-              webglCaps.maxAniso
-            );
-            vp.registerObject(n.id, rebuilt);
+            const cached = deletedObjectCacheRef.current.get(n.id);
+            if (cached) {
+              vp.registerObject(n.id, cached);
+              deletedObjectCacheRef.current.delete(n.id);
+              restoredFromLiveRefIds.add(n.id);
+            } else if (n.kind === 'group') {
+              const g = new THREE.Group();
+              g.name = n.name || 'Grup';
+              vp.registerObject(n.id, g);
+              restoredFromLiveRefIds.add(n.id);
+            } else {
+              const rebuilt = rebuildObjectFromProjectNode(
+                { meta: n },
+                plugins,
+                webglCaps.isSoftwareGl,
+                webglCaps.maxAniso
+              );
+              vp.registerObject(n.id, rebuilt);
+            }
           }
         }
       }
@@ -6188,7 +6302,7 @@ export default function App() {
         vp.setObjectParent(n.id, n.parentId ?? null, false, n.parentSocket);
       }
 
-      // Apply transforms, visibility, lights, and materials
+      // Apply transforms, visibility, lights, and only changed/rebuilt materials (never strip existing textures)
       for (const n of snap.nodes) {
         const obj = vp.getObject(n.id);
         if (!obj) continue;
@@ -6215,13 +6329,46 @@ export default function App() {
           !n.customBanner &&
           n.material
         ) {
-          applyMaterialConfigToObject(
-            obj,
-            n.material,
-            webglCaps.isSoftwareGl,
-            webglCaps.maxAniso,
-            n.kind !== 'realistic'
-          );
+          const isSingleMeshNode =
+            n.kind === 'primitive' ||
+            n.kind === 'shape2d' ||
+            (n.kind === 'custom_mesh' && n.assetKey !== 'custom_split_part');
+          if (keptLiveIds.has(n.id)) {
+            const matDiff = diffMaterialConfig(prevById.get(n.id)?.material, n.material);
+            if (matDiff) {
+              applyMaterialConfigToObject(
+                obj,
+                n.material,
+                webglCaps.isSoftwareGl,
+                webglCaps.maxAniso,
+                false,
+                matDiff
+              );
+            }
+          } else if (restoredFromLiveRefIds.has(n.id)) {
+            const prevNode = prevById.get(n.id);
+            if (prevNode) {
+              const matDiff = diffMaterialConfig(prevNode.material, n.material);
+              if (matDiff) {
+                applyMaterialConfigToObject(
+                  obj,
+                  n.material,
+                  webglCaps.isSoftwareGl,
+                  webglCaps.maxAniso,
+                  false,
+                  matDiff
+                );
+              }
+            }
+          } else {
+            applyMaterialConfigToObject(
+              obj,
+              n.material,
+              webglCaps.isSoftwareGl,
+              webglCaps.maxAniso,
+              isSingleMeshNode
+            );
+          }
         }
         if (n.autoRigHumanoid && !obj.userData.__autoRigApplied) {
           const matchedLib = glbLibraryItemsRef.current.find((it) => it.url === n.assetKey);
@@ -6260,29 +6407,37 @@ export default function App() {
       }
 
       if (snap.environmentPreset !== undefined) {
+        environmentPresetHistoryRef.current = snap.environmentPreset;
         setEnvironmentPreset(snap.environmentPreset);
       }
       if (snap.lightingConfig !== undefined) {
+        lightingConfigHistoryRef.current = { ...snap.lightingConfig };
         setLightingConfig({ ...snap.lightingConfig });
       }
       if (snap.effectsConfig !== undefined) {
+        effectsConfigHistoryRef.current = { ...snap.effectsConfig };
         setEffectsConfig({ ...snap.effectsConfig });
       }
       if (snap.compositingConfig !== undefined) {
+        compositingConfigHistoryRef.current = { ...snap.compositingConfig };
         setCompositingConfig({ ...snap.compositingConfig });
       }
       if (snap.duration !== undefined) {
+        durationHistoryRef.current = snap.duration;
         setDuration(snap.duration);
       }
       if (snap.showGrid !== undefined) {
+        showGridHistoryRef.current = snap.showGrid;
         setShowGrid(snap.showGrid);
       }
 
-      setNodes(cloneNodesSnapshot(snap.nodes));
+      commitNodes(cloneNodesSnapshot(snap.nodes));
       applySelectionState([...snap.selectedIds], snap.selectedId);
       if (snap.studioMode) {
+        studioModeRef.current = snap.studioMode;
         setStudioMode(snap.studioMode);
       } else if (!snap.selectedId && studioModeRef.current !== 'animate') {
+        studioModeRef.current = 'animate';
         setStudioMode('animate');
       }
       vp.requestRender();
@@ -6290,6 +6445,7 @@ export default function App() {
     [
       applySelectionState,
       cacheObjectForUndo,
+      commitNodes,
       plugins,
       syncLightObjectProps,
       webglCaps.isSoftwareGl,
@@ -6474,6 +6630,7 @@ export default function App() {
     if (sceneRedoStackRef.current.length > 40) {
       const dropped = sceneRedoStackRef.current.shift();
       dropped?.geoEdit?.geometry.dispose();
+      dropped?.objectRefs?.clear();
     }
     applySceneSnapshot(prevSnap);
     prevSnap.geoEdit?.geometry.dispose();
@@ -6502,6 +6659,7 @@ export default function App() {
     if (sceneUndoStackRef.current.length > 40) {
       const dropped = sceneUndoStackRef.current.shift();
       dropped?.geoEdit?.geometry.dispose();
+      dropped?.objectRefs?.clear();
     }
     applySceneSnapshot(nextSnap);
     nextSnap.geoEdit?.geometry.dispose();
@@ -6794,7 +6952,7 @@ export default function App() {
       keyframes: [],
     };
 
-    setNodes((prev) => [
+    commitNodes((prev) => [
       ...prev.map((n) => {
         const mapped = remappedChildren.get(n.id);
         return mapped
@@ -6813,7 +6971,7 @@ export default function App() {
     applySelectionState([groupId], groupId);
     vp.requestRender();
     showToast(`${topTargets.length} objek dikelompokkan ke ${groupName}`);
-  }, [selectedIds, nodes, pushSceneHistory, applySelectionState, showToast]);
+  }, [selectedIds, nodes, pushSceneHistory, commitNodes, applySelectionState, showToast]);
 
   const handleUngroupNode = useCallback(
     (explicitGroupId?: string) => {
@@ -6975,7 +7133,7 @@ export default function App() {
 
       setStagedPoseNodeIds((prev) => prev.filter((id) => !groupSet.has(id)));
       setStagedMaterialNodeIds((prev) => prev.filter((id) => !groupSet.has(id)));
-      setNodes((prev) =>
+      commitNodes((prev) =>
         prev
           .filter((n) => !groupSet.has(n.id))
           .map((n) => {
@@ -7014,7 +7172,7 @@ export default function App() {
           : `Grup dipisahkan (${uniqueReleased.length} objek)`
       );
     },
-    [selectedId, selectedIds, nodes, pushSceneHistory, cacheObjectForUndo, applySelectionState, showToast]
+    [selectedId, selectedIds, nodes, pushSceneHistory, cacheObjectForUndo, commitNodes, applySelectionState, showToast]
   );
 
   const handleSetNodeParent = useCallback(
@@ -7058,7 +7216,7 @@ export default function App() {
       const parentName = parentId
         ? all.find((n) => n.id === parentId)?.name ?? 'Induk'
         : 'Scene Utama';
-      setNodes((prev) =>
+      commitNodes((prev) =>
         prev.map((n) => {
           if (n.id !== childId) return n;
           return {
@@ -7078,7 +7236,7 @@ export default function App() {
           : `"${childMeta.name}" dilepas ke Scene Utama`
       );
     },
-    [pushSceneHistory, showToast]
+    [commitNodes, pushSceneHistory, showToast]
   );
 
   const handleShiftPivot = useCallback(
@@ -7124,7 +7282,7 @@ export default function App() {
         Math.abs(childShift[1]) > 1e-5 ||
         Math.abs(childShift[2]) > 1e-5;
 
-      setNodes((prev) =>
+      commitNodes((prev) =>
         prev.map((n) => {
           if (n.id === nodeId) {
             const prevPivot = n.pivotOffset ?? [0, 0, 0];
@@ -7181,7 +7339,7 @@ export default function App() {
       } as const;
       showToast(`Titik pivot dipindah ke ${labelMap[mode]}`);
     },
-    [cursor3D, pushSceneHistory, showToast]
+    [commitNodes, cursor3D, pushSceneHistory, showToast]
   );
 
   const handleBatchDelete = useCallback(() => {
@@ -7194,7 +7352,7 @@ export default function App() {
       cacheObjectForUndo(id);
       viewportRef.current?.removeObject(id);
     });
-    setNodes((prev) =>
+    commitNodes((prev) =>
       prev
         .filter((n) => !targetSet.has(n.id))
         .map((n) =>
@@ -7203,12 +7361,9 @@ export default function App() {
             : n
         )
     );
-    multiSelectSyncSkipRef.current = true;
-    setSelectedIds([]);
-    setSelectedId(null);
-    lastSelectedIdRef.current = null;
+    applySelectionState([], null);
     showToast(targets.length > 1 ? `${targets.length} objek dihapus` : 'Objek dihapus');
-  }, [selectedIds, selectedId, pushSceneHistory, collectWithDescendants, cacheObjectForUndo, showToast]);
+  }, [applySelectionState, selectedIds, selectedId, pushSceneHistory, collectWithDescendants, cacheObjectForUndo, commitNodes, showToast]);
 
   const handleBatchToggleVisibility = useCallback(() => {
     const targets = selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
@@ -7217,7 +7372,7 @@ export default function App() {
     const targetSet = new Set(targets);
     const anyVisible = nodes.some((n) => targetSet.has(n.id) && n.visible);
     const nextVis = !anyVisible;
-    setNodes((prev) =>
+    commitNodes((prev) =>
       prev.map((n) => {
         if (!targetSet.has(n.id)) return n;
         const obj = viewportRef.current?.getObject(n.id);
@@ -7227,7 +7382,7 @@ export default function App() {
     );
     viewportRef.current?.requestRender();
     showToast(nextVis ? `${targets.length} objek ditampilkan` : `${targets.length} objek disembunyikan`);
-  }, [selectedIds, selectedId, nodes, pushSceneHistory, showToast]);
+  }, [selectedIds, selectedId, nodes, pushSceneHistory, commitNodes, showToast]);
 
   const handleBatchToggleLock = useCallback(() => {
     const targets = selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
@@ -7236,9 +7391,9 @@ export default function App() {
     const targetSet = new Set(targets);
     const anyLocked = nodes.some((n) => targetSet.has(n.id) && n.locked);
     const nextLock = !anyLocked;
-    setNodes((prev) => prev.map((n) => (targetSet.has(n.id) ? { ...n, locked: nextLock } : n)));
+    commitNodes((prev) => prev.map((n) => (targetSet.has(n.id) ? { ...n, locked: nextLock } : n)));
     showToast(nextLock ? `${targets.length} objek dikunci` : `Kunci ${targets.length} objek dibuka`);
-  }, [selectedIds, selectedId, nodes, pushSceneHistory, showToast]);
+  }, [selectedIds, selectedId, nodes, pushSceneHistory, commitNodes, showToast]);
 
   const duplicateNodeRoots = useCallback(
     (rawTargets: string[]) => {
@@ -7378,12 +7533,9 @@ export default function App() {
       }
 
       if (newMetas.length > 0) {
-        setNodes((prev) => [...prev, ...newMetas]);
-        multiSelectSyncSkipRef.current = true;
-        setSelectedIds(createdTopIds);
+        commitNodes((prev) => [...prev, ...newMetas]);
         const primary = createdTopIds[createdTopIds.length - 1] ?? null;
-        setSelectedId(primary);
-        lastSelectedIdRef.current = primary;
+        applySelectionState(createdTopIds, primary);
         const hasGroupRoot = topRoots.some((id) => byId.get(id)?.kind === 'group');
         showToast(
           createdTopIds.length > 1
@@ -7394,7 +7546,7 @@ export default function App() {
         );
       }
     },
-    [plugins, pushSceneHistory, showToast, syncLightObjectProps, webglCaps.isSoftwareGl, webglCaps.maxAniso]
+    [applySelectionState, commitNodes, plugins, pushSceneHistory, showToast, syncLightObjectProps, webglCaps.isSoftwareGl, webglCaps.maxAniso]
   );
 
   const handleBatchDuplicate = useCallback(() => {
@@ -7427,26 +7579,58 @@ export default function App() {
       showToast('Tidak ada objek mesh 3D lain yang valid untuk digabung.');
       return;
     }
-    const prevGeo = viewportRef.current?.captureMeshGeometry(primaryId) ?? null;
+    const isMultiPartHost = primaryObj !== primaryMesh;
+    const prevGeo = isMultiPartHost ? null : viewportRef.current?.captureMeshGeometry(primaryId) ?? null;
     pushSceneHistory(
       'Gabung mesh',
       0,
       prevGeo ? { nodeId: primaryId, geometry: prevGeo } : undefined
     );
-    viewportRef.current?.pushGeoSnapshot(primaryId);
+    if (!isMultiPartHost) {
+      viewportRef.current?.pushGeoSnapshot(primaryId);
+    }
     const merged = mergeObjectsToGeometry(
       primaryObj,
-      otherEntries.map((e) => e.obj)
+      otherEntries.map((e) => e.obj),
+      isMultiPartHost ? primaryObj : primaryMesh
     );
-    primaryMesh.geometry.dispose();
-    primaryMesh.geometry = merged;
+    if (isMultiPartHost) {
+      const vp = viewportRef.current;
+      const primaryMeta = nodesRef.current.find((n) => n.id === primaryId);
+      if (vp && primaryMeta) {
+        const childNodes = nodesRef.current.filter((n) => n.parentId === primaryId && !otherIds.includes(n.id));
+        childNodes.forEach((cn) => vp.setObjectParent(cn.id, null, false, cn.parentSocket));
+        const rawMat = Array.isArray(primaryMesh.material)
+          ? primaryMesh.material[0]?.clone()
+          : primaryMesh.material?.clone();
+        const joinedMesh = new THREE.Mesh(
+          merged,
+          rawMat ?? new THREE.MeshStandardMaterial({ color: primaryMeta.material.color })
+        );
+        joinedMesh.name = primaryMeta.name || primaryObj.name;
+        joinedMesh.position.set(primaryMeta.position[0], primaryMeta.position[1], primaryMeta.position[2]);
+        joinedMesh.rotation.set(primaryMeta.rotation[0], primaryMeta.rotation[1], primaryMeta.rotation[2]);
+        joinedMesh.scale.set(primaryMeta.scale[0], primaryMeta.scale[1], primaryMeta.scale[2]);
+        joinedMesh.visible = primaryMeta.visible;
+        joinedMesh.castShadow = true;
+        joinedMesh.receiveShadow = true;
+        cacheObjectForUndo(primaryId);
+        vp.removeObject(primaryId);
+        vp.registerObject(primaryId, joinedMesh);
+        vp.setObjectParent(primaryId, primaryMeta.parentId ?? null, false, primaryMeta.parentSocket);
+        childNodes.forEach((cn) => vp.setObjectParent(cn.id, primaryId, false, cn.parentSocket));
+      }
+    } else {
+      primaryMesh.geometry.dispose();
+      primaryMesh.geometry = merged;
+    }
 
     const removedSet = new Set(otherEntries.map((e) => e.id));
     otherEntries.forEach((e) => {
       cacheObjectForUndo(e.id);
       viewportRef.current?.removeObject(e.id);
     });
-    setNodes((prev) =>
+    commitNodes((prev) =>
       prev
         .filter((n) => !removedSet.has(n.id))
         .map((n) => (n.id === primaryId ? { ...n, hasCustomGeometry: true } : n))
@@ -7457,7 +7641,7 @@ export default function App() {
     viewportRef.current?.refreshEditHandles();
     viewportRef.current?.requestRender();
     showToast(`${otherEntries.length + 1} objek digabung menjadi satu mesh!`);
-  }, [selectedIds, selectedId, pushSceneHistory, cacheObjectForUndo, applySelectionState, showToast]);
+  }, [selectedIds, selectedId, pushSceneHistory, cacheObjectForUndo, commitNodes, applySelectionState, showToast]);
 
   // Helper for undo/redo & keyboard shortcuts below will be attached after handleMeshOp defines it;
   // Keyboard Shortcuts (Blender + Video Editor style)
@@ -7750,7 +7934,7 @@ export default function App() {
     (id: string, pos: Vec3Tuple, rot: Vec3Tuple, scl: Vec3Tuple) => {
       pushSceneHistory('Transform objek');
       const hasExistingKfs = (nodesRef.current.find((n) => n.id === id)?.keyframes.length ?? 0) > 0;
-      setNodes((prev) =>
+      commitNodes((prev) =>
         prev.map((n) => (n.id === id ? { ...n, position: pos, rotation: rot, scale: scl } : n))
       );
       if (autoKey) {
@@ -7765,7 +7949,7 @@ export default function App() {
         }
       }
     },
-    [autoKey, currentTime, insertKeyframeAt, pushSceneHistory, showToast]
+    [autoKey, commitNodes, currentTime, insertKeyframeAt, pushSceneHistory, showToast]
   );
 
   const handleMultiTransformCommit = useCallback(
@@ -7773,7 +7957,7 @@ export default function App() {
       if (updates.length === 0) return;
       pushSceneHistory(`Transform ${updates.length} objek`);
       const byId = new Map(updates.map((u) => [u.id, u]));
-      setNodes((prev) =>
+      commitNodes((prev) =>
         prev.map((n) => {
           const u = byId.get(n.id);
           return u ? { ...n, position: u.position, rotation: u.rotation, scale: u.scale } : n;
@@ -7797,7 +7981,7 @@ export default function App() {
         }
       }
     },
-    [autoKey, currentTime, insertKeyframeAt, pushSceneHistory, showToast]
+    [autoKey, commitNodes, currentTime, insertKeyframeAt, pushSceneHistory, showToast]
   );
 
   const handleUpdateNodeMeta = useCallback((id: string, patch: Partial<SceneNodeMeta>) => {
@@ -7837,7 +8021,7 @@ export default function App() {
     const nextPos = effectivePatch.position ?? prevNode?.position;
     const nextRot = effectivePatch.rotation ?? prevNode?.rotation;
     const nextScl = effectivePatch.scale ?? prevNode?.scale;
-    setNodes((prev) =>
+    commitNodes((prev) =>
       prev.map((n) => {
         if (n.id !== id) return n;
         const updated = { ...n, ...effectivePatch };
@@ -7905,7 +8089,7 @@ export default function App() {
       });
     }
     viewportRef.current?.requestRender();
-  }, [autoKey, insertKeyframeAt, studioMode, webglCaps.isSoftwareGl]);
+  }, [autoKey, commitNodes, insertKeyframeAt, studioMode, webglCaps.isSoftwareGl]);
 
   const handleUpdateMaterial = useCallback(
     (id: string, patch: Partial<StudioMaterialConfig>) => {
@@ -7988,7 +8172,7 @@ export default function App() {
         setStagedMaterialNodeIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
       }
 
-      setNodes((prev) =>
+      commitNodes((prev) =>
         prev.map((n) => {
           if (n.id !== id) return n;
           const nextMat: StudioMaterialConfig = {
@@ -7997,12 +8181,16 @@ export default function App() {
           };
           const obj = viewportRef.current?.getObject(id);
           if (obj) {
+            const isSingleMeshNode =
+              n.kind === 'primitive' ||
+              n.kind === 'shape2d' ||
+              (n.kind === 'custom_mesh' && n.assetKey !== 'custom_split_part');
             applyMaterialConfigToObject(
               obj,
               nextMat,
               webglCaps.isSoftwareGl,
               webglCaps.maxAniso,
-              n.kind !== 'realistic',
+              isSingleMeshNode,
               effectivePatch
             );
           }
@@ -8046,7 +8234,7 @@ export default function App() {
 
       viewportRef.current?.requestRender();
     },
-    [autoKey, insertKeyframeAt, pushSceneHistory, studioMode, webglCaps]
+    [autoKey, commitNodes, insertKeyframeAt, pushSceneHistory, studioMode, webglCaps]
   );
 
   const handleImportFiles = useCallback(
@@ -8099,8 +8287,8 @@ export default function App() {
             keyframes: [],
             animationClips: res.clips.map((c) => c.name || 'Animasi'),
           };
-          setNodes((prev) => [...prev, node]);
-          setSelectedId(id);
+          commitNodes((prev) => [...prev, node]);
+          applySelectionState([id], id);
           setCameraViewMode('orbit');
           setIsPlaying(false);
           window.setTimeout(() => viewportRef.current?.focusObject(id), 40);
@@ -8110,7 +8298,7 @@ export default function App() {
         }
       }
     },
-    [showToast, handleLoadProjectData, pushSceneHistory]
+    [applySelectionState, commitNodes, showToast, handleLoadProjectData, pushSceneHistory]
   );
 
   const handleImportUrl = useCallback(
@@ -8135,14 +8323,14 @@ export default function App() {
         keyframes: [],
         animationClips: res.clips.map((c) => c.name),
       };
-      setNodes((prev) => [...prev, node]);
-      setSelectedId(id);
+      commitNodes((prev) => [...prev, node]);
+      applySelectionState([id], id);
       setCameraViewMode('orbit');
       setIsPlaying(false);
       window.setTimeout(() => viewportRef.current?.focusObject(id), 40);
       showToast(`Aset "${res.name}" dimuat dari URL`);
     },
-    [showToast, cursor3D, pushSceneHistory]
+    [applySelectionState, commitNodes, showToast, cursor3D, pushSceneHistory]
   );
 
   const handleGenerateSketchModel = useCallback(
@@ -8184,14 +8372,14 @@ export default function App() {
         keyframes: [],
         hasCustomGeometry: true,
       };
-      setNodes((prev) => [...prev, node]);
-      setSelectedId(id);
+      commitNodes((prev) => [...prev, node]);
+      applySelectionState([id], id);
       setCameraViewMode('orbit');
       setIsPlaying(false);
       window.setTimeout(() => viewportRef.current?.focusObject(id), 40);
       showToast(`Model "${name}" (${opts.mode}) dibuat!`);
     },
-    [showToast, cursor3D, pushSceneHistory]
+    [applySelectionState, commitNodes, showToast, cursor3D, pushSceneHistory]
   );
 
   const handleQuickCreateManualMesh = useCallback(
@@ -8241,8 +8429,8 @@ export default function App() {
         keyframes: [],
         hasCustomGeometry: true,
       };
-      setNodes((prev) => [...prev, node]);
-      setSelectedId(id);
+      commitNodes((prev) => [...prev, node]);
+      applySelectionState([id], id);
       setSelectedFaceIndices([]);
       setSelectedVertexIds([]);
       setIsPlaying(false);
@@ -8252,7 +8440,7 @@ export default function App() {
       window.setTimeout(() => viewportRef.current?.focusObject(id), 40);
       showToast(`${labelMap[starter]} dibuat di 3D Cursor — langsung edit!`);
     },
-    [showToast, cursor3D, pushSceneHistory]
+    [applySelectionState, commitNodes, showToast, cursor3D, pushSceneHistory]
   );
 
   const handleCommitPolyDraw = useCallback(() => {
@@ -8293,32 +8481,30 @@ export default function App() {
       keyframes: [],
       hasCustomGeometry: true,
     };
-    setNodes((prev) => [...prev, node]);
-    setSelectedId(id);
+    commitNodes((prev) => [...prev, node]);
+    applySelectionState([id], id);
     setPolyDrawPoints([]);
     setStudioMode('model_edit');
     setEditSubMode('vertex');
     showToast('Model Poly-Pen 3D berhasil dibuat!');
-  }, [polyDrawPoints, polyDrawOutput, polyDrawParam, pushSceneHistory, showToast]);
+  }, [applySelectionState, commitNodes, polyDrawPoints, polyDrawOutput, polyDrawParam, pushSceneHistory, showToast]);
 
   const handleFlattenModelMeshes = useCallback(
     (nodeId: string) => {
-      const primaryObj = viewportRef.current?.getObject(nodeId);
+      const vp = viewportRef.current;
+      const primaryObj = vp?.getObject(nodeId);
       const primaryMesh = findEditableMesh(primaryObj ?? null);
-      if (!primaryObj || !primaryMesh) {
+      const targetNode = nodesRef.current.find((n) => n.id === nodeId);
+      if (!vp || !primaryObj || !primaryMesh || !targetNode) {
         showToast('Model ini belum memiliki mesh 3D yang bisa disatukan.');
         return;
       }
       let ownMeshCount = 0;
-      const toDetach: THREE.Object3D[] = [];
       const walkOwn = (cur: THREE.Object3D, isRoot: boolean) => {
         if (!isRoot && cur.userData?.nodeId) return;
         const m = cur as THREE.Mesh;
         if (m.isMesh && !m.userData?.isHelperMesh) {
           ownMeshCount += 1;
-          if (cur !== primaryMesh) {
-            toDetach.push(cur);
-          }
         }
         for (const ch of cur.children) walkOwn(ch, false);
       };
@@ -8327,27 +8513,43 @@ export default function App() {
         showToast('Model ini sudah berupa 1 mesh tunggal — langsung siap di-Edit Mesh atau Sculpt!');
         return;
       }
-      const prevGeo = primaryMesh.geometry.clone();
-      pushSceneHistory('Satukan sub-mesh model', 0, { nodeId, geometry: prevGeo });
-      viewportRef.current?.pushGeoSnapshot(nodeId);
-      const merged = mergeObjectsToGeometry(primaryObj, [], primaryMesh);
-      primaryMesh.geometry.dispose();
-      primaryMesh.geometry = merged;
-      toDetach.forEach((child) => {
-        const cm = child as THREE.Mesh;
-        if (cm.geometry && cm.geometry !== merged) {
-          cm.geometry.dispose();
-        }
-        child.parent?.remove(child);
+      pushSceneHistory('Satukan sub-mesh model', 0);
+      const merged = mergeObjectsToGeometry(primaryObj, [], primaryObj);
+      const existingChildNodes = nodesRef.current.filter((n) => n.parentId === nodeId);
+      existingChildNodes.forEach((cn) => {
+        vp.setObjectParent(cn.id, null, false, cn.parentSocket);
       });
-      markNodeCustomGeometry(nodeId);
+      const rawMat = Array.isArray(primaryMesh.material)
+        ? primaryMesh.material[0]?.clone()
+        : primaryMesh.material?.clone();
+      const flatMesh = new THREE.Mesh(
+        merged,
+        rawMat ?? new THREE.MeshStandardMaterial({ color: targetNode.material.color })
+      );
+      flatMesh.name = targetNode.name || primaryObj.name;
+      flatMesh.position.set(targetNode.position[0], targetNode.position[1], targetNode.position[2]);
+      flatMesh.rotation.set(targetNode.rotation[0], targetNode.rotation[1], targetNode.rotation[2]);
+      flatMesh.scale.set(targetNode.scale[0], targetNode.scale[1], targetNode.scale[2]);
+      flatMesh.visible = targetNode.visible;
+      flatMesh.castShadow = true;
+      flatMesh.receiveShadow = true;
+      cacheObjectForUndo(nodeId);
+      vp.removeObject(nodeId);
+      vp.registerObject(nodeId, flatMesh);
+      vp.setObjectParent(nodeId, targetNode.parentId ?? null, false, targetNode.parentSocket);
+      existingChildNodes.forEach((cn) => {
+        vp.setObjectParent(cn.id, nodeId, false, cn.parentSocket);
+      });
+      commitNodes((prev) =>
+        prev.map((n) => (n.id === nodeId ? { ...n, hasCustomGeometry: true } : n))
+      );
       setSelectedFaceIndices([]);
       setSelectedVertexIds([]);
-      viewportRef.current?.refreshEditHandles();
-      viewportRef.current?.requestRender();
+      vp.refreshEditHandles();
+      vp.requestRender();
       showToast(`${ownMeshCount} sub-mesh disatukan — seluruh model kini bisa di-Edit & Sculpt!`);
     },
-    [markNodeCustomGeometry, pushSceneHistory]
+    [cacheObjectForUndo, commitNodes, pushSceneHistory, showToast]
   );
 
   const handleAutoRigHumanoid = useCallback(
@@ -8453,9 +8655,9 @@ export default function App() {
 
       const groupObj = new THREE.Group();
       groupObj.name = targetNode.name || 'Model_Terpisah';
-      groupObj.position.set(targetNode.position[0], targetNode.position[1], targetNode.position[2]);
-      groupObj.rotation.set(targetNode.rotation[0], targetNode.rotation[1], targetNode.rotation[2]);
-      groupObj.scale.set(targetNode.scale[0], targetNode.scale[1], targetNode.scale[2]);
+      groupObj.position.copy(targetObj.position);
+      groupObj.rotation.copy(targetObj.rotation);
+      groupObj.scale.copy(targetObj.scale);
       groupObj.visible = targetNode.visible;
 
       cacheObjectForUndo(nodeId);
@@ -8500,6 +8702,7 @@ export default function App() {
               kind: 'group' as const,
               assetKey: 'split_group',
               hasCustomGeometry: undefined,
+              pivotOffset: undefined,
               autoRigHumanoid: undefined,
               characterAction: undefined,
               characterSpeed: undefined,
@@ -8525,42 +8728,66 @@ export default function App() {
   const handleJoinNodeWith = useCallback(
     (otherNodeId: string) => {
       if (!selectedId || selectedId === otherNodeId) return;
-      const primaryObj = viewportRef.current?.getObject(selectedId);
-      const otherObj = viewportRef.current?.getObject(otherNodeId);
+      const vp = viewportRef.current;
+      const primaryObj = vp?.getObject(selectedId);
+      const otherObj = vp?.getObject(otherNodeId);
       const primaryMesh = findEditableMesh(primaryObj ?? null);
-      if (!primaryObj || !otherObj || !primaryMesh) {
+      const primaryMeta = nodesRef.current.find((n) => n.id === selectedId);
+      if (!vp || !primaryObj || !otherObj || !primaryMesh || !primaryMeta) {
         showToast('Pastikan kedua objek memiliki mesh 3D yang valid.');
         return;
       }
-      const prevGeo = primaryMesh.geometry.clone();
-      pushSceneHistory('Gabung mesh', 0, { nodeId: selectedId, geometry: prevGeo });
-      viewportRef.current?.pushGeoSnapshot(selectedId);
-      const merged = mergeObjectsToGeometry(primaryObj, [otherObj], primaryMesh);
-      primaryMesh.geometry.dispose();
-      primaryMesh.geometry = merged;
-      if (primaryObj !== primaryMesh) {
-        const toDetach: THREE.Object3D[] = [];
-        const walkOwn = (cur: THREE.Object3D, isRoot: boolean) => {
-          if (!isRoot && cur.userData?.nodeId) return;
-          if (!isRoot && cur !== primaryMesh) {
-            const m = cur as THREE.Mesh;
-            if (m.isMesh && !m.userData?.isHelperMesh) {
-              toDetach.push(cur);
-            }
-          }
-          for (const ch of cur.children) walkOwn(ch, false);
-        };
-        walkOwn(primaryObj, true);
-        toDetach.forEach((child) => child.parent?.remove(child));
+      const isMultiPartHost = primaryObj !== primaryMesh;
+      const prevGeo = isMultiPartHost ? null : primaryMesh.geometry.clone();
+      pushSceneHistory(
+        'Gabung mesh',
+        0,
+        prevGeo ? { nodeId: selectedId, geometry: prevGeo } : undefined
+      );
+      if (!isMultiPartHost) {
+        vp.pushGeoSnapshot(selectedId);
+      }
+      const merged = mergeObjectsToGeometry(
+        primaryObj,
+        [otherObj],
+        isMultiPartHost ? primaryObj : primaryMesh
+      );
+      if (isMultiPartHost) {
+        const childNodes = nodesRef.current.filter(
+          (n) => n.parentId === selectedId && n.id !== otherNodeId
+        );
+        childNodes.forEach((cn) => vp.setObjectParent(cn.id, null, false, cn.parentSocket));
+        const rawMat = Array.isArray(primaryMesh.material)
+          ? primaryMesh.material[0]?.clone()
+          : primaryMesh.material?.clone();
+        const joinedMesh = new THREE.Mesh(
+          merged,
+          rawMat ?? new THREE.MeshStandardMaterial({ color: primaryMeta.material.color })
+        );
+        joinedMesh.name = primaryMeta.name || primaryObj.name;
+        joinedMesh.position.set(primaryMeta.position[0], primaryMeta.position[1], primaryMeta.position[2]);
+        joinedMesh.rotation.set(primaryMeta.rotation[0], primaryMeta.rotation[1], primaryMeta.rotation[2]);
+        joinedMesh.scale.set(primaryMeta.scale[0], primaryMeta.scale[1], primaryMeta.scale[2]);
+        joinedMesh.visible = primaryMeta.visible;
+        joinedMesh.castShadow = true;
+        joinedMesh.receiveShadow = true;
+        cacheObjectForUndo(selectedId);
+        vp.removeObject(selectedId);
+        vp.registerObject(selectedId, joinedMesh);
+        vp.setObjectParent(selectedId, primaryMeta.parentId ?? null, false, primaryMeta.parentSocket);
+        childNodes.forEach((cn) => vp.setObjectParent(cn.id, selectedId, false, cn.parentSocket));
+      } else {
+        primaryMesh.geometry.dispose();
+        primaryMesh.geometry = merged;
       }
 
       const removeIds = collectWithDescendants([otherNodeId], nodesRef.current);
       const removeSet = new Set(removeIds);
       removeIds.forEach((rid) => {
         cacheObjectForUndo(rid);
-        viewportRef.current?.removeObject(rid);
+        vp.removeObject(rid);
       });
-      setNodes((prev) =>
+      commitNodes((prev) =>
         prev
           .filter((n) => !removeSet.has(n.id))
           .map((n) => {
@@ -8577,11 +8804,11 @@ export default function App() {
       );
       setSelectedFaceIndices([]);
       setSelectedVertexIds([]);
-      viewportRef.current?.refreshEditHandles();
-      viewportRef.current?.requestRender();
+      vp.refreshEditHandles();
+      vp.requestRender();
       showToast('Dua objek berhasil digabung menjadi satu mesh!');
     },
-    [selectedId, pushSceneHistory, cacheObjectForUndo, showToast]
+    [selectedId, pushSceneHistory, cacheObjectForUndo, commitNodes, showToast]
   );
 
   const handleMeshOp = useCallback(
@@ -8844,7 +9071,7 @@ export default function App() {
         cacheObjectForUndo(rid);
         viewportRef.current?.removeObject(rid);
       });
-      setNodes((prev) =>
+      commitNodes((prev) =>
         prev
           .filter((n) => !removeSet.has(n.id))
           .map((n) =>
@@ -8860,7 +9087,7 @@ export default function App() {
           : nextSelectedIds[nextSelectedIds.length - 1] ?? null;
       applySelectionState(nextSelectedIds, nextPrimary);
     },
-    [applySelectionState, pushSceneHistory, collectWithDescendants, cacheObjectForUndo]
+    [applySelectionState, commitNodes, pushSceneHistory, collectWithDescendants, cacheObjectForUndo]
   );
 
   const handleExportSelectedModel = useCallback(
@@ -9059,14 +9286,14 @@ export default function App() {
         keyframes: [],
         hasCustomGeometry: true,
       };
-      setNodes((prev) => [...prev, node]);
-      setSelectedId(id);
+      commitNodes((prev) => [...prev, node]);
+      applySelectionState([id], id);
       setCameraViewMode('orbit');
       setIsPlaying(false);
       window.setTimeout(() => viewportRef.current?.focusObject(id), 40);
       showToast(`"${name}" dibuat dengan Geometry Nodes`);
     },
-    [cursor3D, pushSceneHistory, showToast]
+    [applySelectionState, commitNodes, cursor3D, pushSceneHistory, showToast]
   );
 
   const handleApplyGeometryNodesToSelected = useCallback(

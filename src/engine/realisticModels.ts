@@ -2066,8 +2066,15 @@ export function applyMaterialConfigToObject(
         if (typeof mat.emissiveIntensity === 'number') {
           mat.emissiveIntensity = cfg.emissiveIntensity;
         }
-        if ('map' in mat && !(mat.map instanceof THREE.CanvasTexture)) {
-          mat.map = tex;
+        if (
+          'map' in mat &&
+          (!(mat.map instanceof THREE.CanvasTexture) || Boolean(mat.map?.userData?.isProceduralPreset))
+        ) {
+          if (tex) {
+            mat.map = tex;
+          } else if (mat.map?.userData?.isProceduralPreset) {
+            mat.map = null;
+          }
         }
         if (typeof mat.clearcoat === 'number') {
           mat.clearcoat = cfg.clearcoat;
@@ -2087,8 +2094,16 @@ export function applyMaterialConfigToObject(
         if (patch.emissiveIntensity !== undefined && typeof mat.emissiveIntensity === 'number') {
           mat.emissiveIntensity = cfg.emissiveIntensity;
         }
-        if (patch.texturePreset !== undefined && 'map' in mat && !(mat.map instanceof THREE.CanvasTexture)) {
-          mat.map = tex;
+        if (
+          patch.texturePreset !== undefined &&
+          'map' in mat &&
+          (!(mat.map instanceof THREE.CanvasTexture) || Boolean(mat.map?.userData?.isProceduralPreset))
+        ) {
+          if (tex) {
+            mat.map = tex;
+          } else if (mat.map?.userData?.isProceduralPreset) {
+            mat.map = null;
+          }
         }
         if (patch.clearcoat !== undefined && typeof mat.clearcoat === 'number') {
           mat.clearcoat = cfg.clearcoat;
@@ -2100,10 +2115,17 @@ export function applyMaterialConfigToObject(
 
       mat.opacity = cfg.opacity;
       const isOpaqueTex = Boolean(mat.userData?.opaqueTexture);
+      const hasNonProceduralAlphaMap =
+        Boolean(mat.map) &&
+        !(mat.map instanceof THREE.CanvasTexture) &&
+        !mat.map?.userData?.isProceduralPreset &&
+        mat.transparent &&
+        cfg.opacity >= 0.99;
       mat.transparent =
+        hasNonProceduralAlphaMap ||
         cfg.opacity < 0.99 ||
         cfg.transmission > 0.05 ||
-        (mat.map instanceof THREE.CanvasTexture && !isOpaqueTex);
+        (mat.map instanceof THREE.CanvasTexture && !isOpaqueTex && !mat.map?.userData?.isProceduralPreset);
       if (typeof mat.wireframe === 'boolean') mat.wireframe = cfg.wireframe;
       if (typeof mat.flatShading === 'boolean') mat.flatShading = cfg.flatShading;
       mat.side =
