@@ -192,6 +192,10 @@ export type PivotAnchorMode = 'top' | 'bottom' | 'center' | 'left' | 'right' | '
 export interface AiSpawnObjectSpec {
   name: string;
   assetKey?: string;
+  maxDim?: number;
+  activeClip?: string;
+  animationSpeed?: number;
+  autoRigHumanoid?: boolean;
   parentName?: string;
   parentSocket?: ObjectSocketId;
   pivotOffset?: Vec3Tuple;
@@ -492,6 +496,15 @@ export interface AiReferenceSource {
   uri: string;
 }
 
+export interface AiImportedModelSummary {
+  id: string;
+  name: string;
+  url: string;
+  format?: string;
+  defaultMaxDim?: number;
+  clipCount?: number;
+}
+
 export interface AiChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -500,6 +513,7 @@ export interface AiChatMessage {
   modelUsed?: string;
   usedFallback?: boolean;
   referenceSources?: AiReferenceSource[];
+  importedModels?: AiImportedModelSummary[];
   repairNotes?: string[];
   sourcePrompt?: string;
   error?: boolean;

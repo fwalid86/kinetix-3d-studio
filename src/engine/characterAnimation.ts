@@ -2,22 +2,34 @@ import * as THREE from 'three';
 import { CharacterActionId, HumanSocketId } from '../types/studio';
 
 export interface HumanRigRefs {
-  bodyRoot: THREE.Group;
-  upperBody: THREE.Group;
-  head: THREE.Group;
-  armL: THREE.Group;
-  forearmL: THREE.Group;
-  handL?: THREE.Group;
-  armR: THREE.Group;
-  forearmR: THREE.Group;
-  handR?: THREE.Group;
-  legL: THREE.Group;
-  kneeL: THREE.Group;
-  footL: THREE.Group;
-  legR: THREE.Group;
-  kneeR: THREE.Group;
-  footR: THREE.Group;
+  bodyRoot: THREE.Object3D;
+  upperBody: THREE.Object3D;
+  head: THREE.Object3D;
+  armL: THREE.Object3D;
+  forearmL: THREE.Object3D;
+  handL?: THREE.Object3D;
+  armR: THREE.Object3D;
+  forearmR: THREE.Object3D;
+  handR?: THREE.Object3D;
+  legL: THREE.Object3D;
+  kneeL: THREE.Object3D;
+  footL: THREE.Object3D;
+  legR: THREE.Object3D;
+  kneeR: THREE.Object3D;
+  footR: THREE.Object3D;
   baseBodyY: number;
+  strideScale?: number;
+  armRestDropZ?: number;
+  armRestDropL?: THREE.Object3D;
+  forearmRestUndoL?: THREE.Object3D;
+  forearmRestDropL?: THREE.Object3D;
+  handRestUndoL?: THREE.Object3D;
+  handRestDropL?: THREE.Object3D;
+  armRestDropR?: THREE.Object3D;
+  forearmRestUndoR?: THREE.Object3D;
+  forearmRestDropR?: THREE.Object3D;
+  handRestUndoR?: THREE.Object3D;
+  handRestDropR?: THREE.Object3D;
   sockets?: Partial<Record<HumanSocketId, THREE.Group>>;
 }
 
@@ -82,17 +94,37 @@ export function applyCharacterRigAnimation(
   rig.kneeR.rotation.set(0, 0, 0);
   rig.footR.rotation.set(0, 0, 0);
 
+  const isAutoRigged = rig.armRestDropZ !== undefined;
+  const drop = act === 'none' ? 0 : rig.armRestDropZ ?? 0;
+  if (rig.armRestDropL) rig.armRestDropL.rotation.z = drop;
+  if (rig.forearmRestUndoL) rig.forearmRestUndoL.rotation.z = -drop;
+  if (rig.forearmRestDropL) rig.forearmRestDropL.rotation.z = drop;
+  if (rig.handRestUndoL) rig.handRestUndoL.rotation.z = -drop;
+  if (rig.handRestDropL) rig.handRestDropL.rotation.z = drop;
+  if (rig.armRestDropR) rig.armRestDropR.rotation.z = -drop;
+  if (rig.forearmRestUndoR) rig.forearmRestUndoR.rotation.z = drop;
+  if (rig.forearmRestDropR) rig.forearmRestDropR.rotation.z = -drop;
+  if (rig.handRestUndoR) rig.handRestUndoR.rotation.z = drop;
+  if (rig.handRestDropR) rig.handRestDropR.rotation.z = -drop;
+
   if (act === 'none') {
+    if (isAutoRigged) {
+      rig.armL.rotation.set(0, 0, 0);
+      rig.forearmL.rotation.set(0, 0, 0);
+      rig.armR.rotation.set(0, 0, 0);
+      rig.forearmR.rotation.set(0, 0, 0);
+    }
     applyLipSyncOverlay(rig, time, lipSyncAmp);
     return;
   }
 
   const spd = Math.max(0.2, Math.min(3.0, speed));
+  const vScale = rig.strideScale ?? 1;
 
   if (act === 'idle') {
     const breath = Math.sin(time * 2.1 * spd);
     const sway = Math.sin(time * 0.9 * spd);
-    rig.bodyRoot.position.y = rig.baseBodyY + breath * 0.008;
+    rig.bodyRoot.position.y = rig.baseBodyY + breath * 0.008 * vScale;
     rig.upperBody.rotation.x = breath * 0.018;
     rig.upperBody.rotation.z = sway * 0.016;
     rig.head.rotation.y = Math.sin(time * 0.65 * spd) * 0.14;
@@ -132,8 +164,8 @@ export function applyCharacterRigAnimation(
     const sR = Math.sin(phase + Math.PI);
 
     // Keep vertical passing stance foot planted at baseBodyY and drop slightly on wide stride
-    const strideDrop = Math.abs(sL) * 0.048;
-    rig.bodyRoot.position.y = rig.baseBodyY + (1 - Math.abs(sL)) * 0.014 - strideDrop;
+    const strideDrop = Math.abs(sL) * 0.048 * vScale;
+    rig.bodyRoot.position.y = rig.baseBodyY + (1 - Math.abs(sL)) * 0.014 * vScale - strideDrop;
     // Slight forward lean & gentle pelvic roll
     rig.bodyRoot.rotation.z = sL * 0.032;
     rig.bodyRoot.rotation.y = sL * 0.055;
@@ -175,8 +207,8 @@ export function applyCharacterRigAnimation(
     const sL = Math.sin(phase);
     const sR = Math.sin(phase + Math.PI);
 
-    const bounce = Math.abs(Math.cos(phase)) * 0.095;
-    rig.bodyRoot.position.y = rig.baseBodyY + bounce - 0.03;
+    const bounce = Math.abs(Math.cos(phase)) * 0.095 * vScale;
+    rig.bodyRoot.position.y = rig.baseBodyY + bounce - 0.03 * vScale;
     rig.bodyRoot.rotation.z = sL * 0.045;
     rig.bodyRoot.rotation.y = sL * 0.08;
 

@@ -129,6 +129,7 @@ import {
   resolveGeometryNodesConfig,
 } from './studioAutomationHelpers';
 import { MeshOperationId } from '../types/studio';
+import { autoRigStaticHumanoid } from './autoRigHumanoid';
 
 export interface ScriptLogEntry {
   id: string;
@@ -439,7 +440,15 @@ export interface ScriptHostContext {
   loadGlbModel?: (
     nodeId: string,
     url: string,
-    options?: { maxDim?: number; clip?: string; speed?: number; loop?: boolean }
+    options?: {
+      maxDim?: number;
+      clip?: string;
+      speed?: number;
+      loop?: boolean;
+      autoRigHumanoid?: boolean;
+      characterAction?: CharacterActionId;
+      characterSpeed?: number;
+    }
   ) => void;
   capturePng?: () => void;
   openVideoExport?: () => void;
@@ -2455,7 +2464,7 @@ export function executeStudioScript(
     return handle;
   };
 
-  const SAFE_LOCAL_GLB_URL_RE = /^\/models\/(?:user\/)?[a-zA-Z0-9_-]{1,80}\.glb$/;
+  const SAFE_LOCAL_GLB_URL_RE = /^\/models\/(?:user\/)?[a-zA-Z0-9_-]{1,80}\.(glb|gltf|fbx|obj|stl|ply)$/i;
 
   const addModel = (
     rawUrl: string,
@@ -2466,6 +2475,9 @@ export function executeStudioScript(
       animationClip?: string;
       speed?: number;
       loop?: boolean;
+      autoRig?: boolean | 'humanoid';
+      autoRigHumanoid?: boolean;
+      action?: CharacterActionId;
     } = {}
   ): ScriptNodeHandle => {
     if (workingNodes.length >= MAX_SCRIPT_OBJECTS) {
@@ -2474,7 +2486,7 @@ export function executeStudioScript(
     const cleanUrl = String(rawUrl || '').trim();
     if (!SAFE_LOCAL_GLB_URL_RE.test(cleanUrl)) {
       pushLog('warn', [
-        `URL model GLB tidak valid atau tidak diizinkan: "${cleanUrl}". Hanya path lokal /models/*.glb atau /models/user/*.glb yang diizinkan.`,
+        `URL model 3D tidak valid atau tidak diizinkan: "${cleanUrl}". Hanya path lokal /models/*.glb|fbx|obj|gltf|stl|ply atau /models/user/* yang diizinkan.`,
       ]);
       return addAsset('group', { ...opts, name: opts.name || 'Model_Invalid' });
     }
@@ -2509,10 +2521,22 @@ export function executeStudioScript(
       cleanUrl
         .split('/')
         .pop()
-        ?.replace(/\.glb$/i, '')
+        ?.replace(/\.(glb|gltf|fbx|obj|stl|ply)$/i, '')
         .replace(/^glb_[a-f0-9]+_/i, '')
         .replace(/[_-]+/g, ' ')
-        .trim() || 'Model_GLB';
+        .trim() || 'Model_3D';
+
+    const wantAutoRig = Boolean(
+      opts.autoRigHumanoid || opts.autoRig === true || opts.autoRig === 'humanoid'
+    );
+    const charAct: CharacterActionId | undefined =
+      opts.characterAction ?? opts.action ?? (wantAutoRig ? 'walk' : undefined);
+    const charSpeed =
+      typeof opts.characterSpeed === 'number' && Number.isFinite(opts.characterSpeed)
+        ? Math.max(0.2, Math.min(3.0, opts.characterSpeed))
+        : wantAutoRig
+        ? speed
+        : undefined;
 
     const node: SceneNodeMeta = {
       id,
@@ -2529,6 +2553,9 @@ export function executeStudioScript(
       assetMaxDim: maxDim,
       activeClip: clipName,
       animationSpeed: speed,
+      ...(wantAutoRig ? { autoRigHumanoid: true } : {}),
+      ...(charAct ? { characterAction: charAct } : {}),
+      ...(charSpeed !== undefined ? { characterSpeed: charSpeed } : {}),
       smoothPath: opts.smoothPath ? true : undefined,
     };
 
@@ -2560,7 +2587,15 @@ export function executeStudioScript(
       }
     }
 
-    host.loadGlbModel?.(id, cleanUrl, { maxDim, clip: clipName, speed, loop });
+    host.loadGlbModel?.(id, cleanUrl, {
+      maxDim,
+      clip: clipName,
+      speed,
+      loop,
+      autoRigHumanoid: wantAutoRig,
+      characterAction: charAct,
+      characterSpeed: charSpeed,
+    });
     workingSelected = [id];
     return makeHandle(id);
   };
@@ -3958,6 +3993,28 @@ export function executeStudioScript(
       const found = raw ? findNode(raw) : undefined;
       if (!found) return null;
       return makeHandle(found.id).joinWith(otherTargets);
+    },
+    autoRigHumanoid(
+      target: string | ScriptNodeHandle,
+      opts: { action?: CharacterActionId; speed?: number } = {}
+    ) {
+      const raw = resolveId(target);
+      const found = raw ? findNode(raw) : undefined;
+      if (!found) return null;
+      found.autoRigHumanoid = true;
+      found.characterAction = opts.action ?? found.characterAction ?? 'walk';
+      found.characterSpeed =
+        typeof opts.speed === 'number' && Number.isFinite(opts.speed)
+          ? Math.max(0.2, Math.min(3.0, opts.speed))
+          : found.characterSpeed ?? 1;
+      const obj = host.getObject(found.id);
+      if (obj && obj.children.length > 0) {
+        autoRigStaticHumanoid(obj, {
+          initialAction: found.characterAction,
+          initialSpeed: found.characterSpeed,
+        });
+      }
+      return makeHandle(found.id);
     },
     get(idOrName: string): ScriptNodeHandle | null {
       const found = findNode(idOrName);

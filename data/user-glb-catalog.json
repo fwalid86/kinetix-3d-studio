@@ -1,0 +1,33 @@
+[
+  {
+    "id": "glb_0014463bbcf7",
+    "name": "Working Fishing Harbor (Fishing Harbour and Boats)",
+    "fileName": "glb_0014463bbcf7_working_fishing_harbor_fishing_h.glb",
+    "url": "/models/user/glb_0014463bbcf7_working_fishing_harbor_fishing_h.glb",
+    "format": "glb",
+    "category": "architecture",
+    "tags": [
+      "modern",
+      "stylized",
+      "kit  set"
+    ],
+    "description": "A complete miniature harbor with tackle shop, open boathouse, joined quay and piers, moored cabin launch, market, and fishing activity.",
+    "defaultMaxDim": 12,
+    "frontAxis": "+z",
+    "fileSizeBytes": 2184140,
+    "meshCount": 81,
+    "triangleCount": 46286,
+    "hasRig": false,
+    "boneNames": [],
+    "animationClips": [],
+    "rawDimensions": [
+      12,
+      4.439,
+      12
+    ],
+    "enabledForAi": true,
+    "source": "user",
+    "createdAt": "2026-12-08T13:05:34.371Z",
+    "updatedAt": "2026-12-08T13:05:34.371Z"
+  }
+]

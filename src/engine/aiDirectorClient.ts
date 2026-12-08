@@ -11,6 +11,7 @@ import {
   AiScenePlan,
   AiSpawnObjectSpec,
 } from '../types/aiDirector';
+import { UserGlbAssetRecord } from './glbLibraryClient';
 import {
   CharacterActionId,
   EasingType,
@@ -528,6 +529,24 @@ export function buildObjectFromAiSpec(
     };
   }
 
+  // 3.8 Local imported 3D model (/models/*.glb|fbx|obj|gltf|stl|ply)
+  if (
+    typeof spec.assetKey === 'string' &&
+    /^\/models\/(?:user\/)?[a-zA-Z0-9_-]{1,80}\.(glb|gltf|fbx|obj|stl|ply)$/i.test(
+      spec.assetKey.trim()
+    )
+  ) {
+    const grp = new THREE.Group();
+    grp.name = spec.name || 'Model_3D';
+    return {
+      object: grp,
+      defaultMat: { ...DEFAULT_MATERIAL_CONFIG },
+      kind: 'imported',
+      assetKey: spec.assetKey.trim(),
+      hasCustomGeometry: false,
+    };
+  }
+
   // 4. Group container node
   if (spec.assetKey === 'group') {
     const grp = new THREE.Group();
@@ -714,6 +733,7 @@ export interface AiScenePlanResponseMeta {
   usedFallback?: boolean;
   plannedFirst?: boolean;
   referenceSources?: Array<{ title: string; uri: string }>;
+  importedModels?: UserGlbAssetRecord[];
 }
 
 export async function requestAiScenePlanWithMeta(
@@ -725,7 +745,8 @@ export async function requestAiScenePlanWithMeta(
   viewportImage?: AiViewportImagePayload,
   modelPreference: AiModelPreference = loadAiModelPreference(),
   planFirst: boolean | 'auto' = 'auto',
-  searchReferences: boolean | 'auto' = 'auto'
+  searchReferences: boolean | 'auto' = 'auto',
+  searchOnlineGlb: boolean | 'auto' | 'off' = 'auto'
 ): Promise<AiScenePlanResponseMeta> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS);
@@ -743,6 +764,7 @@ export async function requestAiScenePlanWithMeta(
         modelPreference,
         planFirst,
         searchReferences,
+        searchOnlineGlb,
         ...(viewportImage ? { viewportImage } : {}),
         history: history
           .filter((m) => !m.error)
@@ -772,12 +794,16 @@ export async function requestAiScenePlanWithMeta(
         uri: s.uri,
       }))
       .slice(0, 5);
+    const importedModels = Array.isArray(data.importedModels)
+      ? (data.importedModels as UserGlbAssetRecord[])
+      : undefined;
     return {
       plan: data.plan as AiScenePlan,
       modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
       usedFallback: Boolean(data.usedFallback),
       plannedFirst: Boolean(data.plannedFirst),
       referenceSources: referenceSources.length > 0 ? referenceSources : undefined,
+      importedModels: importedModels && importedModels.length > 0 ? importedModels : undefined,
     };
   } catch (err: unknown) {
     if (err instanceof DOMException && err.name === 'AbortError') {

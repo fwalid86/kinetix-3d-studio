@@ -1,6 +1,29 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+
+export type SupportedModelFormat = 'glb' | 'gltf' | 'fbx' | 'obj' | 'stl' | 'ply';
+
+export const SUPPORTED_MODEL_FORMATS: SupportedModelFormat[] = [
+  'glb',
+  'fbx',
+  'obj',
+  'gltf',
+  'stl',
+  'ply',
+];
+
+export function getModelFormatFromFileName(fileName: string): SupportedModelFormat | null {
+  const ext = fileName.split('.').pop()?.toLowerCase() || '';
+  return SUPPORTED_MODEL_FORMATS.includes(ext as SupportedModelFormat)
+    ? (ext as SupportedModelFormat)
+    : null;
+}
 
 export type GlbAssetCategory =
   | 'character'
@@ -25,6 +48,7 @@ export interface UserGlbAssetRecord {
   name: string;
   fileName: string;
   url: string;
+  format?: SupportedModelFormat;
   category: GlbAssetCategory;
   tags: string[];
   description: string;
@@ -45,6 +69,7 @@ export interface UserGlbAssetRecord {
 
 export interface GlbInspectionResult {
   suggestedName: string;
+  format: SupportedModelFormat;
   fileSizeBytes: number;
   meshCount: number;
   triangleCount: number;
@@ -55,6 +80,36 @@ export interface GlbInspectionResult {
   suggestedCategory: GlbAssetCategory;
   suggestedMaxDim: number;
   suggestedTags: string[];
+}
+
+export interface OnlineModelSearchItem {
+  id: string;
+  source: '3dassets' | 'khronos';
+  title: string;
+  summary: string;
+  cdnUrl: string;
+  thumbnailUrl: string;
+  categorySlug: string;
+  categoryTitle: string;
+  tags: string[];
+  licenseName: string;
+  fileSizeBytes: number;
+  triangles: number;
+  meshes: number;
+  hasAnimations: boolean;
+  animationNames: string[];
+  sizeMeters?: [number, number, number];
+  hasDraco?: boolean;
+  hasMeshopt?: boolean;
+}
+
+export interface OnlineModelSearchResponse {
+  items: OnlineModelSearchItem[];
+  total: number;
+  page: number;
+  totalPages: number;
+  source: '3dassets' | 'khronos';
+  translatedQuery?: string;
 }
 
 export const GLB_CATEGORY_LABELS: Record<GlbAssetCategory, string> = {
@@ -121,7 +176,7 @@ function guessCategoryAndSize(
 function prettifyFileName(fileName: string): string {
   const base = fileName.replace(/\.[^/.]+$/, '');
   const cleaned = base.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!cleaned) return 'Model GLB';
+  if (!cleaned) return 'Model 3D';
   return cleaned
     .split(' ')
     .map((w) => (w.length > 0 ? w[0].toUpperCase() + w.slice(1) : ''))
@@ -130,47 +185,74 @@ function prettifyFileName(fileName: string): string {
 }
 
 /**
- * Verify binary glTF 2.0 header and inspect geometry/rig/animation metadata in-browser.
+ * Verify and inspect geometry/rig/animation metadata in-browser for GLB, GLTF, FBX, OBJ, STL, and PLY.
  */
-export async function inspectGlbFile(file: File): Promise<GlbInspectionResult> {
-  if (file.size < 20) {
-    throw new Error('File terlalu kecil untuk menjadi model .glb yang valid.');
+export async function inspectModelFile(file: File): Promise<GlbInspectionResult> {
+  const format = getModelFormatFromFileName(file.name);
+  if (!format) {
+    throw new Error('Format file tidak didukung. Gunakan .glb, .gltf, .fbx, .obj, .stl, atau .ply.');
+  }
+  if (file.size < 16) {
+    throw new Error(`File terlalu kecil untuk menjadi model .${format} yang valid.`);
   }
   if (file.size > 25 * 1024 * 1024) {
-    throw new Error('Ukuran file melebihi batas maksimum 25 MB per model .glb.');
+    throw new Error(`Ukuran file melebihi batas maksimum 25 MB per model .${format}.`);
   }
 
   const buffer = await file.arrayBuffer();
-  const view = new DataView(buffer);
-  const magic = view.getUint32(0, true);
-  const version = view.getUint32(4, true);
-  // "glTF" in little-endian ASCII = 0x46546C67
-  if (magic !== 0x46546c67 || version !== 2) {
-    throw new Error('File bukan format binary glTF 2.0 (.glb) yang valid.');
+  let rootObj: THREE.Object3D;
+  let clips: THREE.AnimationClip[] = [];
+
+  if (format === 'glb' || format === 'gltf') {
+    if (format === 'glb') {
+      if (buffer.byteLength < 20) {
+        throw new Error('File terlalu kecil untuk menjadi model .glb yang valid.');
+      }
+      const view = new DataView(buffer);
+      const magic = view.getUint32(0, true);
+      const version = view.getUint32(4, true);
+      if (magic !== 0x46546c67 || version !== 2) {
+        throw new Error('File bukan format binary glTF 2.0 (.glb) yang valid.');
+      }
+    }
+    const loader = new GLTFLoader();
+    loader.setDRACOLoader(getInspectDracoLoader());
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    const gltf = await new Promise<{
+      scene: THREE.Group;
+      animations: THREE.AnimationClip[];
+    }>((resolve, reject) => {
+      loader.parse(
+        buffer,
+        '',
+        (parsed) => resolve({ scene: parsed.scene, animations: parsed.animations || [] }),
+        (err) => reject(err instanceof Error ? err : new Error(`Gagal membaca struktur file .${format}.`))
+      );
+    });
+    rootObj = gltf.scene;
+    clips = gltf.animations;
+  } else if (format === 'fbx') {
+    const fbx = new FBXLoader().parse(buffer, '');
+    rootObj = fbx;
+    clips = fbx.animations || [];
+  } else if (format === 'obj') {
+    const text = new TextDecoder().decode(buffer);
+    rootObj = new OBJLoader().parse(text);
+  } else if (format === 'stl') {
+    const geo = new STLLoader().parse(buffer);
+    rootObj = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
+  } else {
+    const geo = new PLYLoader().parse(buffer);
+    rootObj = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
   }
-
-  const loader = new GLTFLoader();
-  loader.setDRACOLoader(getInspectDracoLoader());
-
-  const gltf = await new Promise<{
-    scene: THREE.Group;
-    animations: THREE.AnimationClip[];
-  }>((resolve, reject) => {
-    loader.parse(
-      buffer,
-      '',
-      (parsed) => resolve({ scene: parsed.scene, animations: parsed.animations || [] }),
-      (err) => reject(err instanceof Error ? err : new Error('Gagal membaca struktur file .glb.'))
-    );
-  });
 
   let meshCount = 0;
   let triangleCount = 0;
   let hasRig = false;
   const boneSet = new Set<string>();
 
-  gltf.scene.updateMatrixWorld(true);
-  gltf.scene.traverse((child) => {
+  rootObj.updateMatrixWorld(true);
+  rootObj.traverse((child) => {
     if ((child as THREE.Bone).isBone) {
       hasRig = true;
       const bn = child.name.trim();
@@ -191,7 +273,7 @@ export async function inspectGlbFile(file: File): Promise<GlbInspectionResult> {
     }
   });
 
-  const box = new THREE.Box3().setFromObject(gltf.scene);
+  const box = new THREE.Box3().setFromObject(rootObj);
   const size = new THREE.Vector3();
   if (!box.isEmpty()) {
     box.getSize(size);
@@ -202,13 +284,12 @@ export async function inspectGlbFile(file: File): Promise<GlbInspectionResult> {
     Number(size.z.toFixed(3)) || 1,
   ];
 
-  const animationClips: GlbAnimationClipInfo[] = gltf.animations.slice(0, 60).map((clip, i) => ({
+  const animationClips: GlbAnimationClipInfo[] = clips.slice(0, 60).map((clip, i) => ({
     name: (clip.name || `Clip_${i + 1}`).trim().slice(0, 80),
     duration: Number(Math.max(0, clip.duration || 0).toFixed(2)),
   }));
 
-  // Clean up GPU/memory references created during inspection
-  gltf.scene.traverse((child) => {
+  rootObj.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (mesh.isMesh) {
       mesh.geometry?.dispose?.();
@@ -222,6 +303,7 @@ export async function inspectGlbFile(file: File): Promise<GlbInspectionResult> {
 
   return {
     suggestedName,
+    format,
     fileSizeBytes: file.size,
     meshCount,
     triangleCount,
@@ -234,6 +316,8 @@ export async function inspectGlbFile(file: File): Promise<GlbInspectionResult> {
     suggestedTags: guess.tags,
   };
 }
+
+export const inspectGlbFile = inspectModelFile;
 
 function encodeUtf8Base64(str: string): string {
   const bytes = new TextEncoder().encode(str);
@@ -248,7 +332,7 @@ export async function fetchGlbLibrary(): Promise<UserGlbAssetRecord[]> {
   const res = await fetch('/api/glb-library');
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || `Gagal memuat pustaka GLB (HTTP ${res.status}).`);
+    throw new Error(data?.error || `Gagal memuat pustaka model 3D (HTTP ${res.status}).`);
   }
   return Array.isArray(data.items) ? (data.items as UserGlbAssetRecord[]) : [];
 }
@@ -257,6 +341,7 @@ export async function uploadGlbAsset(
   file: File,
   meta: {
     name: string;
+    format?: SupportedModelFormat;
     category: GlbAssetCategory;
     tags: string[];
     description: string;
@@ -274,6 +359,7 @@ export async function uploadGlbAsset(
   const payloadHeader = encodeUtf8Base64(
     JSON.stringify({
       originalFileName: file.name.slice(0, 120),
+      format: meta.format ?? getModelFormatFromFileName(file.name) ?? 'glb',
       ...meta,
     })
   );
@@ -285,9 +371,15 @@ export async function uploadGlbAsset(
     },
     body: await file.arrayBuffer(),
   });
-  const data = await res.json().catch(() => ({}));
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
-    throw new Error(data?.error || `Gagal mengunggah file GLB (HTTP ${res.status}).`);
+    throw new Error(
+      (typeof data?.error === 'string' && data.error) ||
+        `Gagal mengunggah file model 3D (HTTP ${res.status}).`
+    );
+  }
+  if (!data?.item || typeof data.item !== 'object') {
+    throw new Error('Respons unggah model 3D dari server tidak valid.');
   }
   return data.item as UserGlbAssetRecord;
 }
@@ -306,9 +398,15 @@ export async function updateGlbAsset(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
-  const data = await res.json().catch(() => ({}));
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
-    throw new Error(data?.error || `Gagal memperbarui metadata GLB (HTTP ${res.status}).`);
+    throw new Error(
+      (typeof data?.error === 'string' && data.error) ||
+        `Gagal memperbarui metadata model 3D (HTTP ${res.status}).`
+    );
+  }
+  if (!data?.item || typeof data.item !== 'object') {
+    throw new Error('Respons pembaruan metadata model 3D tidak valid.');
   }
   return data.item as UserGlbAssetRecord;
 }
@@ -317,10 +415,88 @@ export async function deleteGlbAsset(id: string): Promise<void> {
   const res = await fetch(`/api/glb-library/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
-  const data = await res.json().catch(() => ({}));
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
-    throw new Error(data?.error || `Gagal menghapus model GLB (HTTP ${res.status}).`);
+    throw new Error(
+      (typeof data?.error === 'string' && data.error) ||
+        `Gagal menghapus model 3D (HTTP ${res.status}).`
+    );
   }
+}
+
+export async function searchOnlineModels(params: {
+  q?: string;
+  category?: string;
+  source?: '3dassets' | 'khronos';
+  animated?: boolean;
+  page?: number;
+  limit?: number;
+}): Promise<OnlineModelSearchResponse> {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set('q', params.q);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.source) qs.set('source', params.source);
+  if (params.animated) qs.set('animated', 'true');
+  if (params.page) qs.set('page', String(params.page));
+  if (params.limit) qs.set('limit', String(params.limit));
+
+  const res = await fetch(`/api/online-models/search?${qs.toString()}`);
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) {
+    throw new Error(
+      (typeof data?.error === 'string' && data.error) ||
+        `Gagal mencari model 3D online (HTTP ${res.status}).`
+    );
+  }
+  const rawItems = Array.isArray(data?.items)
+    ? (data.items as OnlineModelSearchItem[])
+    : Array.isArray(data?.results)
+    ? (data.results as OnlineModelSearchItem[])
+    : null;
+  if (!rawItems) {
+    throw new Error('Respons pencarian model 3D online tidak valid. Coba ulangi beberapa saat lagi.');
+  }
+  return {
+    items: rawItems,
+    total: Number(data?.total) || rawItems.length,
+    page: Math.max(1, Number(data?.page) || params.page || 1),
+    totalPages: Math.max(1, Number(data?.totalPages) || 1),
+    source: data?.source === 'khronos' ? 'khronos' : '3dassets',
+    translatedQuery: typeof data?.translatedQuery === 'string' ? data.translatedQuery : undefined,
+  };
+}
+
+export async function importOnlineModelToLibrary(
+  item: OnlineModelSearchItem,
+  enabledForAi = true
+): Promise<UserGlbAssetRecord> {
+  const res = await fetch('/api/online-models/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: item.cdnUrl,
+      title: item.title,
+      categorySlug: item.categorySlug,
+      tags: item.tags,
+      summary: item.summary,
+      sizeMeters: item.sizeMeters,
+      meshes: item.meshes,
+      triangles: item.triangles,
+      animationNames: item.animationNames,
+      enabledForAi,
+    }),
+  });
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) {
+    throw new Error(
+      (typeof data?.error === 'string' && data.error) ||
+        `Gagal mengimpor model 3D online (HTTP ${res.status}).`
+    );
+  }
+  if (!data?.item || typeof data.item !== 'object') {
+    throw new Error('Respons impor model 3D online tidak valid.');
+  }
+  return data.item as UserGlbAssetRecord;
 }
 
 export function formatBytesCompact(bytes: number): string {

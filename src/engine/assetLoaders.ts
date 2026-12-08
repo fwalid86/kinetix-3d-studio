@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
@@ -83,6 +84,7 @@ export async function importThreeAssetFromFile(
   if (ext === 'glb' || ext === 'gltf') {
     const loader = new GLTFLoader();
     loader.setDRACOLoader(getDracoLoader());
+    loader.setMeshoptDecoder(MeshoptDecoder);
     return new Promise((resolve, reject) => {
       loader.parse(
         buffer,
@@ -111,7 +113,7 @@ export async function importThreeAssetFromFile(
     const root = new THREE.Group();
     root.name = baseName;
     root.add(obj);
-    normalizeImportedObject(obj);
+    normalizeImportedObject(obj, targetMaxDim);
     return { name: baseName, object: root, clips: [] };
   }
 
@@ -121,7 +123,7 @@ export async function importThreeAssetFromFile(
     const root = new THREE.Group();
     root.name = baseName;
     root.add(fbx);
-    normalizeImportedObject(fbx);
+    normalizeImportedObject(fbx, targetMaxDim);
     return { name: baseName, object: root, clips: fbx.animations || [] };
   }
 
@@ -133,7 +135,7 @@ export async function importThreeAssetFromFile(
     const root = new THREE.Group();
     root.name = baseName;
     root.add(mesh);
-    normalizeImportedObject(mesh);
+    normalizeImportedObject(mesh, targetMaxDim);
     return { name: baseName, object: root, clips: [] };
   }
 
@@ -151,7 +153,7 @@ export async function importThreeAssetFromFile(
     const root = new THREE.Group();
     root.name = baseName;
     root.add(mesh);
-    normalizeImportedObject(mesh);
+    normalizeImportedObject(mesh, targetMaxDim);
     return { name: baseName, object: root, clips: [] };
   }
 

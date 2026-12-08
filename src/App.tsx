@@ -113,6 +113,11 @@ import {
   twistGeometry,
 } from './engine/modelerGeometry';
 import {
+  autoRigStaticHumanoid,
+  buildSplitModelParts,
+  removeAutoRigHumanoid,
+} from './engine/autoRigHumanoid';
+import {
   MotionPresetId,
   evaluateNodeAtTime,
   generateMotionPresetKeyframes,
@@ -589,6 +594,27 @@ export default function App() {
   const [aiVisualQaEnabled, setAiVisualQaEnabled] = useState(true);
   const [aiPlanFirstEnabled, setAiPlanFirstEnabled] = useState(true);
   const [aiSearchRefEnabled, setAiSearchRefEnabled] = useState(false);
+  const [aiOnlineGlbEnabled, setAiOnlineGlbEnabled] = useState(true);
+  const pendingGlbLoadsRef = useRef<Set<Promise<void>>>(new Set());
+  const trackGlbLoadPromise = useCallback((p: Promise<unknown>) => {
+    const wrapped = p.then(
+      () => undefined,
+      () => undefined
+    );
+    pendingGlbLoadsRef.current.add(wrapped);
+    void wrapped.finally(() => {
+      pendingGlbLoadsRef.current.delete(wrapped);
+    });
+    return wrapped;
+  }, []);
+  const waitForPendingGlbLoads = useCallback(async (timeoutMs = 3500) => {
+    const pending = Array.from(pendingGlbLoadsRef.current);
+    if (pending.length === 0) return;
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+    ]);
+  }, []);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
   const [aiActionScope, setAiActionScope] = useState<AiActionScope>('auto');
   const [aiGenerationStyle, setAiGenerationStyle] = useState<AiGenerationStyle>('auto');
@@ -611,7 +637,10 @@ export default function App() {
   effectsConfigHistoryRef.current = effectsConfig;
   const [storyboardOpen, setStoryboardOpen] = useState(false);
   const [glbLibraryOpen, setGlbLibraryOpen] = useState(false);
+  const [glbLibraryTab, setGlbLibraryTab] = useState<'user' | 'bundled' | 'online'>('user');
   const [glbLibraryItems, setGlbLibraryItems] = useState<UserGlbAssetRecord[]>([]);
+  const glbLibraryItemsRef = useRef<UserGlbAssetRecord[]>([]);
+  glbLibraryItemsRef.current = glbLibraryItems;
   const [glbLibraryLoading, setGlbLibraryLoading] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
   const [uvEditorOpen, setUvEditorOpen] = useState(false);
@@ -959,8 +988,8 @@ export default function App() {
               true
             );
           }
+          const existingMeta = nodesRef.current.find((n) => n.id === nodeId);
           if (res.clips.length > 0) {
-            const existingMeta = nodesRef.current.find((n) => n.id === nodeId);
             vp.setObjectAnimations(nodeId, res.clips, {
               clipName: existingMeta?.activeClip,
               speed: existingMeta?.animationSpeed,
@@ -976,9 +1005,17 @@ export default function App() {
                   : n
               )
             );
-          } else {
-            vp.requestRender();
           }
+          if (existingMeta?.autoRigHumanoid) {
+            const matchedLib = glbLibraryItemsRef.current.find((it) => it.url === assetUrl);
+            autoRigStaticHumanoid(hostObj, {
+              frontAxis: matchedLib?.frontAxis ?? '+z',
+              initialAction: existingMeta.characterAction ?? 'walk',
+              initialSpeed: existingMeta.characterSpeed ?? 1,
+              initialTime: currentTimeRef.current,
+            });
+          }
+          vp.requestRender();
           return true;
         })
         .catch((err) => {
@@ -2018,39 +2055,68 @@ export default function App() {
             typeof opts?.maxDim === 'number' && Number.isFinite(opts.maxDim)
               ? Math.max(0.1, Math.min(50, opts.maxDim))
               : 2.2;
-          void importThreeAssetFromUrl(url, { targetMaxDim: maxDim })
-            .then((res) => {
-              const liveVp = viewportRef.current;
-              if (!liveVp) return;
-              const hostObj = liveVp.getObject(nodeId);
-              if (!hostObj) return;
-              hostObj.add(res.object);
-              if (res.clips.length > 0) {
-                liveVp.setObjectAnimations(nodeId, res.clips, {
-                  clipName: opts?.clip,
-                  speed: opts?.speed,
-                  loop: opts?.loop,
-                });
-                const wanted = opts?.clip?.trim().toLowerCase();
-                const matchedClip =
-                  (wanted
-                    ? res.clips.find((c) => (c.name || '').trim().toLowerCase() === wanted) ??
-                      res.clips.find((c) => (c.name || '').trim().toLowerCase().includes(wanted))
-                    : undefined) ?? res.clips[0];
-                const clipNames = res.clips.map((c) => c.name || 'Animasi');
-                const activeClipName = matchedClip?.name || clipNames[0];
-                nodesRef.current = nodesRef.current.map((n) =>
-                  n.id === nodeId
-                    ? { ...n, animationClips: clipNames, activeClip: activeClipName }
-                    : n
-                );
-                setNodes(nodesRef.current);
-              }
-              liveVp.requestRender();
-            })
-            .catch((err) => {
-              console.warn('[Script GLB Load Error]', url, err);
-            });
+          trackGlbLoadPromise(
+            importThreeAssetFromUrl(url, { targetMaxDim: maxDim })
+              .then((res) => {
+                const liveVp = viewportRef.current;
+                if (!liveVp) return;
+                const hostObj = liveVp.getObject(nodeId);
+                if (!hostObj) return;
+                hostObj.add(res.object);
+                const existingMeta = nodesRef.current.find((n) => n.id === nodeId);
+                if (res.clips.length > 0) {
+                  liveVp.setObjectAnimations(nodeId, res.clips, {
+                    clipName: opts?.clip,
+                    speed: opts?.speed,
+                    loop: opts?.loop,
+                  });
+                  const wanted = opts?.clip?.trim().toLowerCase();
+                  const matchedClip =
+                    (wanted
+                      ? res.clips.find((c) => (c.name || '').trim().toLowerCase() === wanted) ??
+                        res.clips.find((c) => (c.name || '').trim().toLowerCase().includes(wanted))
+                      : undefined) ?? res.clips[0];
+                  const clipNames = res.clips.map((c) => c.name || 'Animasi');
+                  const activeClipName = matchedClip?.name || clipNames[0];
+                  nodesRef.current = nodesRef.current.map((n) =>
+                    n.id === nodeId
+                      ? { ...n, animationClips: clipNames, activeClip: activeClipName }
+                      : n
+                  );
+                  setNodes(nodesRef.current);
+                }
+                if (opts?.autoRigHumanoid || existingMeta?.autoRigHumanoid) {
+                  const matchedLib = glbLibraryItemsRef.current.find((it) => it.url === url);
+                  const nextAction =
+                    opts?.characterAction ?? existingMeta?.characterAction ?? 'walk';
+                  const nextSpeed =
+                    opts?.characterSpeed ?? existingMeta?.characterSpeed ?? 1;
+                  const rigRes = autoRigStaticHumanoid(hostObj, {
+                    frontAxis: matchedLib?.frontAxis ?? '+z',
+                    initialAction: nextAction,
+                    initialSpeed: nextSpeed,
+                    initialTime: currentTimeRef.current,
+                  });
+                  if (rigRes?.ok) {
+                    nodesRef.current = nodesRef.current.map((n) =>
+                      n.id === nodeId
+                        ? {
+                            ...n,
+                            autoRigHumanoid: true,
+                            characterAction: nextAction,
+                            characterSpeed: nextSpeed,
+                          }
+                        : n
+                    );
+                    setNodes(nodesRef.current);
+                  }
+                }
+                liveVp.requestRender();
+              })
+              .catch((err) => {
+                console.warn('[Script GLB Load Error]', url, err);
+              })
+          );
         },
         capturePng: () => vp.takePngSnapshot(),
         openVideoExport: () => setExportOpen(true),
@@ -3155,12 +3221,18 @@ export default function App() {
             scale: scl,
             material: built.defaultMat,
             hasCustomGeometry: built.hasCustomGeometry || undefined,
-            characterAction: isHuman ? sanitizeCharacterAction(spec.characterAction) ?? 'idle' : undefined,
-            characterSpeed: isHuman
-              ? typeof spec.characterSpeed === 'number' && Number.isFinite(spec.characterSpeed)
-                ? Math.max(0.3, Math.min(2.5, spec.characterSpeed))
-                : 1.0
-              : undefined,
+            autoRigHumanoid: spec.autoRigHumanoid ? true : undefined,
+            characterAction:
+              isHuman || spec.autoRigHumanoid
+                ? sanitizeCharacterAction(spec.characterAction) ??
+                  (spec.autoRigHumanoid ? 'walk' : 'idle')
+                : undefined,
+            characterSpeed:
+              isHuman || spec.autoRigHumanoid
+                ? typeof spec.characterSpeed === 'number' && Number.isFinite(spec.characterSpeed)
+                  ? Math.max(0.3, Math.min(2.5, spec.characterSpeed))
+                  : 1.0
+                : undefined,
             lightColor: isLight
               ? typeof spec.lightColor === 'string' && /^#/.test(spec.lightColor)
                 ? spec.lightColor
@@ -3206,6 +3278,72 @@ export default function App() {
           syncLightObjectProps(built.object, newNode);
           vp.registerObject(id, built.object);
           workingNodes.push(newNode);
+          if (built.kind === 'imported' && built.assetKey.startsWith('/models/')) {
+            const targetDim =
+              typeof spec.maxDim === 'number' && Number.isFinite(spec.maxDim)
+                ? Math.max(0.1, Math.min(50, spec.maxDim))
+                : 2.2;
+            const wantedClip = spec.activeClip?.trim();
+            const wantedSpeed =
+              typeof spec.animationSpeed === 'number' && Number.isFinite(spec.animationSpeed)
+                ? Math.max(-5, Math.min(5, spec.animationSpeed))
+                : 1;
+            trackGlbLoadPromise(
+              importThreeAssetFromUrl(built.assetKey, { targetMaxDim: targetDim })
+                .then((res) => {
+                  const liveVp = viewportRef.current;
+                  if (!liveVp) return;
+                  const hostObj = liveVp.getObject(id);
+                  if (!hostObj) return;
+                  hostObj.add(res.object);
+                  if (res.clips.length > 0) {
+                    liveVp.setObjectAnimations(id, res.clips, {
+                      clipName: wantedClip,
+                      speed: wantedSpeed,
+                      loop: true,
+                    });
+                    const clipNames = res.clips.map((c) => c.name || 'Animasi');
+                    const activeClipName =
+                      (wantedClip
+                        ? res.clips.find((c) =>
+                            (c.name || '').toLowerCase().includes(wantedClip.toLowerCase())
+                          )?.name
+                        : undefined) ?? clipNames[0];
+                    nodesRef.current = nodesRef.current.map((n) =>
+                      n.id === id
+                        ? {
+                            ...n,
+                            assetMaxDim: targetDim,
+                            animationClips: clipNames,
+                            activeClip: activeClipName,
+                            animationSpeed: wantedSpeed,
+                          }
+                        : n
+                    );
+                    setNodes(nodesRef.current);
+                  }
+                  if (spec.autoRigHumanoid) {
+                    const matchedLib = glbLibraryItemsRef.current.find(
+                      (it) => it.url === built.assetKey
+                    );
+                    autoRigStaticHumanoid(hostObj, {
+                      frontAxis: matchedLib?.frontAxis ?? '+z',
+                      initialAction: sanitizeCharacterAction(spec.characterAction) ?? 'walk',
+                      initialSpeed:
+                        typeof spec.characterSpeed === 'number' &&
+                        Number.isFinite(spec.characterSpeed)
+                          ? Math.max(0.3, Math.min(2.5, spec.characterSpeed))
+                          : 1.0,
+                      initialTime: currentTimeRef.current,
+                    });
+                  }
+                  liveVp.requestRender();
+                })
+                .catch((err) => {
+                  console.warn('[JSON GLB Load Error]', built.assetKey, err);
+                })
+            );
+          }
 
           const hasWorldOverride = Boolean(
             (spec.worldPosition && !spec.localPosition && !spec.position) || spec.useCursorPosition
@@ -4084,8 +4222,12 @@ export default function App() {
           preViewportImg,
           effectiveModelPref,
           aiPlanFirstEnabled,
-          aiSearchRefEnabled
+          aiSearchRefEnabled,
+          aiOnlineGlbEnabled ? 'auto' : 'off'
         );
+        if (planRes.importedModels && planRes.importedModels.length > 0) {
+          void handleRefreshGlbLibrary();
+        }
         const plan = planRes.plan;
         let summary = applyAiScenePlan(plan, effectiveScope);
         if (plan.mode !== 'chat_only' && viewportRef.current) {
@@ -4116,6 +4258,7 @@ export default function App() {
 
         const repairNotes: string[] = [];
         if (aiVisualQaEnabled && plan.mode !== 'chat_only' && viewportRef.current) {
+          await waitForPendingGlbLoads(3500);
           const activeDurForQa =
             typeof plan.duration === 'number' && Number.isFinite(plan.duration)
               ? Math.max(1, Math.min(180, plan.duration))
@@ -4273,6 +4416,14 @@ export default function App() {
             modelUsed: planRes.modelUsed,
             usedFallback: planRes.usedFallback,
             referenceSources: planRes.referenceSources,
+            importedModels: planRes.importedModels?.map((m) => ({
+              id: m.id,
+              name: m.name,
+              url: m.url,
+              format: m.format,
+              defaultMaxDim: m.defaultMaxDim,
+              clipCount: m.animationClips?.length ?? 0,
+            })),
             repairNotes: repairNotes.length > 0 ? repairNotes : undefined,
             sourcePrompt: plan.mode !== 'chat_only' ? prompt : undefined,
             timestamp: Date.now(),
@@ -4322,6 +4473,7 @@ export default function App() {
       aiVisualQaEnabled,
       aiPlanFirstEnabled,
       aiSearchRefEnabled,
+      aiOnlineGlbEnabled,
       applyAiScenePlan,
       cameraViewMode,
       compositingConfig.enabled,
@@ -4911,8 +5063,12 @@ export default function App() {
           undefined,
           aiModelPreference,
           aiPlanFirstEnabled,
-          aiSearchRefEnabled
+          aiSearchRefEnabled,
+          aiOnlineGlbEnabled ? 'auto' : 'off'
         );
+        if (planRes.importedModels && planRes.importedModels.length > 0) {
+          void handleRefreshGlbLibrary();
+        }
         const plan = planRes.plan;
 
         applyAiScenePlan(plan, 'new_project', {
@@ -5065,6 +5221,7 @@ export default function App() {
       aiModelPreference,
       aiPlanFirstEnabled,
       aiSearchRefEnabled,
+      aiOnlineGlbEnabled,
       applyAiScenePlan,
       buildStudioScriptHost,
       loadStoryboardSceneIntoViewport,
@@ -5236,6 +5393,10 @@ export default function App() {
             setNodes(nodesRef.current);
             setIsPlaying(true);
             showToast(`"${item.name}" dimuat (animasi: ${chosen})`);
+          } else if (item.category === 'character') {
+            showToast(
+              `"${item.name}" dimuat (statis) — klik "Auto-Rig Manusia" di Inspector agar bisa berjalan!`
+            );
           } else {
             showToast(`"${item.name}" berhasil dimuat ke scene.`);
           }
@@ -6061,6 +6222,17 @@ export default function App() {
             webglCaps.maxAniso,
             n.kind !== 'realistic'
           );
+        }
+        if (n.autoRigHumanoid && !obj.userData.__autoRigApplied) {
+          const matchedLib = glbLibraryItemsRef.current.find((it) => it.url === n.assetKey);
+          autoRigStaticHumanoid(obj, {
+            frontAxis: matchedLib?.frontAxis ?? '+z',
+            initialAction: n.characterAction ?? 'walk',
+            initialSpeed: n.characterSpeed ?? 1,
+            initialTime: currentTimeRef.current,
+          });
+        } else if (!n.autoRigHumanoid && obj.userData.__autoRigApplied) {
+          removeAutoRigHumanoid(obj);
         }
       }
 
@@ -7716,6 +7888,22 @@ export default function App() {
     if (hasTransformPatch && autoKey && studioMode === 'animate' && nextPos && nextRot && nextScl) {
       insertKeyframeAt(id, currentTimeRef.current, nextPos, nextRot, nextScl);
     }
+    if (
+      (effectivePatch.activeClip !== undefined || effectivePatch.animationSpeed !== undefined) &&
+      prevNode
+    ) {
+      const nextClip =
+        effectivePatch.activeClip !== undefined ? effectivePatch.activeClip : prevNode.activeClip;
+      const nextSpeed =
+        effectivePatch.animationSpeed !== undefined
+          ? effectivePatch.animationSpeed
+          : prevNode.animationSpeed;
+      viewportRef.current?.updateObjectClipPlayback(id, {
+        clipName: nextClip,
+        speed: nextSpeed ?? 1,
+        loop: true,
+      });
+    }
     viewportRef.current?.requestRender();
   }, [autoKey, insertKeyframeAt, studioMode, webglCaps.isSoftwareGl]);
 
@@ -8112,6 +8300,227 @@ export default function App() {
     setEditSubMode('vertex');
     showToast('Model Poly-Pen 3D berhasil dibuat!');
   }, [polyDrawPoints, polyDrawOutput, polyDrawParam, pushSceneHistory, showToast]);
+
+  const handleFlattenModelMeshes = useCallback(
+    (nodeId: string) => {
+      const primaryObj = viewportRef.current?.getObject(nodeId);
+      const primaryMesh = findEditableMesh(primaryObj ?? null);
+      if (!primaryObj || !primaryMesh) {
+        showToast('Model ini belum memiliki mesh 3D yang bisa disatukan.');
+        return;
+      }
+      let ownMeshCount = 0;
+      const toDetach: THREE.Object3D[] = [];
+      const walkOwn = (cur: THREE.Object3D, isRoot: boolean) => {
+        if (!isRoot && cur.userData?.nodeId) return;
+        const m = cur as THREE.Mesh;
+        if (m.isMesh && !m.userData?.isHelperMesh) {
+          ownMeshCount += 1;
+          if (cur !== primaryMesh) {
+            toDetach.push(cur);
+          }
+        }
+        for (const ch of cur.children) walkOwn(ch, false);
+      };
+      walkOwn(primaryObj, true);
+      if (ownMeshCount <= 1) {
+        showToast('Model ini sudah berupa 1 mesh tunggal — langsung siap di-Edit Mesh atau Sculpt!');
+        return;
+      }
+      const prevGeo = primaryMesh.geometry.clone();
+      pushSceneHistory('Satukan sub-mesh model', 0, { nodeId, geometry: prevGeo });
+      viewportRef.current?.pushGeoSnapshot(nodeId);
+      const merged = mergeObjectsToGeometry(primaryObj, [], primaryMesh);
+      primaryMesh.geometry.dispose();
+      primaryMesh.geometry = merged;
+      toDetach.forEach((child) => {
+        const cm = child as THREE.Mesh;
+        if (cm.geometry && cm.geometry !== merged) {
+          cm.geometry.dispose();
+        }
+        child.parent?.remove(child);
+      });
+      markNodeCustomGeometry(nodeId);
+      setSelectedFaceIndices([]);
+      setSelectedVertexIds([]);
+      viewportRef.current?.refreshEditHandles();
+      viewportRef.current?.requestRender();
+      showToast(`${ownMeshCount} sub-mesh disatukan — seluruh model kini bisa di-Edit & Sculpt!`);
+    },
+    [markNodeCustomGeometry, pushSceneHistory]
+  );
+
+  const handleAutoRigHumanoid = useCallback(
+    (nodeId: string, enable = true) => {
+      const vp = viewportRef.current;
+      const hostObj = vp?.getObject(nodeId);
+      const targetNode = nodesRef.current.find((n) => n.id === nodeId);
+      if (!vp || !hostObj || !targetNode) return;
+
+      if (!enable) {
+        if (!hostObj.userData.__autoRigApplied && !targetNode.autoRigHumanoid) return;
+        pushSceneHistory('Lepas Auto-Rig Manusia', 0);
+        removeAutoRigHumanoid(hostObj);
+        const nextNodes = nodesRef.current.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                autoRigHumanoid: false,
+                characterAction: undefined,
+                characterSpeed: undefined,
+              }
+            : n
+        );
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        vp.requestRender();
+        showToast('Auto-Rig dilepas — model kembali ke bentuk statis aslinya.');
+        return;
+      }
+
+      if (hostObj.userData.__autoRigApplied) {
+        removeAutoRigHumanoid(hostObj);
+      }
+      const matchedLib = glbLibraryItemsRef.current.find((it) => it.url === targetNode.assetKey);
+      const nextAction =
+        targetNode.characterAction && targetNode.characterAction !== 'none'
+          ? targetNode.characterAction
+          : 'walk';
+      const nextSpeed = targetNode.characterSpeed ?? 1;
+
+      const rigRes = autoRigStaticHumanoid(hostObj, {
+        frontAxis: matchedLib?.frontAxis ?? '+z',
+        initialAction: nextAction,
+        initialSpeed: nextSpeed,
+        initialTime: currentTimeRef.current,
+      });
+
+      if (!rigRes || !rigRes.ok) {
+        showToast('Model belum memiliki mesh 3D yang bisa dipasang Auto-Rig manusia.');
+        return;
+      }
+
+      pushSceneHistory('Auto-Rig Manusia', 0);
+      const nextNodes = nodesRef.current.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              autoRigHumanoid: true,
+              characterAction: nextAction,
+              characterSpeed: nextSpeed,
+            }
+          : n
+      );
+      nodesRef.current = nextNodes;
+      setNodes(nextNodes);
+      setStudioMode('animate');
+      setIsPlaying(true);
+      vp.requestRender();
+      showToast(
+        `Auto-Rig aktif (${rigRes.detectedPose.toUpperCase()}, 15 tulang) — karakter siap berjalan & dianimasikan!`
+      );
+    },
+    [pushSceneHistory, showToast]
+  );
+
+  const handleSplitModelParts = useCallback(
+    (nodeId: string) => {
+      const vp = viewportRef.current;
+      const targetObj = vp?.getObject(nodeId);
+      const targetNode = nodesRef.current.find((n) => n.id === nodeId);
+      if (!vp || !targetObj || !targetNode) return;
+
+      if (targetObj.userData.__autoRigApplied) {
+        showToast('Lepas Auto-Rig terlebih dahulu sebelum memecah bagian model.');
+        return;
+      }
+
+      const parts = buildSplitModelParts(targetObj, targetNode.name);
+      if (parts.length === 0) {
+        showToast(
+          'Model ini berupa 1 mesh tunggal yang menyatu utuh. Gunakan Auto-Rig Manusia atau Mode Edit Mesh untuk memodifikasinya.'
+        );
+        return;
+      }
+
+      pushSceneHistory('Pecah Bagian Model', 0);
+
+      // Temporarily detach existing child SceneNodeMeta objects so replacing root mesh won't strip them
+      const existingChildNodes = nodesRef.current.filter((n) => n.parentId === nodeId);
+      existingChildNodes.forEach((cn) => {
+        vp.setObjectParent(cn.id, null, false, cn.parentSocket);
+      });
+
+      const groupObj = new THREE.Group();
+      groupObj.name = targetNode.name || 'Model_Terpisah';
+      groupObj.position.set(targetNode.position[0], targetNode.position[1], targetNode.position[2]);
+      groupObj.rotation.set(targetNode.rotation[0], targetNode.rotation[1], targetNode.rotation[2]);
+      groupObj.scale.set(targetNode.scale[0], targetNode.scale[1], targetNode.scale[2]);
+      groupObj.visible = targetNode.visible;
+
+      cacheObjectForUndo(nodeId);
+      vp.removeObject(nodeId);
+      vp.registerObject(nodeId, groupObj);
+      vp.setObjectParent(nodeId, targetNode.parentId ?? null, false, targetNode.parentSocket);
+
+      const newPartNodes: SceneNodeMeta[] = [];
+      for (const part of parts) {
+        const partId = makeId('part');
+        part.mesh.position.set(part.center[0], part.center[1], part.center[2]);
+        vp.registerObject(partId, part.mesh);
+        vp.setObjectParent(partId, nodeId, false);
+        newPartNodes.push({
+          id: partId,
+          name: part.name,
+          kind: 'custom_mesh',
+          assetKey: 'custom_split_part',
+          parentId: nodeId,
+          visible: true,
+          locked: false,
+          position: [...part.center],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          material: {
+            ...DEFAULT_MATERIAL_CONFIG,
+            ...part.materialConfig,
+          },
+          hasCustomGeometry: true,
+          keyframes: [],
+        });
+      }
+
+      existingChildNodes.forEach((cn) => {
+        vp.setObjectParent(cn.id, nodeId, false, cn.parentSocket);
+      });
+
+      const updatedBase = nodesRef.current.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              kind: 'group' as const,
+              assetKey: 'split_group',
+              hasCustomGeometry: undefined,
+              autoRigHumanoid: undefined,
+              characterAction: undefined,
+              characterSpeed: undefined,
+              animationClips: undefined,
+              activeClip: undefined,
+            }
+          : n
+      );
+      const nextNodes = [...updatedBase, ...newPartNodes];
+      nodesRef.current = nextNodes;
+      setNodes(nextNodes);
+      if (newPartNodes[0]) {
+        applySelectionState([newPartNodes[0].id], newPartNodes[0].id);
+      }
+      vp.requestRender();
+      showToast(
+        `Model dipecah menjadi ${newPartNodes.length} bagian terpisah di dalam grup "${targetNode.name}"!`
+      );
+    },
+    [applySelectionState, cacheObjectForUndo, pushSceneHistory, showToast]
+  );
 
   const handleJoinNodeWith = useCallback(
     (otherNodeId: string) => {
@@ -9287,8 +9696,11 @@ export default function App() {
             <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0c0f15] border border-white/10">
               <button
                 type="button"
-                onClick={() => setGlbLibraryOpen(true)}
-                title="Pustaka Model GLB Kustom — Upload file .glb agar bisa langsung dipakai & dianimasikan AI"
+                onClick={() => {
+                  setGlbLibraryTab('online');
+                  setGlbLibraryOpen(true);
+                }}
+                title="Pustaka Model 3D & Pencarian GLB Gratis Online (CC0) + Upload GLB/FBX/OBJ/STL/PLY"
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   glbLibraryOpen
                     ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
@@ -9296,7 +9708,7 @@ export default function App() {
                 }`}
               >
                 <Package className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">GLB</span>
+                <span className="hidden md:inline">Model 3D</span>
                 {glbLibraryItems.some((i) => i.source === 'user') && (
                   <span className="px-1 rounded bg-emerald-500/25 text-emerald-200 text-[10px] font-bold">
                     {glbLibraryItems.filter((i) => i.source === 'user').length}
@@ -9561,6 +9973,10 @@ export default function App() {
           }}
           onImportFiles={(files) => handleImportFiles(files, [...cursor3D])}
           onImportUrl={handleImportUrl}
+          onOpenOnlineModelSearch={() => {
+            setGlbLibraryTab('online');
+            setGlbLibraryOpen(true);
+          }}
           onTogglePlugin={(plId) =>
             setPlugins((prev) =>
               prev.map((p) => (p.id === plId ? { ...p, enabled: !p.enabled } : p))
@@ -9962,6 +10378,9 @@ export default function App() {
             }}
             onQuickCreateManualMesh={handleQuickCreateManualMesh}
             onJoinNodeWith={handleJoinNodeWith}
+            onFlattenModelMeshes={handleFlattenModelMeshes}
+            onAutoRigHumanoid={handleAutoRigHumanoid}
+            onSplitModelParts={handleSplitModelParts}
             environmentPreset={environmentPreset}
             lightingConfig={lightingConfig}
             effectsConfig={effectsConfig}
@@ -10506,6 +10925,12 @@ export default function App() {
         onTogglePlanFirst={() => setAiPlanFirstEnabled((v) => !v)}
         searchRefEnabled={aiSearchRefEnabled}
         onToggleSearchRef={() => setAiSearchRefEnabled((v) => !v)}
+        onlineGlbEnabled={aiOnlineGlbEnabled}
+        onToggleOnlineGlb={() => setAiOnlineGlbEnabled((v) => !v)}
+        onOpenGlbLibrary={() => {
+          setGlbLibraryTab('user');
+          setGlbLibraryOpen(true);
+        }}
         actionScope={aiActionScope}
         onChangeActionScope={setAiActionScope}
         generationStyle={aiGenerationStyle}
@@ -10599,9 +11024,10 @@ export default function App() {
         }}
       />
 
-      {/* Custom User GLB Asset Library Modal */}
+      {/* Custom User GLB/FBX/OBJ Asset Library & Online Search Modal */}
       <GlbLibraryModal
         open={glbLibraryOpen}
+        initialTab={glbLibraryTab}
         onClose={() => setGlbLibraryOpen(false)}
         items={glbLibraryItems}
         loading={glbLibraryLoading}

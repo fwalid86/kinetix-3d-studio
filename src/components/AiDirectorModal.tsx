@@ -24,6 +24,7 @@ import {
   Globe,
   ExternalLink,
   Wrench,
+  Package,
 } from 'lucide-react';
 import {
   AiActionScope,
@@ -68,12 +69,21 @@ interface AiDirectorModalProps {
   onTogglePlanFirst?: () => void;
   searchRefEnabled?: boolean;
   onToggleSearchRef?: () => void;
+  onlineGlbEnabled?: boolean;
+  onToggleOnlineGlb?: () => void;
+  onOpenGlbLibrary?: () => void;
   loadingPhase?: 'generating' | 'verifying';
   repairStatus?: string | null;
   onManualRepair?: (messageId: string, sourcePrompt: string, priorNotes?: string[]) => Promise<void>;
 }
 
 const QUICK_PROMPTS: Array<{ label: string; badge: string; scope: AiActionScope; prompt: string }> = [
+  {
+    label: 'Cari GLB Robot Online',
+    badge: 'GLB CC0 Online',
+    scope: 'new_project',
+    prompt: 'Carikan model GLB robot gratis dari online lalu buat berjalan dan kamera mengikuti',
+  },
   {
     label: 'Helikopter Lepas Landas',
     badge: 'Project Baru',
@@ -97,12 +107,6 @@ const QUICK_PROMPTS: Array<{ label: string; badge: string; scope: AiActionScope;
     badge: 'Di Project Ini',
     scope: 'current_project',
     prompt: 'Tambahkan robot kustom dengan tangan melambai pada engsel bahu dan mata menyala di dekat objek utama',
-  },
-  {
-    label: 'Tambah Vas Marmer (Lathe)',
-    badge: 'Di Project Ini',
-    scope: 'current_project',
-    prompt: 'Tambahkan vas keramik simetris bermaterial marmer mengilap di dekat pusat scene',
   },
   {
     label: 'Ubah ke Sunset Dramatis',
@@ -165,6 +169,9 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   onTogglePlanFirst,
   searchRefEnabled = true,
   onToggleSearchRef,
+  onlineGlbEnabled = true,
+  onToggleOnlineGlb,
+  onOpenGlbLibrary,
   loadingPhase = 'generating',
   repairStatus = null,
   onManualRepair,
@@ -456,6 +463,66 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {terminalHistory.length > 0 && (
+            <button
+              type="button"
+              onClick={openHistoryPalette}
+              title="Cari Riwayat Prompt Terminal (Ctrl+R)"
+              className={`px-2 py-1 rounded-md text-[10px] font-medium flex items-center gap-1 transition-colors ${
+                historySearchOpen
+                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                  : 'hover:bg-white/10 text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              <Terminal className="w-3 h-3" />
+              <span>Riwayat</span>
+            </button>
+          )}
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearHistory}
+              disabled={loading}
+              title="Bersihkan Percakapan Aktif"
+              className="p-1.5 rounded-md hover:bg-white/10 text-slate-400 hover:text-slate-200 disabled:opacity-40"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            title="Tutup Panel AI"
+            className="p-1.5 rounded-md hover:bg-white/10 text-slate-400 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Capability Toggles Strip */}
+      {(onToggleOnlineGlb || onToggleSearchRef || onTogglePlanFirst || onToggleVisualQa) && (
+        <div className="px-3 py-1.5 bg-[#131824] border-b border-white/10 flex items-center gap-1 flex-wrap shrink-0">
+          {onToggleOnlineGlb && (
+            <button
+              type="button"
+              onClick={onToggleOnlineGlb}
+              disabled={loading}
+              title={
+                onlineGlbEnabled
+                  ? 'Cari GLB Online Aktif — Saat Anda meminta carikan/ambil model GLB atau aset 3D online, AI otomatis mencari & mengimpor GLB gratis CC0'
+                  : 'Cari GLB Online Nonaktif — Klik untuk mengizinkan AI mencari & mengimpor model GLB gratis CC0 secara otomatis'
+              }
+              className={`px-2 py-1 rounded-md text-[10px] font-medium flex items-center gap-1 transition-colors disabled:opacity-40 ${
+                onlineGlbEnabled
+                  ? 'bg-amber-500/15 text-amber-300 border border-amber-400/35'
+                  : 'hover:bg-white/10 text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              <Package className="w-3 h-3" />
+              <span>GLB Online</span>
+            </button>
+          )}
           {onToggleSearchRef && (
             <button
               type="button"
@@ -516,42 +583,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
               <span>Visual QA</span>
             </button>
           )}
-          {terminalHistory.length > 0 && (
-            <button
-              type="button"
-              onClick={openHistoryPalette}
-              title="Cari Riwayat Prompt Terminal (Ctrl+R)"
-              className={`px-2 py-1 rounded-md text-[10px] font-medium flex items-center gap-1 transition-colors ${
-                historySearchOpen
-                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
-                  : 'hover:bg-white/10 text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
-            >
-              <Terminal className="w-3 h-3" />
-              <span>Riwayat</span>
-            </button>
-          )}
-          {messages.length > 0 && (
-            <button
-              type="button"
-              onClick={onClearHistory}
-              disabled={loading}
-              title="Bersihkan Percakapan Aktif"
-              className="p-1.5 rounded-md hover:bg-white/10 text-slate-400 hover:text-slate-200 disabled:opacity-40"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onClose}
-            title="Tutup Panel AI"
-            className="p-1.5 rounded-md hover:bg-white/10 text-slate-400 hover:text-white"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
-      </div>
+      )}
 
       {/* Chat Messages / Empty State */}
       <div ref={listRef} className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
@@ -686,6 +719,30 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                   {msg.summary && (
                     <div className="mt-1.5 pt-1.5 border-t border-white/10 text-[10px] font-mono text-amber-300">
                       {msg.summary}
+                    </div>
+                  )}
+                  {!msg.error && msg.role === 'assistant' && msg.importedModels && msg.importedModels.length > 0 && (
+                    <div className="mt-1.5 pt-1.5 border-t border-white/10 flex flex-wrap items-center gap-1">
+                      <span className="inline-flex items-center gap-1 text-[9.5px] text-emerald-300/90 font-medium mr-0.5">
+                        <Package className="w-2.5 h-2.5 shrink-0" />
+                        GLB Online:
+                      </span>
+                      {msg.importedModels.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => onOpenGlbLibrary?.()}
+                          title={`${m.name} (${(m.format || 'glb').toUpperCase()}) · Tersimpan di Pustaka Model`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-400/30 text-[9.5px] text-emerald-200 max-w-[185px] truncate transition-colors"
+                        >
+                          <span className="truncate">{m.name}</span>
+                          {(m.clipCount ?? 0) > 0 && (
+                            <span className="text-[8.5px] text-emerald-300/80 font-mono">
+                              {m.clipCount} klip
+                            </span>
+                          )}
+                        </button>
+                      ))}
                     </div>
                   )}
                   {!msg.error && msg.role === 'assistant' && msg.referenceSources && msg.referenceSources.length > 0 && (

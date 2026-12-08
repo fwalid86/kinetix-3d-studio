@@ -93,6 +93,7 @@ export interface SceneNodeMeta {
   characterAction?: CharacterActionId;
   characterSpeed?: number;
   lipSyncEnabled?: boolean;
+  autoRigHumanoid?: boolean;
   customBanner?: {
     title: string;
     subtitle?: string;

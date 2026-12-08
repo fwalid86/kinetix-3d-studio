@@ -82,6 +82,10 @@ export interface ViewportHandle {
     clips: THREE.AnimationClip[],
     options?: { clipName?: string; speed?: number; loop?: boolean }
   ) => void;
+  updateObjectClipPlayback: (
+    id: string,
+    options?: { clipName?: string; speed?: number; loop?: boolean }
+  ) => void;
   removeObject: (id: string) => void;
   setObjectParent: (
     childId: string,
@@ -292,6 +296,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       userRoot: THREE.Group;
       objectMap: Map<string, THREE.Object3D>;
       mixerMap: Map<string, THREE.AnimationMixer>;
+      clipsMap: Map<string, THREE.AnimationClip[]>;
       undoMap: Map<string, THREE.BufferGeometry[]>;
       redoMap: Map<string, THREE.BufferGeometry[]>;
       gridHelper: THREE.GridHelper;
@@ -1890,6 +1895,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         userRoot,
         objectMap: new Map(),
         mixerMap: new Map(),
+        clipsMap: new Map(),
         undoMap: new Map(),
         redoMap: new Map(),
         gridHelper,
@@ -2719,9 +2725,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.objectMap.set(id, obj);
 
         if (clips && clips.length > 0) {
+          eng.clipsMap.set(id, clips);
           const mixer = new THREE.AnimationMixer(obj);
           const action = mixer.clipAction(clips[0]);
           action.play();
+          mixer.setTime(propsRef.current.currentTime);
           eng.mixerMap.set(id, mixer);
         }
         eng.requestRender();
@@ -2733,6 +2741,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         if (!obj) return;
         eng.mixerMap.delete(id);
         if (clips && clips.length > 0) {
+          eng.clipsMap.set(id, clips);
           const wanted = options?.clipName?.trim().toLowerCase();
           const chosen =
             (wanted
@@ -2751,8 +2760,40 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             action.timeScale = Math.max(-5, Math.min(5, options.speed));
           }
           action.play();
+          mixer.setTime(propsRef.current.currentTime);
           eng.mixerMap.set(id, mixer);
+        } else {
+          eng.clipsMap.delete(id);
         }
+        eng.requestRender();
+      },
+      updateObjectClipPlayback: (id, options) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const obj = eng.objectMap.get(id);
+        const clips = eng.clipsMap.get(id);
+        if (!obj || !clips || clips.length === 0) return;
+        eng.mixerMap.delete(id);
+        const wanted = options?.clipName?.trim().toLowerCase();
+        const chosen =
+          (wanted
+            ? clips.find((c) => (c.name || '').trim().toLowerCase() === wanted) ??
+              clips.find((c) => (c.name || '').trim().toLowerCase().includes(wanted))
+            : undefined) ?? clips[0];
+        const mixer = new THREE.AnimationMixer(obj);
+        const action = mixer.clipAction(chosen);
+        if (options?.loop === false) {
+          action.setLoop(THREE.LoopOnce, 1);
+          action.clampWhenFinished = true;
+        } else {
+          action.setLoop(THREE.LoopRepeat, Infinity);
+        }
+        if (typeof options?.speed === 'number' && Number.isFinite(options.speed)) {
+          action.timeScale = Math.max(-5, Math.min(5, options.speed));
+        }
+        action.play();
+        mixer.setTime(propsRef.current.currentTime);
+        eng.mixerMap.set(id, mixer);
         eng.requestRender();
       },
       removeObject: (id) => {
@@ -2765,6 +2806,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           eng.objectMap.delete(id);
         }
         eng.mixerMap.delete(id);
+        eng.clipsMap.delete(id);
         eng.requestRender();
       },
       setObjectParent: (childId, parentId, keepWorldTransform = true, socket) => {
@@ -2856,6 +2898,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         });
         eng.objectMap.clear();
         eng.mixerMap.clear();
+        eng.clipsMap.clear();
         eng.undoMap.clear();
         eng.redoMap.clear();
         eng.requestRender();

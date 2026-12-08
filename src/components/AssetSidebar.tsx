@@ -25,6 +25,7 @@ import {
   FolderPlus,
   Ungroup,
   ChevronDown,
+  Globe,
 } from 'lucide-react';
 import { AssetCatalogItem, SceneNodeMeta, StudioPluginDefinition } from '../types/studio';
 import { BUILTIN_ASSET_CATALOG } from '../engine/realisticModels';
@@ -64,6 +65,7 @@ interface AssetSidebarProps {
   onDeletePersonalAsset?: (id: string) => void;
   onExportPersonalAsset?: (item: PersonalAssetItem) => void;
   onImportPersonalAssetFile?: (file: File) => void;
+  onOpenOnlineModelSearch?: () => void;
 }
 
 export const AssetSidebar: React.FC<AssetSidebarProps> = ({
@@ -100,6 +102,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   onDeletePersonalAsset,
   onExportPersonalAsset,
   onImportPersonalAssetFile,
+  onOpenOnlineModelSearch,
 }) => {
   const [activeTab, setActiveTab] = useState<'assets' | 'outliner' | 'plugins'>('assets');
   const [search, setSearch] = useState('');
@@ -288,6 +291,16 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                 </button>
               </form>
               {importError && <p className="text-[11px] text-red-400">{importError}</p>}
+              {onOpenOnlineModelSearch && (
+                <button
+                  type="button"
+                  onClick={onOpenOnlineModelSearch}
+                  className="flex items-center justify-center gap-1.5 w-full py-1.5 px-2.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 text-[11px] font-semibold transition-colors"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  Cari GLB Gratis Online (CC0)
+                </button>
+              )}
             </div>
 
             {/* Search & Filter */}

@@ -21,6 +21,9 @@ import {
   Eye,
   Grid3X3,
   Trash2,
+  Film,
+  User,
+  Scissors,
 } from 'lucide-react';
 import {
   CharacterActionId,
@@ -98,6 +101,9 @@ interface InspectorSidebarProps {
   onRedoGeo: () => void;
   onQuickCreateManualMesh: (starter: ManualStarterKind) => void;
   onJoinNodeWith: (otherNodeId: string) => void;
+  onFlattenModelMeshes?: (nodeId: string) => void;
+  onAutoRigHumanoid?: (nodeId: string, enable?: boolean) => void;
+  onSplitModelParts?: (nodeId: string) => void;
   environmentPreset: EnvironmentPreset;
   lightingConfig: SceneLightingConfig;
   effectsConfig?: SceneEffectsConfig;
@@ -184,6 +190,9 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   onRedoGeo,
   onQuickCreateManualMesh,
   onJoinNodeWith,
+  onFlattenModelMeshes,
+  onAutoRigHumanoid,
+  onSplitModelParts,
   environmentPreset,
   lightingConfig,
   effectsConfig,
@@ -382,13 +391,28 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   ))}
                 </div>
 
-                {selectedNode.assetKey === 'realistic_human' && (
+                {(selectedNode.assetKey === 'realistic_human' || selectedNode.autoRigHumanoid) && (
                   <div className="p-3 rounded-lg bg-[#171c28] border border-emerald-500/30 space-y-2.5">
-                    <div className="font-semibold text-emerald-300 flex items-center justify-between">
-                      <span>Animasi Karakter (Rig)</span>
-                      <span className="text-[10px] font-mono text-emerald-400/80 uppercase">
-                        {selectedNode.characterAction ?? 'none'}
+                    <div className="font-semibold text-emerald-300 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5">
+                        <User className="w-3.5 h-3.5" />
+                        {selectedNode.autoRigHumanoid ? 'Auto-Rig Manusia (Aktif)' : 'Animasi Karakter (Rig)'}
                       </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-mono text-emerald-400/80 uppercase">
+                          {selectedNode.characterAction ?? 'none'}
+                        </span>
+                        {selectedNode.autoRigHumanoid && onAutoRigHumanoid && (
+                          <button
+                            type="button"
+                            onClick={() => onAutoRigHumanoid(selectedNode.id, false)}
+                            title="Kembalikan ke mesh statis asli"
+                            className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-rose-500/20 border border-white/10 hover:border-rose-400/40 text-[9.5px] text-slate-300 hover:text-rose-200 transition-colors"
+                          >
+                            Lepas Rig
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="grid grid-cols-3 gap-1.5">
                       {(
@@ -454,6 +478,112 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     </label>
                   </div>
                 )}
+
+                {selectedNode.animationClips && selectedNode.animationClips.length > 0 && (
+                  <div className="p-3 rounded-lg bg-[#171c28] border border-sky-500/30 space-y-2.5">
+                    <div className="font-semibold text-sky-300 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5">
+                        <Film className="w-3.5 h-3.5" />
+                        Animasi Bawaan (GLB / FBX)
+                      </span>
+                      <span className="text-[10px] font-mono text-sky-400/80">
+                        {selectedNode.animationClips.length} klip
+                      </span>
+                    </div>
+                    {selectedNode.animationClips.length <= 6 ? (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {selectedNode.animationClips.map((clipName) => {
+                          const currentClip = selectedNode.activeClip ?? selectedNode.animationClips?.[0];
+                          const active = currentClip === clipName;
+                          return (
+                            <button
+                              key={clipName}
+                              type="button"
+                              onClick={() => onUpdateNodeMeta(selectedNode.id, { activeClip: clipName })}
+                              title={clipName}
+                              className={`px-2 py-1.5 rounded text-[11px] font-medium border truncate transition-colors ${
+                                active
+                                  ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                                  : 'bg-[#0d1017] border-white/10 text-slate-300 hover:border-white/25'
+                              }`}
+                            >
+                              {clipName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <select
+                        value={selectedNode.activeClip ?? selectedNode.animationClips[0]}
+                        onChange={(e) => onUpdateNodeMeta(selectedNode.id, { activeClip: e.target.value })}
+                        className="w-full px-2.5 py-1.5 rounded bg-[#0d1017] border border-white/10 text-[11px] text-slate-100 focus:outline-none focus:border-sky-500"
+                      >
+                        {selectedNode.animationClips.map((clipName) => (
+                          <option key={clipName} value={clipName}>
+                            {clipName}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-slate-400 text-[11px]">
+                        <span>Kecepatan Klip</span>
+                        <span className="font-mono text-sky-300">
+                          {(selectedNode.animationSpeed ?? 1).toFixed(1)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.2"
+                        max="3.0"
+                        step="0.1"
+                        value={selectedNode.animationSpeed ?? 1}
+                        onChange={(e) =>
+                          onUpdateNodeMeta(selectedNode.id, { animationSpeed: Number(e.target.value) })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedNode.assetKey !== 'realistic_human' &&
+                  (selectedNode.kind === 'imported' ||
+                    selectedNode.kind === 'custom_mesh' ||
+                    selectedNode.kind === 'realistic') &&
+                  (onAutoRigHumanoid || onSplitModelParts) && (
+                    <div className="p-3 rounded-lg bg-[#171c28] border border-amber-500/30 space-y-2">
+                      <div className="font-semibold text-amber-300 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Rigging &amp; Pecah Bagian Model
+                      </div>
+                      <p className="text-[10.5px] text-slate-400 leading-snug">
+                        Model statis bisa langsung dipasang tulang otomatis agar berjalan/bergerak, atau dipecah sub-bagiannya menjadi objek terpisah.
+                      </p>
+                      <div className="grid grid-cols-1 gap-1.5">
+                        {onAutoRigHumanoid && !selectedNode.autoRigHumanoid && (
+                          <button
+                            type="button"
+                            onClick={() => onAutoRigHumanoid(selectedNode.id, true)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-emerald-200 font-semibold text-[11px] transition-colors"
+                          >
+                            <User className="w-3.5 h-3.5" />
+                            Auto-Rig Manusia (Buat Bisa Berjalan)
+                          </button>
+                        )}
+                        {onSplitModelParts && (
+                          <button
+                            type="button"
+                            onClick={() => onSplitModelParts(selectedNode.id)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 font-semibold text-[11px] transition-colors"
+                          >
+                            <Scissors className="w-3.5 h-3.5" />
+                            Pecah Bagian Model (Split Sub-Mesh)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                 {(selectedNode.assetKey === 'callout_3d' || selectedNode.customCallout) && (() => {
                   const cfg = { ...DEFAULT_CALLOUT_CONFIG, ...(selectedNode.customCallout ?? {}) };
@@ -2084,6 +2214,38 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                       Ground Pivot
                     </button>
                   </div>
+
+                  {(onFlattenModelMeshes || onSplitModelParts) &&
+                    (selectedNode.kind === 'imported' || selectedNode.kind === 'realistic') && (
+                      <div className="pt-2 border-t border-white/10 space-y-1.5">
+                        <div className="text-[11px] text-slate-300 font-medium flex items-center gap-1.5">
+                          <Combine className="w-3.5 h-3.5 text-amber-400" />
+                          Kelola Bagian Model Multi-Part (GLB / FBX)
+                        </div>
+                        {onFlattenModelMeshes && (
+                          <button
+                            type="button"
+                            onClick={() => onFlattenModelMeshes(selectedNode.id)}
+                            className="w-full py-1.5 px-2.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 font-medium text-[11px] transition-colors"
+                          >
+                            Satukan Sub-Mesh untuk Edit &amp; Sculpt Penuh
+                          </button>
+                        )}
+                        {onSplitModelParts && (
+                          <button
+                            type="button"
+                            onClick={() => onSplitModelParts(selectedNode.id)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 font-medium text-[11px] transition-colors"
+                          >
+                            <Scissors className="w-3.5 h-3.5" />
+                            Pecah Bagian Jadi Objek Terpisah
+                          </button>
+                        )}
+                        <p className="text-[10px] text-slate-400 leading-snug">
+                          Satukan untuk edit mesh penuh, atau pecah agar tiap komponen GLB/FBX bisa digerakkan dan dianimasikan terpisah.
+                        </p>
+                      </div>
+                    )}
 
                   {/* Join with another mesh */}
                   {joinCandidates.length > 0 && (

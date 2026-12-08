@@ -6,7 +6,7 @@ import path from 'path';
 import dns from 'dns/promises';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { retrieveRelevantStudioDocs } from './src/engine/studioDocsKnowledge';
 
@@ -37,14 +37,18 @@ const VALID_GLB_CATEGORIES = new Set([
   'other',
 ]);
 const VALID_FRONT_AXES = new Set(['+z', '-z', '+x', '-x']);
+const VALID_MODEL_FORMATS = new Set(['glb', 'gltf', 'fbx', 'obj', 'stl', 'ply']);
 const SAFE_GLB_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
-const SAFE_GLB_FILENAME_RE = /^[a-zA-Z0-9_-]{4,80}\.glb$/;
+const SAFE_GLB_FILENAME_RE = /^[a-zA-Z0-9_-]{4,80}\.(glb|gltf|fbx|obj|stl|ply)$/i;
+
+type SupportedModelFormat = 'glb' | 'gltf' | 'fbx' | 'obj' | 'stl' | 'ply';
 
 interface ServerGlbAssetRecord {
   id: string;
   name: string;
   fileName: string;
   url: string;
+  format?: SupportedModelFormat;
   category: string;
   tags: string[];
   description: string;
@@ -59,6 +63,7 @@ interface ServerGlbAssetRecord {
   rawDimensions: [number, number, number];
   enabledForAi: boolean;
   source: 'user' | 'bundled';
+  sourceUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -107,24 +112,94 @@ function writeUserGlbCatalog(items: ServerGlbAssetRecord[]) {
   fs.renameSync(tmpFile, GLB_CATALOG_FILE);
 }
 
-function validateGlbBinaryBuffer(buf: Buffer): { ok: true } | { ok: false; error: string } {
-  if (!Buffer.isBuffer(buf) || buf.byteLength < 20) {
-    return { ok: false, error: 'File terlalu kecil untuk menjadi model .glb yang valid.' };
+function getModelFormatFromName(name: string): SupportedModelFormat | null {
+  const m = /\.([a-z0-9]+)$/i.exec(name.trim());
+  if (!m) return null;
+  const ext = m[1].toLowerCase();
+  return VALID_MODEL_FORMATS.has(ext) ? (ext as SupportedModelFormat) : null;
+}
+
+function validateModelBuffer(
+  buf: Buffer,
+  format: SupportedModelFormat
+): { ok: true } | { ok: false; error: string } {
+  if (!Buffer.isBuffer(buf) || buf.byteLength < 16) {
+    return { ok: false, error: `File terlalu kecil untuk menjadi model .${format} yang valid.` };
   }
   if (buf.byteLength > MAX_GLB_FILE_BYTES) {
     return { ok: false, error: 'Ukuran file melebihi batas maksimum 25 MB.' };
   }
-  const magic = buf.readUInt32LE(0);
-  const version = buf.readUInt32LE(4);
-  const declaredLen = buf.readUInt32LE(8);
-  // "glTF" little-endian ASCII = 0x46546C67
-  if (magic !== 0x46546c67 || version !== 2) {
-    return { ok: false, error: 'Header binary tidak valid. Hanya file glTF 2.0 (.glb) yang diizinkan.' };
+
+  if (format === 'glb') {
+    if (buf.byteLength < 20) {
+      return { ok: false, error: 'File terlalu kecil untuk menjadi model .glb yang valid.' };
+    }
+    const magic = buf.readUInt32LE(0);
+    const version = buf.readUInt32LE(4);
+    const declaredLen = buf.readUInt32LE(8);
+    if (magic !== 0x46546c67 || version !== 2) {
+      return { ok: false, error: 'Header binary tidak valid. Pastikan file adalah glTF 2.0 (.glb).' };
+    }
+    if (declaredLen < 20 || declaredLen > buf.byteLength + 16) {
+      return { ok: false, error: 'File .glb tampak terpotong atau rusak.' };
+    }
+    return { ok: true };
   }
-  if (declaredLen < 20 || declaredLen > buf.byteLength + 16) {
-    return { ok: false, error: 'File .glb tampak terpotong atau rusak.' };
+
+  if (format === 'gltf') {
+    try {
+      const parsed = JSON.parse(buf.toString('utf8'));
+      if (!parsed || typeof parsed !== 'object' || !parsed.asset) {
+        return { ok: false, error: 'File .gltf tidak memiliki struktur JSON glTF yang valid.' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'File .gltf bukan JSON yang valid.' };
+    }
   }
-  return { ok: true };
+
+  if (format === 'fbx') {
+    const head = buf.subarray(0, Math.min(256, buf.byteLength)).toString('latin1');
+    if (head.startsWith('Kaydara FBX Binary') || head.includes('FBXHeaderExtension') || head.includes('; FBX')) {
+      return { ok: true };
+    }
+    return { ok: false, error: 'Header file .fbx tidak valid (mendukung FBX Binary maupun ASCII).' };
+  }
+
+  if (format === 'obj') {
+    const sample = buf.subarray(0, Math.min(8192, buf.byteLength)).toString('utf8');
+    if (/^\s*<(!doctype|html|svg|script)/i.test(sample)) {
+      return { ok: false, error: 'File .obj tidak valid.' };
+    }
+    if (!/(^|\n)\s*(v|vt|vn|f|o|g|mtllib|usemtl|#)\s/m.test(sample)) {
+      return { ok: false, error: 'Isi file .obj tidak dikenali sebagai geometri Wavefront OBJ.' };
+    }
+    return { ok: true };
+  }
+
+  if (format === 'stl') {
+    const headText = buf.subarray(0, Math.min(256, buf.byteLength)).toString('utf8').trimStart();
+    if (headText.startsWith('solid')) {
+      return { ok: true };
+    }
+    if (buf.byteLength >= 84) {
+      const triCount = buf.readUInt32LE(80);
+      if (84 + triCount * 50 === buf.byteLength) {
+        return { ok: true };
+      }
+    }
+    return { ok: false, error: 'Format file .stl tidak valid (ASCII maupun Binary STL).' };
+  }
+
+  if (format === 'ply') {
+    const headText = buf.subarray(0, Math.min(64, buf.byteLength)).toString('utf8');
+    if (headText.startsWith('ply\n') || headText.startsWith('ply\r\n')) {
+      return { ok: true };
+    }
+    return { ok: false, error: 'Header file .ply tidak valid.' };
+  }
+
+  return { ok: false, error: 'Format model tidak didukung.' };
 }
 
 function sanitizeTags(raw: unknown): string[] {
@@ -186,6 +261,7 @@ function listBundledGlbRecords(): ServerGlbAssetRecord[] {
         name: pretty,
         fileName: ent.name,
         url: `/models/${ent.name}`,
+        format: 'glb',
         category: isCity ? 'architecture' : isNature ? 'nature' : 'other',
         tags: base.replace(/^ph_/, '').split(/[_-]+/).filter(Boolean),
         description: 'Aset GLB bawaan Kinetix 3D Studio.',
@@ -222,12 +298,30 @@ const GLB_CATEGORY_SYNONYMS: Record<string, string[]> = {
   other: [],
 };
 
+function formatUserGlbPromptLine(it: ServerGlbAssetRecord, compact = false): string {
+  const clipSummary =
+    it.animationClips.length > 0
+      ? `clips=[${it.animationClips
+          .slice(0, compact ? 4 : 8)
+          .map((c) => `"${c.name}"(${c.duration}s)`)
+          .join(', ')}]`
+      : it.hasRig
+      ? 'rigged (tanpa clip bawaan)'
+      : 'statis';
+  const tagsStr = it.tags.length > 0 ? ` tags=[${it.tags.slice(0, 6).join(',')}]` : '';
+  const descStr = !compact && it.description ? ` — ${it.description.slice(0, 90)}` : '';
+  return `- "${it.name}" | url="${it.url}" | format=${(it.format || getModelFormatFromName(it.fileName) || 'glb').toUpperCase()} | kategori=${it.category} | maxDim=${it.defaultMaxDim}m | depan=${it.frontAxis} | ${clipSummary}${tagsStr}${descStr}`;
+}
+
 function retrieveRelevantUserGlbPromptBlock(
   prompt: string,
   maxItems = 6,
-  compact = false
+  compact = false,
+  excludeIds?: Set<string>
 ): string {
-  const all = readUserGlbCatalog().filter((it) => it.enabledForAi !== false);
+  const all = readUserGlbCatalog().filter(
+    (it) => it.enabledForAi !== false && !excludeIds?.has(it.id)
+  );
   if (all.length === 0) return '';
 
   const promptLower = prompt.toLowerCase();
@@ -271,25 +365,12 @@ function retrieveRelevantUserGlbPromptBlock(
   }
   if (selected.length === 0) return '';
 
-  const lines = selected.map((it) => {
-    const clipSummary =
-      it.animationClips.length > 0
-        ? `clips=[${it.animationClips
-            .slice(0, compact ? 4 : 8)
-            .map((c) => `"${c.name}"(${c.duration}s)`)
-            .join(', ')}]`
-        : it.hasRig
-        ? 'rigged (tanpa clip bawaan)'
-        : 'statis';
-    const tagsStr = it.tags.length > 0 ? ` tags=[${it.tags.slice(0, 6).join(',')}]` : '';
-    const descStr = !compact && it.description ? ` — ${it.description.slice(0, 90)}` : '';
-    return `- "${it.name}" | url="${it.url}" | kategori=${it.category} | maxDim=${it.defaultMaxDim}m | depan=${it.frontAxis} | ${clipSummary}${tagsStr}${descStr}`;
-  });
+  const lines = selected.map((it) => formatUserGlbPromptLine(it, compact));
 
   return [
-    'PUSTAKA MODEL GLB KUSTOM PENGGUNA (PRIORITASKAN JIKA COCOK DENGAN PERMINTAAN):',
-    'Jika subjek yang diminta pengguna cocok dengan salah satu model `.glb` di bawah, WAJIB muat dengan `kx.addModel(url, { name, position: [x,y,z], rotation: [rx,ry,rz], maxDim, clip, loop: true, speed: 1.0 })` (model otomatis diground di y=0 sesuai `maxDim` meter).',
-    'Jika model punya `clips`, isi opsi `clip` dengan nama klip paling relevan (mis. Walk/Run/Idle) lalu tambahkan animasi gerak/kamera `animatePosition`/`animateRotation`/`lookAt`. Jika TIDAK ada model yang cocok, bangun objek 3D kustom seperti biasa.',
+    'PUSTAKA MODEL 3D KUSTOM PENGGUNA (PRIORITASKAN JIKA COCOK DENGAN PERMINTAAN):',
+    'Jika subjek yang diminta pengguna cocok dengan salah satu model di bawah, WAJIB muat dengan `kx.addModel(url, { name, position: [x,y,z], rotation: [rx,ry,rz], maxDim, clip, loop: true, speed: 1.0 })` (model otomatis diground di y=0 sesuai `maxDim` meter).',
+    'Jika model punya `clips`, isi opsi `clip` dengan nama klip paling relevan (mis. Walk/Run/Idle) lalu tambahkan animasi gerak/kamera `animatePosition`/`animateRotation`/`lookAt`. Jika model berupa karakter manusia STATIS (`clips` kosong) dan diminta berjalan/berlari/melambai/berbicara, tambahkan opsi `autoRig: "humanoid", action: "walk"` (atau `"run" | "idle" | "wave" | "talk" | "celebrate"`). Jika TIDAK ada model yang cocok, bangun objek 3D kustom seperti biasa.',
     ...lines,
   ].join('\n');
 }
@@ -1429,7 +1510,13 @@ interface RawSpawnItem {
 
 function isRenderableSpawnItem(item: RawSpawnItem | null | undefined): boolean {
   if (!item || typeof item !== 'object') return false;
-  if (typeof item.assetKey === 'string' && VALID_BUILTIN_KEYS.has(item.assetKey)) return true;
+  if (typeof item.assetKey === 'string') {
+    const trimmedKey = item.assetKey.trim();
+    if (VALID_BUILTIN_KEYS.has(trimmedKey)) return true;
+    if (/^\/models\/(?:user\/)?[a-zA-Z0-9_-]{1,80}\.(glb|gltf|fbx|obj|stl|ply)$/i.test(trimmedKey)) {
+      return true;
+    }
+  }
   if (Array.isArray(item.customParts) && item.customParts.length > 0) return true;
   if (item.customSketch && Array.isArray(item.customSketch.points) && item.customSketch.points.length >= 3) {
     return true;
@@ -1798,6 +1885,963 @@ function parseViewportImagePayload(
   return { mimeType, data: trimmed };
 }
 
+const isPrivateOrReservedIp = (ip: string): boolean => {
+  const clean = ip.trim().toLowerCase();
+  if (!clean) return true;
+  if (clean.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(clean.slice(7));
+  }
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('ff')) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+};
+
+const validatePublicAudioUrl = async (rawUrl: string): Promise<URL> => {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw Object.assign(new Error('Format URL tidak valid.'), { statusCode: 400 });
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw Object.assign(new Error('URL harus memakai protokol http:// atau https://.'), { statusCode: 400 });
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw Object.assign(new Error('Host URL tidak diizinkan.'), { statusCode: 400 });
+  }
+  if (net.isIP(host) !== 0) {
+    if (isPrivateOrReservedIp(host)) {
+      throw Object.assign(new Error('Alamat IP lokal/privat tidak diizinkan.'), { statusCode: 400 });
+    }
+    return parsed;
+  }
+  let resolved: Array<{ address: string }>;
+  try {
+    resolved = await dns.lookup(host, { all: true });
+  } catch {
+    throw Object.assign(new Error('Domain URL tidak dapat ditemukan.'), { statusCode: 400 });
+  }
+  if (!resolved || resolved.length === 0 || resolved.some((r) => isPrivateOrReservedIp(r.address))) {
+    throw Object.assign(new Error('Alamat tujuan URL tidak diizinkan.'), { statusCode: 400 });
+  }
+  return parsed;
+};
+
+const ID_TO_EN_3D_KEYWORDS: Record<string, string> = {
+  mobil: 'car',
+  truk: 'truck',
+  motor: 'motorcycle',
+  sepeda: 'bicycle',
+  pesawat: 'airplane',
+  helikopter: 'helicopter',
+  kapal: 'ship',
+  perahu: 'boat',
+  kereta: 'train',
+  roket: 'rocket',
+  kursi: 'chair',
+  meja: 'table',
+  sofa: 'sofa',
+  kasur: 'bed',
+  lemari: 'cabinet',
+  lampu: 'lamp',
+  pintu: 'door',
+  jendela: 'window',
+  rumah: 'house',
+  gedung: 'building',
+  menara: 'tower',
+  jembatan: 'bridge',
+  pohon: 'tree',
+  bunga: 'flower',
+  batu: 'rock',
+  rumput: 'grass',
+  gunung: 'mountain',
+  kucing: 'cat',
+  anjing: 'dog',
+  burung: 'bird',
+  ikan: 'fish',
+  kuda: 'horse',
+  naga: 'dragon',
+  rubah: 'fox',
+  bebek: 'duck',
+  orang: 'character',
+  manusia: 'human',
+  karakter: 'character',
+  tentara: 'soldier',
+  ksatria: 'knight',
+  pedang: 'sword',
+  perisai: 'shield',
+  senjata: 'weapon',
+  makanan: 'food',
+  buah: 'fruit',
+  apel: 'apple',
+  pisang: 'banana',
+  kopi: 'coffee',
+  gelas: 'cup',
+  botol: 'bottle',
+  buku: 'book',
+  komputer: 'computer',
+  laptop: 'laptop',
+  kamera: 'camera',
+  jam: 'clock',
+  kunci: 'key',
+  kotak: 'box',
+  peti: 'chest',
+  tong: 'barrel',
+  pagar: 'fence',
+  jalan: 'road',
+  planet: 'planet',
+  bulan: 'moon',
+  astronot: 'astronaut',
+  dinosaurus: 'dinosaur',
+};
+
+function translateSearchKeywordsIdToEn(rawQ: string): string {
+  const trimmed = rawQ.trim();
+  if (!trimmed) return '';
+  const words = trimmed.toLowerCase().split(/\s+/);
+  const mapped = words.map((w) => ID_TO_EN_3D_KEYWORDS[w] ?? w);
+  return mapped.join(' ');
+}
+
+interface OnlineModelSearchItem {
+  id: string;
+  source: '3dassets' | 'khronos';
+  title: string;
+  summary: string;
+  cdnUrl: string;
+  thumbnailUrl: string;
+  categorySlug: string;
+  categoryTitle: string;
+  tags: string[];
+  licenseName: string;
+  fileSizeBytes: number;
+  triangles: number;
+  meshes: number;
+  hasAnimations: boolean;
+  animationNames: string[];
+  sizeMeters?: [number, number, number];
+  hasDraco?: boolean;
+  hasMeshopt?: boolean;
+}
+
+interface OnlineModelSearchResponsePayload {
+  items: OnlineModelSearchItem[];
+  total: number;
+  page: number;
+  totalPages: number;
+  source: '3dassets' | 'khronos';
+  translatedQuery?: string;
+}
+
+let khronosIndexCache: { fetchedAt: number; items: Array<Record<string, unknown>> } | null = null;
+
+async function searchOnlineModelsCatalog(params: {
+  q?: string;
+  category?: string;
+  source?: '3dassets' | 'khronos';
+  animatedOnly?: boolean;
+  page?: number;
+  limit?: number;
+}): Promise<OnlineModelSearchResponsePayload> {
+  const rawQ = typeof params.q === 'string' ? params.q.trim().slice(0, 100) : '';
+  const category = typeof params.category === 'string' ? params.category.trim() : '';
+  const source: '3dassets' | 'khronos' = params.source === 'khronos' ? 'khronos' : '3dassets';
+  const animatedOnly = Boolean(params.animatedOnly);
+  const page = Math.max(1, Math.min(50, Number(params.page) || 1));
+  const limit = Math.max(1, Math.min(24, Number(params.limit) || 16));
+
+  if (source === 'khronos') {
+    if (!khronosIndexCache || Date.now() - khronosIndexCache.fetchedAt > 10 * 60 * 1000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      try {
+        const resp = await fetch(
+          'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/model-index.json',
+          { signal: controller.signal, headers: { 'User-Agent': 'Kinetix3DStudio/1.0' } }
+        );
+        if (!resp.ok) throw Object.assign(new Error(`HTTP ${resp.status}`), { statusCode: 502 });
+        const json = await resp.json();
+        if (Array.isArray(json)) {
+          khronosIndexCache = { fetchedAt: Date.now(), items: json };
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    const qLower = translateSearchKeywordsIdToEn(rawQ).toLowerCase();
+    const rawList = khronosIndexCache?.items ?? [];
+    const mapped: OnlineModelSearchItem[] = rawList
+      .filter((it) => {
+        const variants = (it.variants && typeof it.variants === 'object' ? it.variants : {}) as Record<
+          string,
+          string
+        >;
+        return typeof variants['glTF-Binary'] === 'string' && variants['glTF-Binary'].endsWith('.glb');
+      })
+      .map((it) => {
+        const name = String(it.name || '');
+        const label = String(it.label || name);
+        const variants = it.variants as Record<string, string>;
+        const glbRel = variants['glTF-Binary'];
+        const shot = typeof it.screenshot === 'string' ? it.screenshot : '';
+        const tags = Array.isArray(it.tags) ? it.tags.map((t) => String(t).toLowerCase()) : [];
+        const hasAnim = tags.some((t) => t.includes('anim'));
+        return {
+          id: `khronos_${name}`,
+          source: 'khronos' as const,
+          title: label,
+          summary: `Model referensi resmi Khronos glTF (${tags.slice(0, 4).join(', ') || '3D PBR'}).`,
+          cdnUrl: `https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/${encodeURIComponent(
+            name
+          )}/glTF-Binary/${encodeURIComponent(glbRel)}`,
+          thumbnailUrl: shot
+            ? `https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/${encodeURIComponent(
+                name
+              )}/${shot}`
+            : '',
+          categorySlug: 'props',
+          categoryTitle: 'Khronos PBR',
+          tags,
+          licenseName: 'Open Sample (CC0/CC-BY)',
+          fileSizeBytes: 0,
+          triangles: 0,
+          meshes: 0,
+          hasAnimations: hasAnim,
+          animationNames: [],
+          sizeMeters: undefined,
+        };
+      })
+      .filter((it) => {
+        if (animatedOnly && !it.hasAnimations) return false;
+        if (!qLower) return true;
+        return (
+          it.title.toLowerCase().includes(qLower) ||
+          it.tags.some((t) => t.includes(qLower))
+        );
+      });
+
+    const start = (page - 1) * limit;
+    return {
+      items: mapped.slice(start, start + limit),
+      total: mapped.length,
+      page,
+      totalPages: Math.max(1, Math.ceil(mapped.length / limit)),
+      source: 'khronos',
+    };
+  }
+
+  const translatedQ = translateSearchKeywordsIdToEn(rawQ);
+  const apiUrl = new URL('https://3dassets.dev/api/v1/assets');
+  if (translatedQ) apiUrl.searchParams.set('q', translatedQ);
+  if (category && category !== 'all') apiUrl.searchParams.set('category', category);
+  if (animatedOnly) apiUrl.searchParams.set('tag', 'animated');
+  apiUrl.searchParams.set('sort', 'popular');
+  apiUrl.searchParams.set('page', String(page));
+  apiUrl.searchParams.set('limit', String(limit));
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 14000);
+  let resp: Response;
+  try {
+    resp = await fetch(apiUrl.toString(), {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Kinetix3DStudio/1.0',
+        Accept: 'application/json',
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!resp.ok) {
+    throw Object.assign(new Error(`Server katalog 3D online merespons HTTP ${resp.status}.`), {
+      statusCode: 502,
+    });
+  }
+
+  const payload = (await resp.json()) as {
+    data?: Array<Record<string, unknown>>;
+    total?: number;
+    page?: number;
+    totalPages?: number;
+  };
+
+  const rawDocs = Array.isArray(payload.data) ? payload.data : [];
+  const items: OnlineModelSearchItem[] = rawDocs
+    .filter((d) => typeof d.cdnUrl === 'string' && d.cdnUrl.toLowerCase().endsWith('.glb'))
+    .map((d) => {
+      const stats = (d.stats && typeof d.stats === 'object' ? d.stats : {}) as Record<string, unknown>;
+      const cat = (d.category && typeof d.category === 'object' ? d.category : {}) as Record<
+        string,
+        unknown
+      >;
+      const lic = (d.license && typeof d.license === 'object' ? d.license : {}) as Record<
+        string,
+        unknown
+      >;
+      const rawTags = Array.isArray(d.tags) ? d.tags : [];
+      const tags = rawTags
+        .map((t) =>
+          t && typeof t === 'object' && typeof (t as { title?: unknown }).title === 'string'
+            ? String((t as { title: string }).title).toLowerCase()
+            : typeof t === 'string'
+            ? t.toLowerCase()
+            : ''
+        )
+        .filter(Boolean);
+      const animArr = Array.isArray(stats.animations) ? stats.animations : [];
+      const animationNames = animArr
+        .map((a) =>
+          typeof a === 'string'
+            ? a
+            : a && typeof a === 'object' && typeof (a as { name?: unknown }).name === 'string'
+            ? String((a as { name: string }).name)
+            : ''
+        )
+        .filter(Boolean);
+      const rawMeters = Array.isArray(stats.sizeMeters) ? stats.sizeMeters : null;
+      const sizeMeters: [number, number, number] | undefined =
+        rawMeters && rawMeters.length === 3
+          ? [Number(rawMeters[0]) || 1, Number(rawMeters[1]) || 1, Number(rawMeters[2]) || 1]
+          : undefined;
+
+      return {
+        id: `3da_${String(d.id || d.slug || '')}`,
+        source: '3dassets' as const,
+        title: String(d.title || 'Model 3D'),
+        summary: String(d.summary || ''),
+        cdnUrl: String(d.cdnUrl || ''),
+        thumbnailUrl: String(d.thumbnailUrl || d.posterUrl || ''),
+        categorySlug: String(cat.slug || 'props'),
+        categoryTitle: String(cat.title || 'Props'),
+        tags,
+        licenseName: String(lic.name || 'CC0 1.0'),
+        fileSizeBytes: Number(stats.fileSize) || 0,
+        triangles: Number(stats.triangles) || 0,
+        meshes: Number(stats.meshes) || 0,
+        hasAnimations: animationNames.length > 0 || tags.includes('animated'),
+        animationNames,
+        sizeMeters,
+        hasDraco: Boolean(stats.hasDraco),
+        hasMeshopt: Boolean(stats.hasMeshopt),
+      };
+    });
+
+  return {
+    items,
+    total: Number(payload.total) || items.length,
+    page: Number(payload.page) || page,
+    totalPages: Number(payload.totalPages) || 1,
+    source: '3dassets',
+    translatedQuery: translatedQ !== rawQ.toLowerCase() ? translatedQ : undefined,
+  };
+}
+
+async function fetchPublicModelBuffer(
+  rawUrl: string,
+  maxBytes = MAX_GLB_FILE_BYTES
+): Promise<Buffer> {
+  let currentUrl = (await validatePublicAudioUrl(rawUrl)).toString();
+  let finalRes: Response | null = null;
+
+  for (let hops = 0; hops < 4; hops++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    let res: Response;
+    try {
+      res = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Kinetix3DStudio/1.0',
+          Accept: 'model/gltf-binary, application/octet-stream, */*;q=0.5',
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) {
+        throw Object.assign(new Error('Redirect URL model tidak valid.'), { statusCode: 502 });
+      }
+      const nextResolved = new URL(loc, currentUrl).toString();
+      currentUrl = (await validatePublicAudioUrl(nextResolved)).toString();
+      continue;
+    }
+    finalRes = res;
+    break;
+  }
+
+  if (!finalRes || !finalRes.ok) {
+    throw Object.assign(
+      new Error(`Gagal mengunduh model 3D (HTTP ${finalRes?.status ?? 502}).`),
+      { statusCode: 502 }
+    );
+  }
+
+  const contentLen = Number(finalRes.headers.get('content-length') || 0);
+  if (contentLen > maxBytes) {
+    throw Object.assign(new Error('Ukuran file model melebihi batas 25 MB.'), { statusCode: 413 });
+  }
+
+  const reader = finalRes.body?.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  if (reader) {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw Object.assign(new Error('Ukuran file model melebihi batas 25 MB.'), {
+            statusCode: 413,
+          });
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+  } else {
+    const buf = Buffer.from(await finalRes.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw Object.assign(new Error('Ukuran file model melebihi batas 25 MB.'), { statusCode: 413 });
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function importOnlineGlbIntoLibrary(input: {
+  url: string;
+  title?: string;
+  categorySlug?: string;
+  summary?: string;
+  tags?: unknown;
+  meshes?: unknown;
+  triangles?: unknown;
+  animationNames?: unknown;
+  sizeMeters?: unknown;
+  enabledForAi?: boolean;
+}): Promise<{ item: ServerGlbAssetRecord; alreadyExisted: boolean }> {
+  const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
+  if (!rawUrl) {
+    throw Object.assign(new Error('URL model .glb tidak boleh kosong.'), { statusCode: 400 });
+  }
+
+  const current = readUserGlbCatalog();
+  const existingByUrl = current.find((it) => it.sourceUrl === rawUrl);
+  if (existingByUrl) {
+    return { item: existingByUrl, alreadyExisted: true };
+  }
+
+  if (current.length >= MAX_USER_GLB_COUNT) {
+    throw Object.assign(
+      new Error(
+        `Batas maksimum ${MAX_USER_GLB_COUNT} model kustom tercapai. Hapus model lama terlebih dahulu.`
+      ),
+      { statusCode: 400 }
+    );
+  }
+
+  const buf = await fetchPublicModelBuffer(rawUrl, MAX_GLB_FILE_BYTES);
+  const check = validateModelBuffer(buf, 'glb');
+  if (!check.ok) {
+    throw Object.assign(new Error(check.error || 'File .glb tidak valid.'), { statusCode: 400 });
+  }
+
+  const rawTitle =
+    typeof input.title === 'string' && input.title.trim() ? input.title.trim() : 'Model Online';
+  const safeName = rawTitle.replace(/[\x00-\x1f]/g, '').slice(0, 80) || 'Model Online';
+  const slug =
+    safeName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 32) || 'online_glb';
+  const id = `glb_${crypto.randomBytes(6).toString('hex')}`;
+  const fileName = `${id}_${slug}.glb`;
+  const targetPath = resolveConfinedUserGlbPath(fileName);
+  if (!targetPath) {
+    throw Object.assign(new Error('Nama file tujuan tidak valid.'), { statusCode: 400 });
+  }
+
+  const catSlug = typeof input.categorySlug === 'string' ? input.categorySlug.toLowerCase() : '';
+  const catMap: Record<string, string> = {
+    characters: 'character',
+    animals: 'animal',
+    vehicles: 'vehicle',
+    buildings: 'architecture',
+    environments: 'architecture',
+    nature: 'nature',
+    props: 'prop',
+    furniture: 'furniture',
+  };
+  const category =
+    catMap[catSlug] && VALID_GLB_CATEGORIES.has(catMap[catSlug]) ? catMap[catSlug] : 'prop';
+
+  const sizeMeters =
+    Array.isArray(input.sizeMeters) && input.sizeMeters.length === 3
+      ? input.sizeMeters.map((v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 1))
+      : [1, 1, 1];
+  const maxDimRaw = Math.max(sizeMeters[0], sizeMeters[1], sizeMeters[2]);
+  const defaultMaxDim = Math.max(
+    0.5,
+    Math.min(12, Number((maxDimRaw > 0.2 && maxDimRaw < 15 ? maxDimRaw : 2.2).toFixed(2)))
+  );
+
+  const animationNames = Array.isArray(input.animationNames)
+    ? input.animationNames
+        .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+        .slice(0, 40)
+        .map((name) => ({ name: name.trim().slice(0, 80), duration: 0 }))
+    : [];
+
+  ensureGlbStorageDirs();
+  fs.writeFileSync(targetPath, buf);
+
+  const now = new Date().toISOString();
+  const record: ServerGlbAssetRecord = {
+    id,
+    name: safeName,
+    fileName,
+    url: `/models/user/${fileName}`,
+    format: 'glb',
+    category,
+    tags: sanitizeTags(input.tags),
+    description:
+      typeof input.summary === 'string' && input.summary.trim()
+        ? input.summary.replace(/[\x00-\x1f]/g, ' ').trim().slice(0, 300)
+        : 'Diimpor dari pencarian model 3D CC0 online.',
+    defaultMaxDim,
+    frontAxis: '+z',
+    fileSizeBytes: buf.byteLength,
+    meshCount:
+      typeof input.meshes === 'number' && Number.isFinite(input.meshes)
+        ? Math.max(0, Math.round(input.meshes))
+        : 0,
+    triangleCount:
+      typeof input.triangles === 'number' && Number.isFinite(input.triangles)
+        ? Math.max(0, Math.round(input.triangles))
+        : 0,
+    hasRig: animationNames.length > 0,
+    boneNames: [],
+    animationClips: animationNames,
+    rawDimensions: [
+      Number(sizeMeters[0].toFixed(3)),
+      Number(sizeMeters[1].toFixed(3)),
+      Number(sizeMeters[2].toFixed(3)),
+    ] as [number, number, number],
+    enabledForAi: input.enabledForAi !== false,
+    source: 'user',
+    sourceUrl: rawUrl,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  writeUserGlbCatalog([record, ...readUserGlbCatalog()]);
+  return { item: record, alreadyExisted: false };
+}
+
+function extractFallbackOnlineModelQueries(prompt: string): string[] {
+  const stopWords = new Set([
+    'tolong', 'bisa', 'mohon', 'coba', 'cari', 'carikan', 'carilah', 'temukan', 'download',
+    'unduh', 'impor', 'import', 'ambil', 'ambilkan', 'pakai', 'gunakan', 'masukkan', 'tambahkan',
+    'tambah', 'buat', 'buatkan', 'bikin', 'bikinkan', 'bangun', 'animasikan', 'gerakkan',
+    'glb', 'gltf', 'model', '3d', 'aset', 'asset', 'objek', 'object', 'online', 'internet',
+    'gratis', 'free', 'cc0', 'dari', 'ke', 'di', 'pada', 'yang', 'untuk', 'dengan', 'dan',
+    'lalu', 'terus', 'kemudian', 'sebuah', 'satu', 'dua', 'tiga', 'scene', 'adegan',
+    'bergerak', 'berjalan', 'berlari', 'terbang', 'berputar', 'melaju', 'kamera', 'tracking',
+    'apakah', 'ada', 'katalog', 'pustaka', 'please', 'find', 'search', 'fetch', 'get', 'the',
+    'and', 'with', 'then', 'animate', 'into', 'this', 'my',
+    // Context / environment prepositional words that shouldn't overshadow the primary subject
+    'air', 'water', 'tanah', 'ground', 'lantai', 'floor', 'langit', 'sky', 'atas', 'bawah',
+    'depan', 'belakang', 'sekitar', 'tengah', 'dalam', 'luar', 'kota', 'hutan',
+  ]);
+  const tokens = prompt
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !stopWords.has(w));
+  const translated = tokens.map((t) => ID_TO_EN_3D_KEYWORDS[t] ?? t);
+  if (translated.length === 0) return [];
+  const queries: string[] = [];
+  for (const t of translated) {
+    if (!queries.includes(t)) queries.push(t);
+    if (queries.length >= 3) break;
+  }
+  return queries;
+}
+
+const SEARCH_ONLINE_GLB_TOOL: FunctionDeclaration = {
+  name: 'search_online_glb',
+  description:
+    'Cari model 3D .glb gratis berlisensi CC0/terbuka dari katalog online (3dassets.dev atau Khronos PBR). Selalu pakai kata kunci bahasa Inggris singkat (1-2 kata).',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      query: {
+        type: Type.STRING,
+        description: 'Kata kunci pencarian bahasa Inggris singkat, misalnya "car", "robot", "pine tree", "chair".',
+      },
+      category: {
+        type: Type.STRING,
+        description:
+          'Opsional filter kategori: all, characters, animals, vehicles, buildings, environments, nature, props, furniture.',
+      },
+      animatedOnly: {
+        type: Type.BOOLEAN,
+        description: 'Set true hanya jika sangat membutuhkan model yang punya animasi rig bawaan.',
+      },
+      source: {
+        type: Type.STRING,
+        description: 'Sumber katalog: "3dassets" (default, 22rb+ aset) atau "khronos" (sampel PBR resmi).',
+      },
+    },
+    required: ['query'],
+  },
+};
+
+const IMPORT_ONLINE_GLB_TOOL: FunctionDeclaration = {
+  name: 'import_online_glb',
+  description:
+    'Unduh & simpan model .glb terpilih dari hasil search_online_glb ke pustaka studio agar siap dimuat dengan kx.addModel(url, ...).',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      cdnUrl: {
+        type: Type.STRING,
+        description: 'URL persis (.glb) dari hasil search_online_glb.',
+      },
+      title: {
+        type: Type.STRING,
+        description: 'Nama model yang jelas dan ringkas.',
+      },
+      categorySlug: { type: Type.STRING },
+      summary: { type: Type.STRING },
+      tags: { type: Type.ARRAY, items: { type: Type.STRING } },
+      meshes: { type: Type.NUMBER },
+      triangles: { type: Type.NUMBER },
+      animationNames: { type: Type.ARRAY, items: { type: Type.STRING } },
+      sizeMeters: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+    },
+    required: ['cdnUrl', 'title'],
+  },
+};
+
+async function runAiDirectorOnlineGlbAgent(
+  prompt: string,
+  prefModel: AiModelPreference
+): Promise<{
+  importedModels: ServerGlbAssetRecord[];
+  searchedQueries: string[];
+}> {
+  const importedModels: ServerGlbAssetRecord[] = [];
+  const searchedQueries: string[] = [];
+  const seenImportedIds = new Set<string>();
+  const searchResultsCache = new Map<string, OnlineModelSearchItem>();
+
+  const rememberItems = (items: OnlineModelSearchItem[]) => {
+    for (const it of items) {
+      if (it.cdnUrl) searchResultsCache.set(it.cdnUrl, it);
+    }
+  };
+
+  if (prefModel !== 'free_alt' && getGeminiApiKeys().length > 0) {
+    try {
+      const agentSystemInstruction = `Kamu adalah agen pencari & pengimpor model 3D .glb gratis (CC0) untuk Kinetix 3D Studio.
+Tugasmu:
+1. Identifikasi objek utama yang diminta pengguna untuk dicari/diambil sebagai model GLB online (maksimal 3 model berbeda).
+2. Panggil \`search_online_glb\` dengan kata kunci bahasa Inggris singkat (1-2 kata). Jika hasil pertama kosong atau kurang cocok, coba sinonim lebih umum atau \`source: "khronos"\` atau lepas filter \`animatedOnly\`.
+3. Pilih kandidat terbaik yang relevan, ukuran file wajar (< 15 MB), dan tidak terlalu berat. Jika pengguna ingin animasi karakter/makhluk hidup, utamakan yang punya animasi bila tersedia.
+4. Panggil \`import_online_glb\` menggunakan \`cdnUrl\` persis dari hasil pencarian.
+5. Setelah model berhasil diimpor, berhenti memanggil tool dan balas ringkas dalam 1 kalimat.`;
+
+      const contents: Array<Record<string, unknown>> = [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `Permintaan pengguna: "${prompt.trim()}"\nCari dan impor model GLB online yang paling cocok untuk adegan ini.`,
+            },
+          ],
+        },
+      ];
+
+      for (let step = 0; step < 4 && importedModels.length < 3; step++) {
+        const { result: res } = await generateWithModelFallback(
+          (ai, model) =>
+            ai.models.generateContent({
+              model,
+              contents: contents as unknown as string,
+              config: {
+                systemInstruction: agentSystemInstruction,
+                tools: [{ functionDeclarations: [SEARCH_ONLINE_GLB_TOOL, IMPORT_ONLINE_GLB_TOOL] }],
+              },
+            }),
+          'AI Director GLB Agent',
+          'gemini_lite'
+        );
+
+        const candidateContent = res.candidates?.[0]?.content;
+        const calls = res.functionCalls;
+        if (!candidateContent || !calls || calls.length === 0) {
+          break;
+        }
+
+        contents.push(candidateContent as unknown as Record<string, unknown>);
+        const fnResponses: Array<Record<string, unknown>> = [];
+
+        for (const call of calls) {
+          const args = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<
+            string,
+            unknown
+          >;
+
+          if (call.name === 'search_online_glb') {
+            const query = typeof args.query === 'string' ? args.query.trim() : '';
+            if (query && !searchedQueries.includes(query)) searchedQueries.push(query);
+            try {
+              const found = await searchOnlineModelsCatalog({
+                q: query,
+                category: typeof args.category === 'string' ? args.category : undefined,
+                animatedOnly: Boolean(args.animatedOnly),
+                source: args.source === 'khronos' ? 'khronos' : '3dassets',
+                page: 1,
+                limit: 8,
+              });
+              rememberItems(found.items);
+              fnResponses.push({
+                functionResponse: {
+                  id: call.id,
+                  name: call.name,
+                  response: {
+                    total: found.total,
+                    items: found.items.slice(0, 6).map((it) => ({
+                      title: it.title,
+                      cdnUrl: it.cdnUrl,
+                      categorySlug: it.categorySlug,
+                      tags: it.tags.slice(0, 6),
+                      triangles: it.triangles,
+                      meshes: it.meshes,
+                      fileSizeMB: it.fileSizeBytes
+                        ? Number((it.fileSizeBytes / (1024 * 1024)).toFixed(2))
+                        : null,
+                      hasAnimations: it.hasAnimations,
+                      animationNames: it.animationNames.slice(0, 6),
+                      sizeMeters: it.sizeMeters,
+                      summary: it.summary.slice(0, 120),
+                    })),
+                  },
+                },
+              });
+            } catch (searchErr: unknown) {
+              fnResponses.push({
+                functionResponse: {
+                  id: call.id,
+                  name: call.name,
+                  response: {
+                    error:
+                      searchErr instanceof Error
+                        ? searchErr.message
+                        : 'Gagal mencari katalog online.',
+                  },
+                },
+              });
+            }
+          } else if (call.name === 'import_online_glb') {
+            if (importedModels.length >= 3) {
+              fnResponses.push({
+                functionResponse: {
+                  id: call.id,
+                  name: call.name,
+                  response: { error: 'Batas maksimal 3 model online per permintaan tercapai.' },
+                },
+              });
+              continue;
+            }
+            const cdnUrl = typeof args.cdnUrl === 'string' ? args.cdnUrl.trim() : '';
+            const cached = searchResultsCache.get(cdnUrl);
+            if (!cached) {
+              fnResponses.push({
+                functionResponse: {
+                  id: call.id,
+                  name: call.name,
+                  response: {
+                    error: 'cdnUrl tidak ditemukan di hasil search_online_glb. Panggil search_online_glb terlebih dahulu.',
+                  },
+                },
+              });
+              continue;
+            }
+            try {
+              const { item } = await importOnlineGlbIntoLibrary({
+                url: cached.cdnUrl,
+                title: (typeof args.title === 'string' && args.title.trim()) || cached.title,
+                categorySlug:
+                  (typeof args.categorySlug === 'string' && args.categorySlug) || cached.categorySlug,
+                summary: (typeof args.summary === 'string' && args.summary) || cached.summary,
+                tags: Array.isArray(args.tags) ? args.tags : cached.tags,
+                meshes: typeof args.meshes === 'number' ? args.meshes : cached.meshes,
+                triangles: typeof args.triangles === 'number' ? args.triangles : cached.triangles,
+                animationNames: Array.isArray(args.animationNames)
+                  ? args.animationNames
+                  : cached.animationNames,
+                sizeMeters: Array.isArray(args.sizeMeters) ? args.sizeMeters : cached.sizeMeters,
+              });
+              if (!seenImportedIds.has(item.id)) {
+                seenImportedIds.add(item.id);
+                importedModels.push(item);
+              }
+              fnResponses.push({
+                functionResponse: {
+                  id: call.id,
+                  name: call.name,
+                  response: {
+                    ok: true,
+                    url: item.url,
+                    name: item.name,
+                    defaultMaxDim: item.defaultMaxDim,
+                    animationClips: item.animationClips.map((c) => c.name),
+                  },
+                },
+              });
+            } catch (impErr: unknown) {
+              fnResponses.push({
+                functionResponse: {
+                  id: call.id,
+                  name: call.name,
+                  response: {
+                    error: impErr instanceof Error ? impErr.message : 'Gagal mengimpor model GLB.',
+                  },
+                },
+              });
+            }
+          }
+        }
+
+        if (fnResponses.length === 0) break;
+        contents.push({ role: 'user', parts: fnResponses });
+      }
+    } catch (agentErr: unknown) {
+      console.warn(
+        `[AI Director GLB Agent] Gemini tool agent dilewati: ${extractReadableErrorMessage((agentErr as Error)?.message || '').slice(0, 120)}`
+      );
+    }
+  }
+
+  // Deterministic fallback (for free_alt or if Gemini didn't import anything)
+  if (importedModels.length === 0) {
+    const queries = extractFallbackOnlineModelQueries(prompt);
+    const wantsAnim = /\b(animasi|berjalan|walk|run|berlari|terbang|idle|rig|karakter|hewan|robot)\b/i.test(
+      prompt
+    );
+    for (const q of queries) {
+      if (importedModels.length >= 1) break;
+      if (!searchedQueries.includes(q)) searchedQueries.push(q);
+      try {
+        const [assetsRes, khronosRes] = await Promise.all([
+          searchOnlineModelsCatalog({
+            q,
+            animatedOnly: wantsAnim,
+            source: '3dassets',
+            limit: 6,
+          }).catch(() => ({ items: [] as OnlineModelSearchItem[] })),
+          searchOnlineModelsCatalog({
+            q,
+            animatedOnly: false,
+            source: 'khronos',
+            limit: 4,
+          }).catch(() => ({ items: [] as OnlineModelSearchItem[] })),
+        ]);
+        let pool: OnlineModelSearchItem[] = [...assetsRes.items, ...khronosRes.items];
+        if (pool.length === 0 && wantsAnim) {
+          const retry = await searchOnlineModelsCatalog({
+            q,
+            animatedOnly: false,
+            source: '3dassets',
+            limit: 6,
+          }).catch(() => ({ items: [] as OnlineModelSearchItem[] }));
+          pool = retry.items;
+        }
+        const qTokens = q
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((t) => t.length >= 2);
+        const scoredPool = pool
+          .filter((it) => it.fileSizeBytes === 0 || it.fileSizeBytes <= 14 * 1024 * 1024)
+          .map((it) => {
+            const titleLow = it.title.toLowerCase();
+            const tagsLow = it.tags.join(' ').toLowerCase();
+            let score = 0;
+            for (const tok of qTokens) {
+              const tokRe = new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+              if (titleLow === tok) score += 120;
+              else if (tokRe.test(titleLow)) score += 60;
+              else if (titleLow.includes(tok)) score += 30;
+              if (tokRe.test(tagsLow)) score += 20;
+            }
+            if (wantsAnim && it.hasAnimations) score += 15;
+            if (it.source === '3dassets') score += 5;
+            return { it, score };
+          })
+          .sort((a, b) => b.score - a.score);
+        const candidate = scoredPool[0]?.it ?? pool[0];
+        if (candidate) {
+          const { item } = await importOnlineGlbIntoLibrary({
+            url: candidate.cdnUrl,
+            title: candidate.title,
+            categorySlug: candidate.categorySlug,
+            summary: candidate.summary,
+            tags: candidate.tags,
+            meshes: candidate.meshes,
+            triangles: candidate.triangles,
+            animationNames: candidate.animationNames,
+            sizeMeters: candidate.sizeMeters,
+          });
+          if (!seenImportedIds.has(item.id)) {
+            seenImportedIds.add(item.id);
+            importedModels.push(item);
+          }
+        }
+      } catch {
+        // Try next query keyword
+      }
+    }
+  }
+
+  return { importedModels, searchedQueries };
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '6mb' }));
@@ -1813,6 +2857,7 @@ async function startServer() {
         modelPreference = 'auto',
         planFirst = 'auto',
         searchReferences = 'auto',
+        searchOnlineGlb = 'auto',
         viewportImage,
       } = req.body ?? {};
       if (typeof prompt !== 'string' || !prompt.trim()) {
@@ -1851,7 +2896,7 @@ async function startServer() {
         : 0;
       const looksLikePureQuestion =
         /\?\s*$/.test(prompt.trim()) &&
-        !/\b(buat|bikin|tambah|ubah|geser|hapus|putar|gerak|animasi|warnai|create|make|add|build|move|animate)\b/i.test(
+        !/\b(buat|bikin|tambah|ubah|geser|hapus|putar|gerak|animasi|warnai|cari|carikan|temukan|download|unduh|impor|import|ambil|pakai|create|make|add|build|move|animate|search|find|fetch)\b/i.test(
           prompt
         );
       const shouldRunTwoPassPlanner =
@@ -1935,6 +2980,43 @@ JANGAN menulis kode atau JSON. Langsung fakta referensi ringkas.`;
         ? `REFERENSI EKSTERNAL DUNIA NYATA (HASIL PENCARIAN WEB — GUNAKAN UNTUK AKURASI DIMENSI, SILUET, BAGIAN KHAS, WARNA & MEKANISME):\n${externalReferenceBrief}`
         : '';
 
+      const explicitOnlineGlbIntent =
+        /\b(glb|gltf|cc0|3dassets|khronos|model\s*online|online\s*model|aset\s*online)\b/i.test(prompt) ||
+        /(cari(?:kan)?|temukan|download|unduh|impor(?:t)?|ambil(?:kan)?|carilah|search|find|fetch)\s+(?:\d+\s+)?(?:model(?:\s+3d)?|3d\s+model|aset(?:\s+3d)?|objek(?:\s+3d)?|glb)/i.test(
+          prompt
+        );
+      const shouldSearchOnlineGlb =
+        searchOnlineGlb !== false &&
+        searchOnlineGlb !== 'off' &&
+        (searchOnlineGlb === true ||
+          searchOnlineGlb === 'always' ||
+          explicitOnlineGlbIntent);
+
+      let onlineGlbResult: { importedModels: ServerGlbAssetRecord[]; searchedQueries: string[] } = {
+        importedModels: [],
+        searchedQueries: [],
+      };
+      if (shouldSearchOnlineGlb) {
+        onlineGlbResult = await runAiDirectorOnlineGlbAgent(prompt, prefModel);
+        if (onlineGlbResult.importedModels.length > 0) {
+          console.log(
+            `[AI Director] Imported ${onlineGlbResult.importedModels.length} online GLB(s): ${onlineGlbResult.importedModels
+              .map((m) => `${m.name} -> ${m.url}`)
+              .join(', ')}`
+          );
+        }
+      }
+
+      const onlineGlbDirective =
+        onlineGlbResult.importedModels.length > 0
+          ? [
+              'MODEL GLB ONLINE CC0 YANG BARU DIIMPOR UNTUK PERMINTAAN INI (WAJIB DIPAKAI DI SCENE):',
+              'Muat model di bawah dengan `kx.addModel(url, { name, position: [x,y,z], rotation: [rx,ry,rz], maxDim, clip, loop: true, speed: 1.0 })` (atau via `spawnObjects` dengan `assetKey: url` dan `maxDim` bila mode Cepat JSON).',
+              'Model otomatis diskalakan ke `maxDim` meter & diletakkan di Y=0. Jika punya `clips`, isi `clip` dengan klip paling sesuai. Jika model karakter manusia STATIS (`clips` kosong) diminta berjalan/berlari/melambai/berbicara, tambahkan `autoRig: "humanoid", action: "walk"` di `kx.addModel` agar otomatis dipasang rig tulang & berjalan!',
+              ...onlineGlbResult.importedModels.map((it) => formatUserGlbPromptLine(it, false)),
+            ].join('\n')
+          : '';
+
       const isFreshScene =
         actionScope === 'new_project' ||
         (actionScope !== 'current_project' &&
@@ -1950,6 +3032,7 @@ JANGAN menulis kode atau JSON. Langsung fakta referensi ringkas.`;
           actionScope === 'current_project'
             ? 'MODE: MODIFIKASI / TAMBAH KE SCENE AKTIF (pertahankan objek yang sudah ada, cek ruang kosong di sekitarnya).'
             : 'MODE: BANGUN SCENE / ADEGAN BARU (mulai dari kanvas kosong, abaikan animasi/project sebelumnya!).',
+          onlineGlbDirective,
           referenceDirective,
           !isFreshScene && existingNodeCount > 0
             ? `RINGKASAN SCENE AKTIF:\n${compactSceneContextForPrompt(sceneContext, 6000)}`
@@ -2025,8 +3108,9 @@ ATURAN EKSEKUSI BLUEPRINT:
 
       const docContextFull = retrieveRelevantStudioDocs(prompt, 2, 1450);
       const docContextCompact = retrieveRelevantStudioDocs(prompt, 1, 720);
-      const userGlbFull = retrieveRelevantUserGlbPromptBlock(prompt, 6, false);
-      const userGlbCompact = retrieveRelevantUserGlbPromptBlock(prompt, 4, true);
+      const importedGlbIds = new Set(onlineGlbResult.importedModels.map((m) => m.id));
+      const userGlbFull = retrieveRelevantUserGlbPromptBlock(prompt, 6, false, importedGlbIds);
+      const userGlbCompact = retrieveRelevantUserGlbPromptBlock(prompt, 4, true, importedGlbIds);
 
       const buildDirectorPrompt = (
         maxCtxChars: number,
@@ -2049,6 +3133,7 @@ ATURAN EKSEKUSI BLUEPRINT:
           freshSceneDirective,
           styleDirective,
           docsDirective,
+          onlineGlbDirective,
           userGlbDirective,
           referenceDirective,
           blueprintDirective,
@@ -2257,6 +3342,8 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa
         usedFallback,
         plannedFirst: Boolean(spatialBlueprintJson),
         referenceSources: referenceSources.length > 0 ? referenceSources : undefined,
+        importedModels:
+          onlineGlbResult.importedModels.length > 0 ? onlineGlbResult.importedModels : undefined,
       });
     } catch (err: unknown) {
       const { status, message } = formatFriendlyGeminiError(err);
@@ -2956,71 +4043,6 @@ Format JSON output:
   // =========================================================================
   // Online Free SFX Search (Wikimedia Commons CC0 / Public Domain) & Safe Audio URL Proxy
   // =========================================================================
-  const isPrivateOrReservedIp = (ip: string): boolean => {
-    const clean = ip.trim().toLowerCase();
-    if (!clean) return true;
-    if (clean.startsWith('::ffff:')) {
-      return isPrivateOrReservedIp(clean.slice(7));
-    }
-    if (net.isIPv4(clean)) {
-      const parts = clean.split('.').map(Number);
-      if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
-      const [a, b] = parts;
-      if (a === 0 || a === 10 || a === 127) return true;
-      if (a === 169 && b === 254) return true;
-      if (a === 172 && b >= 16 && b <= 31) return true;
-      if (a === 192 && b === 168) return true;
-      if (a === 100 && b >= 64 && b <= 127) return true;
-      if (a >= 224) return true;
-      return false;
-    }
-    if (net.isIPv6(clean)) {
-      if (clean === '::' || clean === '::1') return true;
-      if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('ff')) {
-        return true;
-      }
-      return false;
-    }
-    return true;
-  };
-
-  const validatePublicAudioUrl = async (rawUrl: string): Promise<URL> => {
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl.trim());
-    } catch {
-      throw Object.assign(new Error('Format URL audio tidak valid.'), { statusCode: 400 });
-    }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      throw Object.assign(new Error('URL harus memakai protokol http:// atau https://.'), { statusCode: 400 });
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (
-      !host ||
-      host === 'localhost' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal')
-    ) {
-      throw Object.assign(new Error('Host URL tidak diizinkan.'), { statusCode: 400 });
-    }
-    if (net.isIP(host) !== 0) {
-      if (isPrivateOrReservedIp(host)) {
-        throw Object.assign(new Error('Alamat IP lokal/privat tidak diizinkan.'), { statusCode: 400 });
-      }
-      return parsed;
-    }
-    let resolved: Array<{ address: string }>;
-    try {
-      resolved = await dns.lookup(host, { all: true });
-    } catch {
-      throw Object.assign(new Error('Domain URL tidak dapat ditemukan.'), { statusCode: 400 });
-    }
-    if (!resolved || resolved.length === 0 || resolved.some((r) => isPrivateOrReservedIp(r.address))) {
-      throw Object.assign(new Error('Alamat tujuan URL tidak diizinkan.'), { statusCode: 400 });
-    }
-    return parsed;
-  };
 
   const fetchPublicAudioBuffer = async (
     rawUrl: string,
@@ -3304,16 +4326,72 @@ Format JSON output:
   });
 
   // =========================================================================
-  // Custom User GLB Asset Library Routes (dev + prod safe serving)
+  // Online Free CC0 3D GLB Search (3dassets.dev & Khronos glTF-Sample-Assets)
+  // =========================================================================
+  app.get('/api/online-models/search', async (req, res) => {
+    try {
+      const result = await searchOnlineModelsCatalog({
+        q: typeof req.query.q === 'string' ? req.query.q : '',
+        category: typeof req.query.category === 'string' ? req.query.category : '',
+        source: req.query.source === 'khronos' ? 'khronos' : '3dassets',
+        animatedOnly: req.query.animated === 'true',
+        page: Number(req.query.page) || 1,
+        limit: Number(req.query.limit) || 16,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      const e = err as { statusCode?: number; message?: string };
+      const status = e?.statusCode && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 502;
+      res.status(status).json({ error: e?.message || 'Gagal mencari model 3D online.' });
+    }
+  });
+
+  app.post('/api/online-models/import', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const { item } = await importOnlineGlbIntoLibrary({
+        url: typeof body.url === 'string' ? body.url : '',
+        title: typeof body.title === 'string' ? body.title : undefined,
+        categorySlug: typeof body.categorySlug === 'string' ? body.categorySlug : undefined,
+        summary: typeof body.summary === 'string' ? body.summary : undefined,
+        tags: body.tags,
+        meshes: body.meshes,
+        triangles: body.triangles,
+        animationNames: body.animationNames,
+        sizeMeters: body.sizeMeters,
+        enabledForAi: body.enabledForAi !== false,
+      });
+      res.status(201).json({ item });
+    } catch (err: unknown) {
+      const e = err as { statusCode?: number; message?: string };
+      const status = e?.statusCode && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 502;
+      res.status(status).json({ error: e?.message || 'Gagal mengunduh model 3D online.' });
+    }
+  });
+
+  // =========================================================================
+  // Custom User 3D Asset Library Routes (GLB, GLTF, FBX, OBJ, STL, PLY)
   // =========================================================================
   app.get('/models/user/:filename', (req, res) => {
     const fileName = String(req.params.filename || '');
     const resolved = resolveConfinedUserGlbPath(fileName);
     if (!resolved || !fs.existsSync(resolved)) {
-      res.status(404).json({ error: 'File model GLB tidak ditemukan.' });
+      res.status(404).json({ error: 'File model 3D tidak ditemukan.' });
       return;
     }
-    res.setHeader('Content-Type', 'model/gltf-binary');
+    const fmt = getModelFormatFromName(fileName) ?? 'glb';
+    const contentType =
+      fmt === 'glb'
+        ? 'model/gltf-binary'
+        : fmt === 'gltf'
+        ? 'model/gltf+json'
+        : fmt === 'obj'
+        ? 'text/plain; charset=utf-8'
+        : 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -3322,12 +4400,15 @@ Format JSON output:
 
   app.get('/api/glb-library', (_req, res) => {
     try {
-      const userItems = readUserGlbCatalog();
+      const userItems = readUserGlbCatalog().map((it) => ({
+        ...it,
+        format: it.format ?? getModelFormatFromName(it.fileName) ?? 'glb',
+      }));
       const bundledItems = listBundledGlbRecords();
       res.json({ items: [...userItems, ...bundledItems] });
     } catch (err) {
       console.error('[GLB Library List Error]', err);
-      res.status(500).json({ error: 'Gagal membaca katalog model GLB.' });
+      res.status(500).json({ error: 'Gagal membaca katalog model 3D.' });
     }
   });
 
@@ -3338,19 +4419,14 @@ Format JSON output:
       try {
         const buf = req.body;
         if (!Buffer.isBuffer(buf)) {
-          res.status(400).json({ error: 'Body biner file .glb tidak ditemukan.' });
-          return;
-        }
-        const check = validateGlbBinaryBuffer(buf);
-        if (!check.ok) {
-          res.status(400).json({ error: check.error });
+          res.status(400).json({ error: 'Body biner file model 3D tidak ditemukan.' });
           return;
         }
 
         const current = readUserGlbCatalog();
         if (current.length >= MAX_USER_GLB_COUNT) {
           res.status(400).json({
-            error: `Batas maksimum ${MAX_USER_GLB_COUNT} model GLB kustom tercapai. Hapus model lama terlebih dahulu.`,
+            error: `Batas maksimum ${MAX_USER_GLB_COUNT} model 3D kustom tercapai. Hapus model lama terlebih dahulu.`,
           });
           return;
         }
@@ -3369,9 +4445,22 @@ Format JSON output:
               meta = parsed as Record<string, unknown>;
             }
           } catch {
-            res.status(400).json({ error: 'Format header metadata GLB tidak valid.' });
+            res.status(400).json({ error: 'Format header metadata model tidak valid.' });
             return;
           }
+        }
+
+        const requestedFormat =
+          typeof meta.format === 'string' && VALID_MODEL_FORMATS.has(meta.format.toLowerCase())
+            ? (meta.format.toLowerCase() as SupportedModelFormat)
+            : typeof meta.originalFileName === 'string'
+            ? getModelFormatFromName(meta.originalFileName) ?? 'glb'
+            : 'glb';
+
+        const check = validateModelBuffer(buf, requestedFormat);
+        if (!check.ok) {
+          res.status(400).json({ error: check.error });
+          return;
         }
 
         const rawName =
@@ -3379,16 +4468,16 @@ Format JSON output:
             ? meta.name.trim()
             : typeof meta.originalFileName === 'string' && meta.originalFileName.trim()
             ? meta.originalFileName.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim()
-            : 'Model GLB';
-        const safeName = rawName.replace(/[\x00-\x1f]/g, '').slice(0, 80) || 'Model GLB';
+            : `Model ${requestedFormat.toUpperCase()}`;
+        const safeName = rawName.replace(/[\x00-\x1f]/g, '').slice(0, 80) || `Model ${requestedFormat.toUpperCase()}`;
 
         const slug = safeName
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '_')
           .replace(/^_+|_+$/g, '')
           .slice(0, 32) || 'asset';
-        const id = `glb_${crypto.randomBytes(6).toString('hex')}`;
-        const fileName = `${id}_${slug}.glb`;
+        const id = `${requestedFormat}_${crypto.randomBytes(6).toString('hex')}`;
+        const fileName = `${id}_${slug}.${requestedFormat}`;
         const targetPath = resolveConfinedUserGlbPath(fileName);
         if (!targetPath) {
           res.status(400).json({ error: 'Nama file tujuan tidak valid.' });
@@ -3442,6 +4531,7 @@ Format JSON output:
           name: safeName,
           fileName,
           url: `/models/user/${fileName}`,
+          format: requestedFormat,
           category,
           tags,
           description,
