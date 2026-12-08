@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
+  Check,
   Code2,
+  Copy,
   Download,
   FileText,
   Maximize2,
@@ -13,17 +16,20 @@ import {
   Trash2,
   Undo2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
   SCRIPT_API_DOCS,
   SCRIPT_PRESETS,
   SavedUserScript,
+  ScriptDiagnosticSummary,
   ScriptExecutionResult,
   ScriptLogEntry,
   loadSavedScripts,
   saveSavedScripts,
 } from '../engine/scriptEngine';
+import { buildSpatialRepairPrompt } from '../engine/aiPromptExporter';
 
 const AUTOCOMPLETE_ITEMS: Array<{ trigger: string; insert: string; detail: string }> = [
   { trigger: 'kx.clear', insert: 'clear()', detail: 'Hapus semua objek di scene' },
@@ -39,6 +45,11 @@ const AUTOCOMPLETE_ITEMS: Array<{ trigger: string; insert: string; detail: strin
   { trigger: 'kx.addFlowArrow', insert: "addFlowArrow({ length: 3.2, color: '#38bdf8', style: 'chevron', speed: 1.5, label: 'ALIRAN' })", detail: 'Panah alur animasi' },
   { trigger: 'kx.addPieChart', insert: "addPieChart('STATISTIK', [{ label: 'A', value: 45, color: '#38bdf8' }, { label: 'B', value: 35, color: '#34d399' }, { label: 'C', value: 20, color: '#f59e0b' }], { position: [0, 1.5, 0] })", detail: 'Diagram lingkar animasi' },
   { trigger: 'kx.group', insert: "group('Grup_Baru', [])", detail: 'Kelompokkan objek dalam grup' },
+  { trigger: 'kx.buildStack', insert: "buildStack('Tumpukan', [], { position: [0, 0, 0], gap: 0 })", detail: 'Tumpuk objek vertikal tepat rapat tanpa hitung Y' },
+  { trigger: 'kx.mirrorSymmetry', insert: "mirrorSymmetry(obj, 'x', { name: 'Salinan_Kiri' })", detail: 'Gandakan & cerminkan objek simetris' },
+  { trigger: 'kx.attachHinge', insert: "attachHinge(part, parent, 'right', { axis: 'y', minDeg: -45, maxDeg: 45 })", detail: 'Buat engsel tepat di tepi induk' },
+  { trigger: 'kx.addConnector', insert: "addConnector(objA, objB, { radius: 0.04, color: '#94a3b8' })", detail: 'Hubungkan 2 titik/objek dengan batang lurus' },
+  { trigger: 'kx.autoHeal', insert: 'autoHeal()', detail: 'Rapikan posisi melayang, alat terbalik & engsel otomatis' },
   { trigger: 'kx.ungroup', insert: "ungroup('Grup_Baru')", detail: 'Pisahkan anak-anak grup ke level induknya' },
   { trigger: 'kx.duplicate', insert: "duplicate('NamaObjek', [1.2, 0, 0], 'Salinan')", detail: 'Duplikat objek beserta child & keyframe' },
   { trigger: 'kx.join', insert: "join('Utama', ['Bagian_2'])", detail: 'Gabungkan beberapa mesh menjadi 1 geometri' },
@@ -103,6 +114,7 @@ interface ScriptEditorPanelProps {
   dockedSplit?: boolean;
   onClose: () => void;
   onRunScript: (code: string) => ScriptExecutionResult;
+  onAutoHeal?: () => ScriptExecutionResult;
   onUndoLastRun: () => void;
   canUndo: boolean;
   onOpenAiPrompt?: () => void;
@@ -113,6 +125,7 @@ export const ScriptEditorPanel: React.FC<ScriptEditorPanelProps> = ({
   dockedSplit = false,
   onClose,
   onRunScript,
+  onAutoHeal,
   onUndoLastRun,
   canUndo,
   onOpenAiPrompt,
@@ -133,6 +146,8 @@ export const ScriptEditorPanel: React.FC<ScriptEditorPanelProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [lastStatus, setLastStatus] = useState<'idle' | 'ok' | 'err'>('idle');
   const [errorLine, setErrorLine] = useState<number | null>(null);
+  const [lastDiagnostics, setLastDiagnostics] = useState<ScriptDiagnosticSummary[]>([]);
+  const [copiedRepair, setCopiedRepair] = useState(false);
   const [acState, setAcState] = useState<{
     items: typeof AUTOCOMPLETE_ITEMS;
     replaceStart: number;
@@ -146,6 +161,10 @@ export const ScriptEditorPanel: React.FC<ScriptEditorPanelProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const lineCount = useMemo(() => Math.max(1, code.split('\n').length), [code]);
+  const warnDiagnostics = useMemo(
+    () => lastDiagnostics.filter((d) => d.severity === 'warn'),
+    [lastDiagnostics]
+  );
 
   useEffect(() => {
     consoleEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -157,12 +176,38 @@ export const ScriptEditorPanel: React.FC<ScriptEditorPanelProps> = ({
     const res = onRunScript(code);
     setLastStatus(res.ok ? 'ok' : 'err');
     setErrorLine(res.ok ? null : res.errorLine ?? null);
+    setLastDiagnostics(res.ok ? res.diagnostics ?? [] : []);
+    setCopiedRepair(false);
     setLogs((prev) => [...prev.slice(-120), ...res.logs]);
     if (!res.ok && res.errorLine && textareaRef.current) {
       const targetTop = Math.max(0, (res.errorLine - 4) * 20);
       textareaRef.current.scrollTop = targetTop;
       if (gutterRef.current) gutterRef.current.scrollTop = targetTop;
     }
+  };
+
+  const handleAutoHeal = () => {
+    if (!onAutoHeal) return;
+    const res = onAutoHeal();
+    setLastDiagnostics(res.ok ? res.diagnostics ?? [] : lastDiagnostics);
+    setLogs((prev) => [...prev.slice(-120), ...res.logs]);
+  };
+
+  const handleCopyRepairPrompt = async () => {
+    if (warnDiagnostics.length === 0) return;
+    const text = buildSpatialRepairPrompt(warnDiagnostics, code);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const tmp = document.createElement('textarea');
+      tmp.value = text;
+      document.body.appendChild(tmp);
+      tmp.select();
+      document.execCommand('copy');
+      document.body.removeChild(tmp);
+    }
+    setCopiedRepair(true);
+    window.setTimeout(() => setCopiedRepair(false), 2000);
   };
 
   const handleSelectSource = (value: string) => {
@@ -644,6 +689,49 @@ export const ScriptEditorPanel: React.FC<ScriptEditorPanelProps> = ({
         )}
       </div>
 
+      {/* Spatial Diagnostics Quick-Fix Strip */}
+      {warnDiagnostics.length > 0 && (
+        <div className="px-3 py-1.5 bg-amber-500/12 border-t border-amber-400/35 flex flex-wrap items-center justify-between gap-2 shrink-0 text-[10px]">
+          <div className="flex items-center gap-1.5 text-amber-200 font-medium min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="truncate">
+              {warnDiagnostics.length} masalah spasial/animasi terdeteksi
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onAutoHeal && (
+              <button
+                type="button"
+                onClick={handleAutoHeal}
+                title="Jalankan kx.autoHeal() untuk merapikan posisi, arah hadap, alat terbalik & engsel secara instan"
+                className="px-2 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold flex items-center gap-1 transition-colors"
+              >
+                <Wand2 className="w-3 h-3" />
+                Auto-Rapikan
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleCopyRepairPrompt}
+              title="Salin daftar masalah & kode sebagai prompt revisi untuk ChatGPT / Claude / Gemini"
+              className="px-2 py-0.5 rounded bg-[#1d2433] hover:bg-[#273045] border border-amber-400/40 text-amber-100 font-medium flex items-center gap-1 transition-colors"
+            >
+              {copiedRepair ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-400" />
+                  Tersalin
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  Salin Prompt Perbaikan
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Console Output */}
       <div className="h-36 shrink-0 bg-[#0d1017] border-t border-white/10 flex flex-col">
         <div className="px-3 py-1 bg-[#141923] border-b border-white/5 flex items-center justify-between text-[10px]">
@@ -663,6 +751,7 @@ export const ScriptEditorPanel: React.FC<ScriptEditorPanelProps> = ({
               setLogs([]);
               setLastStatus('idle');
               setErrorLine(null);
+              setLastDiagnostics([]);
             }}
             className="text-slate-400 hover:text-slate-100"
           >

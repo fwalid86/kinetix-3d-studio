@@ -305,10 +305,10 @@ export function applyCharacterRigAnimation(
     const strike = Math.max(-1, Math.min(1, swing * 1.15));
     // Sturdy wide working stance with torso leaning with the tool swing
     rig.bodyRoot.position.y = rig.baseBodyY - 0.045 - Math.max(0, -strike) * 0.025;
-    rig.upperBody.rotation.set(0.24 - strike * 0.16, -0.08 + strike * 0.06, 0);
-    rig.head.rotation.set(0.18 - strike * 0.08, 0.06, 0);
+    rig.upperBody.rotation.set(0.24 - strike * 0.16, -0.06 + strike * 0.05, 0);
+    rig.head.rotation.set(0.18 - strike * 0.08, 0.04, 0);
 
-    // Legs braced for tool work (hoeing / chopping / hammering)
+    // Legs braced for working swing
     rig.legL.rotation.set(-0.26, 0, -0.06);
     rig.kneeL.rotation.set(0.32, 0, 0);
     rig.footL.rotation.set(-0.06, 0, 0);
@@ -316,15 +316,116 @@ export function applyCharacterRigAnimation(
     rig.kneeR.rotation.set(0.24, 0, 0);
     rig.footR.rotation.set(-0.22, 0, 0);
 
-    // Right arm grips tool handle firmly and swings overhead -> downward strike within natural shoulder arc
-    rig.armR.rotation.set(Math.max(-1.72, Math.min(-0.52, -1.16 - strike * 0.52)), -0.12, 0.06);
-    rig.forearmR.rotation.set(-0.78 + strike * 0.22, 0, -0.08);
-    rig.handR?.rotation.set(-0.18 - strike * 0.12, 0, 0);
+    const sockR = rig.sockets?.handR;
+    const sockL = rig.sockets?.handL;
+    const propInR = sockR?.children.find((c) => c.visible && !c.userData?.isStudioHelper);
+    const propInL = sockL?.children.find((c) => c.visible && !c.userData?.isStudioHelper);
+    const leftHoldsOnly = Boolean(propInL && !propInR);
 
-    // Left arm reaches across to support the lower/middle handle in sync
-    rig.armL.rotation.set(Math.max(-1.62, Math.min(-0.46, -1.04 - strike * 0.48)), 0.24, -0.14);
-    rig.forearmL.rotation.set(-0.68 + strike * 0.18, 0, 0.14);
-    rig.handL?.rotation.set(-0.15 - strike * 0.1, 0, 0);
+    // Keep primary hand slightly toward centerline so the secondary hand reaches any elongated shaft comfortably
+    const baseSwingRx = Math.max(-1.48, Math.min(-0.56, -1.08 - strike * 0.4));
+    const baseForeRx = -0.78 + strike * 0.2;
+    const baseHandRx = -0.16 - strike * 0.1;
+
+    if (leftHoldsOnly) {
+      rig.armL.rotation.set(baseSwingRx, 0.22, -0.06);
+      rig.forearmL.rotation.set(baseForeRx, 0, 0.06);
+      rig.handL?.rotation.set(baseHandRx, 0, 0);
+      rig.armR.rotation.set(baseSwingRx + 0.08, -0.24, 0.1);
+      rig.forearmR.rotation.set(baseForeRx + 0.08, 0, -0.1);
+      rig.handR?.rotation.set(baseHandRx, 0, 0);
+    } else {
+      rig.armR.rotation.set(baseSwingRx, -0.22, 0.06);
+      rig.forearmR.rotation.set(baseForeRx, 0, -0.06);
+      rig.handR?.rotation.set(baseHandRx, 0, 0);
+      rig.armL.rotation.set(baseSwingRx + 0.08, 0.24, -0.1);
+      rig.forearmL.rotation.set(baseForeRx + 0.08, 0, 0.1);
+      rig.handL?.rotation.set(baseHandRx, 0, 0);
+    }
+
+    // Real-time analytical 2-bone IK: snap the free hand onto the second grip point along ANY elongated handheld prop
+    const activeProp = leftHoldsOnly ? propInL : propInR && !propInL ? propInR : undefined;
+    const supportLocal = activeProp?.userData?.__twoHandSupportLocal as
+      | [number, number, number]
+      | undefined;
+    if (activeProp && Array.isArray(supportLocal) && supportLocal.length >= 3) {
+      const supportArm = leftHoldsOnly ? rig.armR : rig.armL;
+      const supportFore = leftHoldsOnly ? rig.forearmR : rig.forearmL;
+      const supportHand = leftHoldsOnly ? rig.handR : rig.handL;
+      const supportSock = leftHoldsOnly ? sockR : sockL;
+      const isSupportLeft = !leftHoldsOnly;
+
+      rig.upperBody.updateMatrixWorld(true);
+      const targetWorld = _ikTmpTarget
+        .set(supportLocal[0], supportLocal[1], supportLocal[2])
+        .applyMatrix4(activeProp.matrixWorld);
+      _ikInvUpper.copy(rig.upperBody.matrixWorld).invert();
+      const tgt = targetWorld.applyMatrix4(_ikInvUpper);
+
+      const shoulder = _ikTmpShoulder.copy(supportArm.position);
+      const dVec = _ikTmpDVec.copy(tgt).sub(shoulder);
+      const rawDist = dVec.length();
+      const L1 = Math.max(0.08, supportFore.position.length());
+      const L2 = Math.max(
+        0.08,
+        (supportHand ? supportHand.position.length() : 0.24) +
+          (supportSock ? supportSock.position.length() : 0.04)
+      );
+
+      if (rawDist > 0.02) {
+        const clampedD = Math.max(
+          Math.abs(L1 - L2) + 0.02,
+          Math.min(L1 + L2 - 0.012, rawDist)
+        );
+        const dirST = _ikTmpDirST.copy(dVec).divideScalar(rawDist);
+        const cosA = Math.max(
+          -1,
+          Math.min(1, (L1 * L1 + clampedD * clampedD - L2 * L2) / (2 * L1 * clampedD))
+        );
+        const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+        // Anatomically natural outward-down-back elbow pole in upperBody space
+        const bendDir = _ikTmpBend
+          .set(isSupportLeft ? -0.58 : 0.58, -0.55, -0.6)
+          .normalize();
+        bendDir.addScaledVector(dirST, -bendDir.dot(dirST));
+        if (bendDir.lengthSq() < 1e-5) {
+          bendDir.set(isSupportLeft ? -1 : 1, 0, 0);
+        } else {
+          bendDir.normalize();
+        }
+
+        const elbow = _ikTmpElbow
+          .copy(shoulder)
+          .addScaledVector(dirST, L1 * cosA)
+          .addScaledVector(bendDir, L1 * sinA);
+
+        const uDir = _ikTmpUDir.copy(elbow).sub(shoulder).normalize();
+        _ikQUpper.setFromUnitVectors(_ikNegY, uDir);
+        supportArm.quaternion.copy(_ikQUpper);
+
+        const fDir = _ikTmpFDir.copy(tgt).sub(elbow).normalize();
+        _ikQUpperInv.copy(_ikQUpper).invert();
+        fDir.applyQuaternion(_ikQUpperInv).normalize();
+        _ikQLower.setFromUnitVectors(_ikNegY, fDir);
+        supportFore.quaternion.copy(_ikQLower);
+        supportHand?.rotation.set(-0.08, 0, 0);
+      }
+    }
   }
   applyLipSyncOverlay(rig, time, lipSyncAmp);
 }
+
+const _ikNegY = new THREE.Vector3(0, -1, 0);
+const _ikInvUpper = new THREE.Matrix4();
+const _ikTmpTarget = new THREE.Vector3();
+const _ikTmpShoulder = new THREE.Vector3();
+const _ikTmpDVec = new THREE.Vector3();
+const _ikTmpDirST = new THREE.Vector3();
+const _ikTmpBend = new THREE.Vector3();
+const _ikTmpElbow = new THREE.Vector3();
+const _ikTmpUDir = new THREE.Vector3();
+const _ikTmpFDir = new THREE.Vector3();
+const _ikQUpper = new THREE.Quaternion();
+const _ikQUpperInv = new THREE.Quaternion();
+const _ikQLower = new THREE.Quaternion();

@@ -712,6 +712,8 @@ export interface AiScenePlanResponseMeta {
   plan: AiScenePlan;
   modelUsed?: string;
   usedFallback?: boolean;
+  plannedFirst?: boolean;
+  referenceSources?: Array<{ title: string; uri: string }>;
 }
 
 export async function requestAiScenePlanWithMeta(
@@ -721,7 +723,9 @@ export async function requestAiScenePlanWithMeta(
   actionScope: AiActionScope = 'auto',
   generationStyle: AiGenerationStyle = 'auto',
   viewportImage?: AiViewportImagePayload,
-  modelPreference: AiModelPreference = loadAiModelPreference()
+  modelPreference: AiModelPreference = loadAiModelPreference(),
+  planFirst: boolean | 'auto' = 'auto',
+  searchReferences: boolean | 'auto' = 'auto'
 ): Promise<AiScenePlanResponseMeta> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS);
@@ -737,6 +741,8 @@ export async function requestAiScenePlanWithMeta(
         actionScope,
         generationStyle,
         modelPreference,
+        planFirst,
+        searchReferences,
         ...(viewportImage ? { viewportImage } : {}),
         history: history
           .filter((m) => !m.error)
@@ -752,10 +758,26 @@ export async function requestAiScenePlanWithMeta(
     if (!data?.plan || typeof data.plan !== 'object') {
       throw new Error('Format respons AI tidak valid.');
     }
+    const rawSources = Array.isArray(data.referenceSources) ? data.referenceSources : [];
+    const referenceSources = rawSources
+      .filter(
+        (s: unknown): s is { title: string; uri: string } =>
+          Boolean(s) &&
+          typeof s === 'object' &&
+          typeof (s as { uri?: unknown }).uri === 'string' &&
+          /^https?:\/\//i.test((s as { uri: string }).uri)
+      )
+      .map((s: { title: string; uri: string }) => ({
+        title: typeof s.title === 'string' && s.title.trim() ? s.title.trim() : s.uri,
+        uri: s.uri,
+      }))
+      .slice(0, 5);
     return {
       plan: data.plan as AiScenePlan,
       modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
       usedFallback: Boolean(data.usedFallback),
+      plannedFirst: Boolean(data.plannedFirst),
+      referenceSources: referenceSources.length > 0 ? referenceSources : undefined,
     };
   } catch (err: unknown) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -795,8 +817,12 @@ export async function verifyAiScenePlan(params: {
   prompt: string;
   sceneContext: AiSceneContext;
   viewportImage?: AiViewportImagePayload;
+  extraViewportImages?: AiViewportImagePayload[];
   diagnostics?: Array<{ severity: string; code: string; nodeName?: string; message: string }>;
   previousScriptCode?: string;
+  preferFreeModel?: boolean;
+  repairRound?: number;
+  previousIssues?: string[];
 }): Promise<AiVisualVerifyResult> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 45000);

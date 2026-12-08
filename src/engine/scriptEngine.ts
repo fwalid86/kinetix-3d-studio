@@ -82,6 +82,7 @@ import {
   resolveSceneOverlaps,
   runSpatialIntegrityDiagnostics,
   setObjectWorldPosition,
+  translateObjectByWorldDelta,
 } from './spatialPlacement';
 import {
   TwoBoneIkResult,
@@ -89,7 +90,9 @@ import {
   solveTwoBoneIK,
 } from './ikRigging';
 import {
+  ForwardAxisId,
   JointRotationLimits,
+  computePathFacingYaw,
   inferArticulatedJointLimits,
   inferLocalBoneDirection,
   isContinuousSpinNode,
@@ -97,6 +100,7 @@ import {
   runAnimationSanityDiagnostics,
   sanitizeAllArticulatedNodeAnimations,
   sanitizeJointRotation,
+  wrapAngleNear,
 } from './jointConstraints';
 import {
   Point2D,
@@ -109,7 +113,11 @@ import {
 } from './modelerGeometry';
 import { UvProjectionMode, ensureUvAttribute } from './uvEditorEngine';
 import { evaluateGeometryNodesGraph } from './geometryNodesEngine';
-import { MotionPresetId, generateMotionPresetKeyframes } from './animationEngine';
+import {
+  MotionPresetId,
+  evaluateNodeAtTime,
+  generateMotionPresetKeyframes,
+} from './animationEngine';
 import {
   COMPOSITING_LOOK_MAP,
   MATERIAL_PRESET_MAP,
@@ -153,6 +161,8 @@ export interface ScriptAddOptions {
   floorY?: number;
   rotation?: Vec3Tuple;
   scale?: Vec3Tuple;
+  /** Target exact dimensions in meters [widthX, heightY, depthZ] (or uniform number). Automatically divides by the asset's intrinsic base size (e.g. box=1.2m, cylinder=1.4m, sphere=1.5m, capsule=1.6m). */
+  size?: Vec3Tuple | number;
   color?: string;
   roughness?: number;
   metalness?: number;
@@ -273,6 +283,7 @@ export interface ScriptNodeHandle {
   ) => ScriptNodeHandle;
   setRotation: (x: number, y: number, z: number) => ScriptNodeHandle;
   setScale: (x: number, y?: number, z?: number) => ScriptNodeHandle;
+  setSize: (w: number, h?: number, d?: number) => ScriptNodeHandle;
   setColor: (hex: string) => ScriptNodeHandle;
   setMaterial: (patch: Partial<StudioMaterialConfig>) => ScriptNodeHandle;
   applyMaterialPreset: (preset: MaterialPresetId) => ScriptNodeHandle;
@@ -305,8 +316,9 @@ export interface ScriptNodeHandle {
   attachToHand: (
     humanTarget: string | ScriptNodeHandle,
     side?: 'right' | 'left',
-    localOffset?: Vec3Tuple,
-    localRotation?: Vec3Tuple
+    localOffsetOrGrip?: Vec3Tuple | 'tool_down' | 'upright' | 'forward' | 'hold_center',
+    localRotation?: Vec3Tuple,
+    grip?: 'tool_down' | 'upright' | 'forward' | 'hold_center'
   ) => ScriptNodeHandle;
   aimAtWorld: (
     targetWorldPos: Vec3Tuple,
@@ -314,6 +326,7 @@ export interface ScriptNodeHandle {
     opts?: { keyframeTime?: number; easing?: EasingType }
   ) => ScriptNodeHandle;
   setLookAt: (target: string | ScriptNodeHandle | null) => ScriptNodeHandle;
+  autoAlignFacingToPath: (forwardAxis?: ForwardAxisId) => ScriptNodeHandle;
   shiftPivot: (mode: PivotAnchorMode | Vec3Tuple) => ScriptNodeHandle;
   setJointLimits: (limits: { min?: Vec3Tuple; max?: Vec3Tuple } | null) => ScriptNodeHandle;
   setAction: (action: CharacterActionId, speed?: number) => ScriptNodeHandle;
@@ -325,6 +338,24 @@ export interface ScriptNodeHandle {
     opts?: Omit<ScriptKeyframeOptions, 'position' | 'deltaPosition'>
   ) => ScriptNodeHandle;
   applyMotionPreset: (preset: MotionPresetId, durationSec?: number) => ScriptNodeHandle;
+  animateSwing: (
+    axis: 'x' | 'y' | 'z',
+    minDeg: number,
+    maxDeg: number,
+    opts?: {
+      cycles?: number;
+      startTime?: number;
+      duration?: number;
+      easing?: EasingType;
+      relative?: boolean;
+    }
+  ) => ScriptNodeHandle;
+  animateRoll: (
+    axis: 'x' | 'y' | 'z',
+    distanceMeters: number,
+    radiusMeters?: number,
+    opts?: { startTime?: number; duration?: number }
+  ) => ScriptNodeHandle;
   setSmoothPath: (enabled: boolean) => ScriptNodeHandle;
   clearKeyframes: () => ScriptNodeHandle;
   meshOp: (op: MeshOperationId, opts?: ScriptMeshOpOptions) => ScriptNodeHandle;
@@ -405,9 +436,22 @@ export interface ScriptHostContext {
   setSubtitleConfig?: (patch: Partial<SubtitleConfig>) => void;
   addSubtitle: (cue: SubtitleCue) => void;
   clearSubtitles: () => void;
+  loadGlbModel?: (
+    nodeId: string,
+    url: string,
+    options?: { maxDim?: number; clip?: string; speed?: number; loop?: boolean }
+  ) => void;
   capturePng?: () => void;
   openVideoExport?: () => void;
   requestRender: () => void;
+}
+
+export interface ScriptDiagnosticSummary {
+  severity: 'warn' | 'info';
+  code: string;
+  nodeId?: string;
+  nodeName?: string;
+  message: string;
 }
 
 export interface ScriptExecutionResult {
@@ -419,6 +463,7 @@ export interface ScriptExecutionResult {
   totalNodes: number;
   calledResolveOverlaps?: boolean;
   protectedNodeIds?: string[];
+  diagnostics?: ScriptDiagnosticSummary[];
   errorMessage?: string;
   errorLine?: number;
 }
@@ -911,7 +956,7 @@ print('Daftar aset tersedia:', kx.assets().slice(0, 8).join(', '), '...');
 
 export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'kx.clear()', desc: 'Hapus semua objek di scene aktif' },
-  { sig: "kx.add('box', { name, position, rotation, scale, color, texturePreset, materialPreset, ... })", desc: 'Tambah aset bawaan & kembalikan handle objek' },
+  { sig: "kx.add('box', { name, position, rotation, size: [w,h,d], scale, color, texturePreset, materialPreset, ... })", desc: 'Tambah aset bawaan (pakai size dalam meter eksak agar tidak terpengaruh ukuran dasar primitif)' },
   { sig: 'kx.addCustomMesh(THREE.BufferGeometry, opts?)', desc: 'Buat objek dari geometri Three.js prosedural' },
   { sig: "kx.addSketch('extrude3d'|'lathe3d'|'tube3d'|'shape2d', [{x,y}], opts?)", desc: 'Buat mesh dari profil sketsa 2D ke 3D' },
   { sig: "kx.addPolyPen([[x,y,z], ...], 'tube'|'wall'|'polygon'|'lathe', param?, opts?)", desc: 'Bangun mesh langsung dari titik garis 3D' },
@@ -938,8 +983,12 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: "obj.connectTo(target, myAnchor?, targetAnchor?, gap?, offset?)", desc: 'Tempelkan sisi/titik jangkar (top/bottom/front/back/left/right) objek ini ke objek lain tanpa celah' },
   { sig: "obj.addSocket(name, localPos, localRot?) / obj.attachToSocket(target, socket, offset?, rot?) / obj.attachToHand(human, 'right'|'left', offset?, rot?)", desc: 'Buat socket kustom & tempelkan anak ke socket objek manapun (top/bottom/front/handR/nama sub-part)' },
   { sig: 'kx.solveIK(upperJoint, lowerJoint, endOrLen, targetWorld, poleHint?, opts?) / obj.aimAtWorld(targetWorld, fwdAxis?, opts?)', desc: 'Hitung rotasi sendi 2-tulang (lengan robot/ekskavator/kaki/manusia) & arahkan prop tepat ke target' },
+  { sig: 'kx.addConnector(pointA, pointB, { radius?, shape?, width?, depth?, name?, parent?, color?, ... })', desc: 'Buat batang/kolom/pipa/kabel/balok lurus tepat menghubungkan 2 titik atau 2 objek tanpa hitung sudut manual' },
+  { sig: 'kx.buildStack(name, [part1, part2, ...], { gap?, placeOnFloor? }) / kx.mirrorSymmetry(target, "x"|"z", opts?)', desc: 'Tumpuk part berurutan dari bawah ke atas tanpa celah, atau cerminkan objek secara simetris' },
+  { sig: 'kx.useStandardUnits(true?)', desc: 'Aktifkan mode primitif standar Three.js (1×1×1 m, origin tengah kecuali pivotAnchor diisi)' },
+  { sig: 'kx.attachHinge(part, parent, side, { axis?, minDeg?, maxDeg?, gap? }) / kx.autoHeal()', desc: 'Pasang engsel 1 baris (tempel + pivot + batas sudut), dan perbaiki otomatis posisi/arah/celah scene' },
   { sig: "obj.keyframe(t, { position, deltaPosition, rotation, deltaRotation, scale, ... }) / obj.moveBy(t, [dx,dy,dz], opts?)", desc: 'Sisipkan keyframe transform/delta relatif, material & kurva Cubic-Bezier' },
-  { sig: "obj.applyMotionPreset('turntable'|'hover_float'|'bounce_pop'|'pendulum'|'orbit_path', dur?)", desc: 'Generate keyframe preset gerak otomatis' },
+  { sig: "obj.applyMotionPreset(...) / obj.animateSwing(axis, minDeg, maxDeg, opts?) / obj.animateRoll(axis, dist, radius?)", desc: 'Generate keyframe preset gerak, ayunan derajat, & putaran roda sesuai jarak tempuh' },
   { sig: 'kx.get(idOrName) / kx.list() / kx.selected() / kx.remove(target) / kx.removeAll(name)', desc: 'Cari, pilih, dan hapus objek di scene' },
   { sig: "kx.setEnvironment(preset) / kx.setLighting({ keyIntensity, fogEnabled, shadowsEnabled, ... })", desc: 'Atur atmosfer langit & pencahayaan studio detail' },
   { sig: "kx.setCompositing({ enabled, bloom, contrast, saturation, vignette, ... }) / kx.setCompositingLook('cinema_warm'|'neon_bloom'|'noir')", desc: 'Atur Post-Processing Node Compositor' },
@@ -984,6 +1033,7 @@ export function executeStudioScript(
   let currentDuration = Math.max(1, Number(host.duration) || 8);
   const explicitlyPositionedIds = new Set<string>();
   let calledResolveOverlaps = false;
+  let standardUnitsMode = false;
 
   const normalizeJointLimits = (
     raw?: { min?: Vec3Tuple; max?: Vec3Tuple } | null
@@ -1349,6 +1399,26 @@ export function executeStudioScript(
         }
         return handle;
       },
+      setSize(w, h, d) {
+        const obj = host.getObject(id);
+        if (!obj) return handle;
+        const th = h === undefined ? w : h;
+        const td = d === undefined ? w : d;
+        const target = toVec3([w, th, td], [1, 1, 1]);
+        const prev = obj.scale.clone();
+        obj.scale.set(1, 1, 1);
+        obj.updateMatrixWorld(true);
+        const lb = getObjectLocalBounds(obj);
+        obj.scale.copy(prev);
+        if (!lb) return handle;
+        const bx = Math.abs(lb.max[0] - lb.min[0]);
+        const by = Math.abs(lb.max[1] - lb.min[1]);
+        const bz = Math.abs(lb.max[2] - lb.min[2]);
+        const sx = bx > 1e-4 ? Math.max(0.001, Number((target[0] / bx).toFixed(5))) : prev.x;
+        const sy = by > 1e-4 ? Math.max(0.001, Number((target[1] / by).toFixed(5))) : prev.y;
+        const sz = bz > 1e-4 ? Math.max(0.001, Number((target[2] / bz).toFixed(5))) : prev.z;
+        return handle.setScale(sx, sy, sz);
+      },
       setColor(hex) {
         return handle.setMaterial({ color: hex });
       },
@@ -1443,29 +1513,525 @@ export function executeStudioScript(
         explicitlyPositionedIds.add(id);
         return handle;
       },
-      attachToSocket(target, socket, localOffset = [0, 0, 0], localRotation = [0, 0, 0]) {
+      attachToSocket(target, socket, localOffset, localRotation) {
         const raw = resolveId(target);
         const pid = raw ? (findNode(raw)?.id ?? raw) : null;
         const node = workingNodes.find((n) => n.id === id);
         if (!node || !pid || pid === id) return handle;
-        const off = toVec3(localOffset, [0, 0, 0]);
+        const hasExplicitOffset = Array.isArray(localOffset);
+        let off = toVec3(localOffset, [0, 0, 0]);
         const rot = toVec3(localRotation, [0, 0, 0]);
+        const obj = host.getObject(id);
+
+        // When no explicit localOffset is provided, flush-seat the child's own local bounding box
+        // against standard surface/humanoid sockets so centered geometries never sink halfway inside.
+        if (!hasExplicitOffset && obj) {
+          const lb = host.getObjectLocalBounds(id) ?? getObjectLocalBounds(obj);
+          if (lb) {
+            const sx = obj.scale.x || 1;
+            const sy = obj.scale.y || 1;
+            const sz = obj.scale.z || 1;
+            const sockKey = String(socket).toLowerCase();
+            if (sockKey === 'top') {
+              off = [-lb.center[0] * sx, -lb.min[1] * sy, -lb.center[2] * sz];
+            } else if (sockKey === 'bottom') {
+              off = [-lb.center[0] * sx, -lb.max[1] * sy, -lb.center[2] * sz];
+            } else if (sockKey === 'front' || sockKey === 'chest') {
+              off = [-lb.center[0] * sx, -lb.center[1] * sy, -lb.min[2] * sz];
+            } else if (sockKey === 'back') {
+              off = [-lb.center[0] * sx, -lb.center[1] * sy, -lb.max[2] * sz];
+            } else if (sockKey === 'right') {
+              off = [-lb.min[0] * sx, -lb.center[1] * sy, -lb.center[2] * sz];
+            } else if (sockKey === 'left') {
+              off = [-lb.max[0] * sx, -lb.center[1] * sy, -lb.center[2] * sz];
+            } else if (sockKey === 'head') {
+              // Seat any headgear/accessory cleanly on crown above hair volume so hair never clips through shallow peaks
+              const scaledH = (lb.max[1] - lb.min[1]) * Math.abs(sy);
+              const crownClearance = scaledH < 0.26 ? 0.008 : 0.002;
+              off = [-lb.center[0] * sx, -lb.min[1] * sy + crownClearance, -lb.center[2] * sz];
+            }
+            off = [
+              Number(off[0].toFixed(3)),
+              Number(off[1].toFixed(3)),
+              Number(off[2].toFixed(3)),
+            ];
+          }
+        }
+
         host.setObjectParent(id, pid, false, socket);
         node.parentId = pid;
         node.parentSocket = socket;
         node.position = off;
         node.rotation = rot;
-        const obj = host.getObject(id);
         if (obj) {
           obj.position.set(off[0], off[1], off[2]);
           obj.rotation.set(rot[0], rot[1], rot[2]);
           obj.updateWorldMatrix(true, true);
         }
+        explicitlyPositionedIds.add(id);
         return handle;
       },
-      attachToHand(humanTarget, side = 'right', localOffset = [0, 0, 0], localRotation = [0, 0, 0]) {
+      attachToHand(
+        humanTarget,
+        side = 'right',
+        localOffsetOrGrip,
+        localRotation,
+        gripArg
+      ) {
         const socket: ObjectSocketId = side === 'left' ? 'handL' : 'handR';
-        return handle.attachToSocket(humanTarget, socket, localOffset, localRotation);
+        const isGripString = typeof localOffsetOrGrip === 'string';
+        const explicitGrip = isGripString ? localOffsetOrGrip : gripArg;
+        let resolvedGrip = explicitGrip;
+        const explicitOffset =
+          !isGripString && Array.isArray(localOffsetOrGrip)
+            ? toVec3(localOffsetOrGrip, [0, 0, 0])
+            : undefined;
+        const explicitRot = Array.isArray(localRotation)
+          ? toVec3(localRotation, [0, 0, 0])
+          : undefined;
+
+        const obj = host.getObject(id);
+        const rawHuman = resolveId(humanTarget);
+        const humanNode = rawHuman ? findNode(rawHuman) : undefined;
+
+        // Pure-geometry general analyzer: finds principal axis (X/Y/Z), detects which end is
+        // wider/heavier (functional head) vs slimmer (grip shaft) across single OR multi-mesh groups,
+        // and computes the exact center of the slim handle slice so palms never float off-axis.
+        const analyzeProp = (targetObj: THREE.Object3D) => {
+          targetObj.updateWorldMatrix(true, true);
+          const invWorld = targetObj.matrixWorld.clone().invert();
+          const sx = Math.abs(targetObj.scale.x) || 1;
+          const sy = Math.abs(targetObj.scale.y) || 1;
+          const sz = Math.abs(targetObj.scale.z) || 1;
+          const scales: [number, number, number] = [sx, sy, sz];
+
+          const overall = new THREE.Box3();
+          const v = new THREE.Vector3();
+          const meshes: THREE.Mesh[] = [];
+          targetObj.traverse((child) => {
+            if (!child.visible || child.userData?.isStudioHelper) return;
+            if ((child as THREE.Mesh).isMesh) {
+              const mesh = child as THREE.Mesh;
+              const posAttr = mesh.geometry?.getAttribute?.('position');
+              if (posAttr && posAttr.count > 0) {
+                meshes.push(mesh);
+                if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+                const bb = mesh.geometry.boundingBox;
+                if (bb && !bb.isEmpty()) {
+                  const toLocal = invWorld.clone().multiply(mesh.matrixWorld);
+                  for (let cx = 0; cx < 2; cx++) {
+                    for (let cy = 0; cy < 2; cy++) {
+                      for (let cz = 0; cz < 2; cz++) {
+                        v.set(
+                          cx ? bb.max.x : bb.min.x,
+                          cy ? bb.max.y : bb.min.y,
+                          cz ? bb.max.z : bb.min.z
+                        ).applyMatrix4(toLocal);
+                        overall.expandByPoint(v);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          });
+          if (overall.isEmpty()) return null;
+
+          const minArr: [number, number, number] = [overall.min.x, overall.min.y, overall.min.z];
+          const maxArr: [number, number, number] = [overall.max.x, overall.max.y, overall.max.z];
+          const spanArr: [number, number, number] = [
+            maxArr[0] - minArr[0],
+            maxArr[1] - minArr[1],
+            maxArr[2] - minArr[2],
+          ];
+          const scaledSpan: [number, number, number] = [
+            spanArr[0] * sx,
+            spanArr[1] * sy,
+            spanArr[2] * sz,
+          ];
+          const centerArr: [number, number, number] = [
+            (minArr[0] + maxArr[0]) * 0.5,
+            (minArr[1] + maxArr[1]) * 0.5,
+            (minArr[2] + maxArr[2]) * 0.5,
+          ];
+
+          const axisIdx: 0 | 1 | 2 =
+            scaledSpan[1] >= scaledSpan[0] && scaledSpan[1] >= scaledSpan[2]
+              ? 1
+              : scaledSpan[0] >= scaledSpan[2]
+                ? 0
+                : 2;
+          const perpA: 0 | 1 | 2 = axisIdx === 0 ? 1 : 0;
+          const perpB: 0 | 1 | 2 = axisIdx === 2 ? 1 : 2;
+          const majorSpan = scaledSpan[axisIdx];
+          const minorSpan = Math.max(scaledSpan[perpA], scaledSpan[perpB]);
+          const isElongated = majorSpan > Math.max(minorSpan, 0.05) * 1.6 && majorSpan >= 0.35;
+
+          const loCut = minArr[axisIdx] + spanArr[axisIdx] * 0.32;
+          const hiCut = maxArr[axisIdx] - spanArr[axisIdx] * 0.32;
+          let loMinA = Infinity, loMaxA = -Infinity, loMinB = Infinity, loMaxB = -Infinity;
+          let hiMinA = Infinity, hiMaxA = -Infinity, hiMinB = Infinity, hiMaxB = -Infinity;
+          let loCount = 0;
+          let hiCount = 0;
+
+          for (const mesh of meshes) {
+            const posAttr = mesh.geometry.getAttribute('position');
+            const toLocal = invWorld.clone().multiply(mesh.matrixWorld);
+            const step = Math.max(1, Math.floor(posAttr.count / 256));
+            for (let i = 0; i < posAttr.count; i += step) {
+              v.fromBufferAttribute(posAttr, i).applyMatrix4(toLocal);
+              const c: [number, number, number] = [v.x, v.y, v.z];
+              if (c[axisIdx] <= loCut) {
+                loCount++;
+                if (c[perpA] < loMinA) loMinA = c[perpA];
+                if (c[perpA] > loMaxA) loMaxA = c[perpA];
+                if (c[perpB] < loMinB) loMinB = c[perpB];
+                if (c[perpB] > loMaxB) loMaxB = c[perpB];
+              }
+              if (c[axisIdx] >= hiCut) {
+                hiCount++;
+                if (c[perpA] < hiMinA) hiMinA = c[perpA];
+                if (c[perpA] > hiMaxA) hiMaxA = c[perpA];
+                if (c[perpB] < hiMinB) hiMinB = c[perpB];
+                if (c[perpB] > hiMaxB) hiMaxB = c[perpB];
+              }
+            }
+          }
+
+          const loW = loCount > 0 ? (loMaxA - loMinA) * scales[perpA] : 0;
+          const loD = loCount > 0 ? (loMaxB - loMinB) * scales[perpB] : 0;
+          const hiW = hiCount > 0 ? (hiMaxA - hiMinA) * scales[perpA] : 0;
+          const hiD = hiCount > 0 ? (hiMaxB - hiMinB) * scales[perpB] : 0;
+          const loScore = loW * loD + 0.25 * Math.max(loW, loD);
+          const hiScore = hiW * hiD + 0.25 * Math.max(hiW, hiD);
+
+          let heavySign: -1 | 0 | 1 = 0;
+          if (loScore > hiScore * 1.25 && loCount > 0) heavySign = -1;
+          else if (hiScore > loScore * 1.25 && hiCount > 0) heavySign = 1;
+
+          const loCenterA = loCount > 0 ? (loMinA + loMaxA) * 0.5 : centerArr[perpA];
+          const loCenterB = loCount > 0 ? (loMinB + loMaxB) * 0.5 : centerArr[perpB];
+          const hiCenterA = hiCount > 0 ? (hiMinA + hiMaxA) * 0.5 : centerArr[perpA];
+          const hiCenterB = hiCount > 0 ? (hiMinB + hiMaxB) * 0.5 : centerArr[perpB];
+
+          // Sample exact perpendicular cross-section center right at any coordinate along axisIdx
+          // so the palm locks dead-center onto the actual grip surface even on curved/tapered/L-shaped props
+          const sampleSliceCenter = (
+            targetCoord: number,
+            fallbackA: number,
+            fallbackB: number
+          ): [number, number] => {
+            const halfBand = Math.max(0.04, spanArr[axisIdx] * 0.11);
+            let sMinA = Infinity,
+              sMaxA = -Infinity,
+              sMinB = Infinity,
+              sMaxB = -Infinity;
+            let sCount = 0;
+            for (const mesh of meshes) {
+              const posAttr = mesh.geometry.getAttribute('position');
+              const toLocal = invWorld.clone().multiply(mesh.matrixWorld);
+              const step = Math.max(1, Math.floor(posAttr.count / 320));
+              for (let i = 0; i < posAttr.count; i += step) {
+                v.fromBufferAttribute(posAttr, i).applyMatrix4(toLocal);
+                const c: [number, number, number] = [v.x, v.y, v.z];
+                if (Math.abs(c[axisIdx] - targetCoord) <= halfBand) {
+                  sCount++;
+                  if (c[perpA] < sMinA) sMinA = c[perpA];
+                  if (c[perpA] > sMaxA) sMaxA = c[perpA];
+                  if (c[perpB] < sMinB) sMinB = c[perpB];
+                  if (c[perpB] > sMaxB) sMaxB = c[perpB];
+                }
+              }
+            }
+            if (sCount > 0) {
+              return [(sMinA + sMaxA) * 0.5, (sMinB + sMaxB) * 0.5];
+            }
+            return [fallbackA, fallbackB];
+          };
+
+          return {
+            minArr,
+            maxArr,
+            spanArr,
+            centerArr,
+            axisIdx,
+            perpA,
+            perpB,
+            majorSpan,
+            isElongated,
+            heavySign,
+            loW,
+            loD,
+            hiW,
+            hiD,
+            loCenterA,
+            loCenterB,
+            hiCenterA,
+            hiCenterB,
+            sampleSliceCenter,
+            sx: targetObj.scale.x || 1,
+            sy: targetObj.scale.y || 1,
+            sz: targetObj.scale.z || 1,
+          };
+        };
+
+        const propInfo = obj ? analyzeProp(obj) : null;
+
+        if (!resolvedGrip && !explicitRot && propInfo?.isElongated) {
+          resolvedGrip = humanNode?.characterAction === 'work' ? 'tool_down' : 'upright';
+        }
+
+        if (obj) {
+          obj.userData.__autoHandGrip = {
+            side,
+            explicitGrip: explicitGrip ?? undefined,
+            explicitOffset: explicitOffset ?? undefined,
+            hasExplicitRot: Boolean(explicitRot),
+          };
+        }
+
+        if (resolvedGrip && obj && propInfo) {
+          const {
+            minArr,
+            maxArr,
+            spanArr,
+            centerArr,
+            axisIdx,
+            perpA,
+            perpB,
+            majorSpan,
+            heavySign,
+            loW,
+            loD,
+            hiW,
+            hiD,
+            loCenterA,
+            loCenterB,
+            hiCenterA,
+            hiCenterB,
+            sampleSliceCenter,
+            sx,
+            sy,
+            sz,
+          } = propInfo;
+
+          const absScales: [number, number, number] = [
+            Math.abs(sx) || 1,
+            Math.abs(sy) || 1,
+            Math.abs(sz) || 1,
+          ];
+
+          // Expected cumulative wrist pitch around character X axis for procedural character actions
+          const act = humanNode?.characterAction ?? 'idle';
+          const armPitch =
+            act === 'work'
+              ? -1.88
+              : act === 'point' || act === 'talk'
+                ? -1.35
+                : act === 'wave' || act === 'celebrate'
+                  ? -2.55
+                  : -0.15;
+
+          // Align primary shaft axis AND roll around that axis so asymmetric protruding heads
+          // (or flat wide heads) always face the right functional direction (never flipped upside-down!)
+          const computeRotForTargetDir = (
+            fromAxis: 0 | 1 | 2,
+            fromSign: -1 | 1,
+            desiredCharDir: THREE.Vector3,
+            desiredSideChar: THREE.Vector3,
+            gripPt: Vec3Tuple,
+            alignWideHoriz = false
+          ): Vec3Tuple => {
+            const xAxis = new THREE.Vector3(1, 0, 0);
+            const desiredSock = desiredCharDir
+              .clone()
+              .normalize()
+              .applyAxisAngle(xAxis, -armPitch)
+              .normalize();
+
+            let qAlign: THREE.Quaternion;
+            if (fromAxis === 1 && Math.abs(desiredSock.x) < 1e-4) {
+              const rx =
+                fromSign === 1
+                  ? Math.atan2(desiredSock.z, desiredSock.y)
+                  : Math.atan2(-desiredSock.z, -desiredSock.y);
+              qAlign = new THREE.Quaternion().setFromAxisAngle(xAxis, rx);
+            } else {
+              const fromVec = new THREE.Vector3(
+                fromAxis === 0 ? fromSign : 0,
+                fromAxis === 1 ? fromSign : 0,
+                fromAxis === 2 ? fromSign : 0
+              );
+              qAlign = new THREE.Quaternion().setFromUnitVectors(fromVec, desiredSock);
+            }
+
+            // Detect asymmetric protrusion at the functional end relative to the grip shaft centerline
+            const headCenterA = fromSign === -1 ? loCenterA : hiCenterA;
+            const headCenterB = fromSign === -1 ? loCenterB : hiCenterB;
+            const offA = (headCenterA - gripPt[perpA]) * absScales[perpA];
+            const offB = (headCenterB - gripPt[perpB]) * absScales[perpB];
+            const perpOffsetLen = Math.hypot(offA, offB);
+
+            let localSideVec: THREE.Vector3 | null = null;
+            let targetSideCharVec: THREE.Vector3 | null = null;
+
+            if (perpOffsetLen >= 0.015) {
+              const sArr: [number, number, number] = [0, 0, 0];
+              sArr[perpA] = offA / perpOffsetLen;
+              sArr[perpB] = offB / perpOffsetLen;
+              localSideVec = new THREE.Vector3(sArr[0], sArr[1], sArr[2]);
+              targetSideCharVec = desiredSideChar;
+            } else if (alignWideHoriz) {
+              // Symmetric flat/wide functional head (e.g. T-shape): align wider span horizontally across character X
+              const hW = fromSign === -1 ? loW : hiW;
+              const hD = fromSign === -1 ? loD : hiD;
+              if (hW > hD * 1.4 && hW > 0.08) {
+                const sArr: [number, number, number] = [0, 0, 0];
+                sArr[perpA] = 1;
+                localSideVec = new THREE.Vector3(sArr[0], sArr[1], sArr[2]);
+                targetSideCharVec = new THREE.Vector3(1, 0, 0);
+              } else if (hD > hW * 1.4 && hD > 0.08) {
+                const sArr: [number, number, number] = [0, 0, 0];
+                sArr[perpB] = 1;
+                localSideVec = new THREE.Vector3(sArr[0], sArr[1], sArr[2]);
+                targetSideCharVec = new THREE.Vector3(1, 0, 0);
+              }
+            }
+
+            let finalQ = qAlign;
+            if (localSideVec && targetSideCharVec) {
+              const curSide = localSideVec.clone().applyQuaternion(qAlign);
+              curSide.addScaledVector(desiredSock, -curSide.dot(desiredSock));
+              const tgtSide = targetSideCharVec
+                .clone()
+                .normalize()
+                .applyAxisAngle(xAxis, -armPitch);
+              tgtSide.addScaledVector(desiredSock, -tgtSide.dot(desiredSock));
+
+              if (curSide.lengthSq() > 1e-5 && tgtSide.lengthSq() > 1e-5) {
+                curSide.normalize();
+                tgtSide.normalize();
+                const cross = new THREE.Vector3().crossVectors(curSide, tgtSide);
+                const rollAngle = Math.atan2(cross.dot(desiredSock), curSide.dot(tgtSide));
+                const qRoll = new THREE.Quaternion().setFromAxisAngle(desiredSock, rollAngle);
+                finalQ = qRoll.multiply(qAlign);
+              }
+            }
+
+            const e = new THREE.Euler().setFromQuaternion(finalQ, 'XYZ');
+            return [Number(e.x.toFixed(4)), Number(e.y.toFixed(4)), Number(e.z.toFixed(4))];
+          };
+
+          const buildGripPoint = (heavyEndSign: -1 | 1, handleFraction: number): Vec3Tuple => {
+            const pt: Vec3Tuple = [centerArr[0], centerArr[1], centerArr[2]];
+            if (heavyEndSign === -1) {
+              // Wide/functional end near min -> grip near max (slim handle side)
+              const gCoord = maxArr[axisIdx] - spanArr[axisIdx] * handleFraction;
+              const [cA, cB] = sampleSliceCenter(gCoord, hiCenterA, hiCenterB);
+              pt[axisIdx] = gCoord;
+              pt[perpA] = cA;
+              pt[perpB] = cB;
+            } else {
+              // Wide/functional end near max -> grip near min (slim handle side)
+              const gCoord = minArr[axisIdx] + spanArr[axisIdx] * handleFraction;
+              const [cA, cB] = sampleSliceCenter(gCoord, loCenterA, loCenterB);
+              pt[axisIdx] = gCoord;
+              pt[perpA] = cA;
+              pt[perpB] = cB;
+            }
+            return pt;
+          };
+
+          let rot: Vec3Tuple = explicitRot ?? [0, 0, 0];
+          let gripLocalPt: Vec3Tuple = [centerArr[0], centerArr[1], centerArr[2]];
+          delete obj.userData.__twoHandSupportLocal;
+
+          // Proportional rear overhang (keeps ~10–13cm stub behind palm regardless of prop length so it never hits face/hat/chest)
+          const downFrac = Math.min(0.16, Math.max(0.07, 0.11 / Math.max(0.35, majorSpan)));
+          const uprightFrac = Math.min(0.22, Math.max(0.09, 0.13 / Math.max(0.35, majorSpan)));
+          const forwardFrac = Math.min(0.22, Math.max(0.09, 0.13 / Math.max(0.35, majorSpan)));
+
+          if (resolvedGrip === 'tool_down') {
+            // Orient wide/functional end down-forward AND roll any asymmetric protrusion downward toward ground (-Y)
+            const endSign: -1 | 1 = heavySign !== 0 ? heavySign : -1;
+            gripLocalPt = buildGripPoint(endSign, downFrac);
+            rot =
+              explicitRot ??
+              computeRotForTargetDir(
+                axisIdx,
+                endSign,
+                new THREE.Vector3(0, -0.82, 0.57),
+                new THREE.Vector3(0, -1, -0.25),
+                gripLocalPt,
+                true
+              );
+            // Record a second support grip point ~22cm further along the shaft for automatic two-hand IK
+            if (propInfo.isElongated && majorSpan >= 0.52) {
+              const supportFrac = Math.min(
+                0.56,
+                downFrac + Math.min(0.28, 0.22 / Math.max(0.45, majorSpan))
+              );
+              obj.userData.__twoHandSupportLocal = buildGripPoint(endSign, supportFrac);
+            }
+          } else if (resolvedGrip === 'upright') {
+            // Orient wide/functional end straight up AND roll any asymmetric protrusion forward (+Z)
+            const endSign: -1 | 1 = heavySign !== 0 ? heavySign : 1;
+            gripLocalPt = buildGripPoint(endSign, uprightFrac);
+            rot =
+              explicitRot ??
+              computeRotForTargetDir(
+                axisIdx,
+                endSign,
+                new THREE.Vector3(0, 0.96, 0.28),
+                new THREE.Vector3(0, 0, 1),
+                gripLocalPt,
+                false
+              );
+          } else if (resolvedGrip === 'forward') {
+            // Orient wide/functional end straight forward AND roll any asymmetric protrusion upright (+Y)
+            const endSign: -1 | 1 = heavySign !== 0 ? heavySign : 1;
+            gripLocalPt = buildGripPoint(endSign, forwardFrac);
+            rot =
+              explicitRot ??
+              computeRotForTargetDir(
+                axisIdx,
+                endSign,
+                new THREE.Vector3(0, 0, 1),
+                new THREE.Vector3(0, 1, 0),
+                gripLocalPt,
+                false
+              );
+          } else {
+            gripLocalPt = [centerArr[0], centerArr[1], centerArr[2]];
+            rot = explicitRot ?? [0, 0, 0];
+          }
+
+          const gripVec = new THREE.Vector3(
+            gripLocalPt[0] * sx,
+            gripLocalPt[1] * sy,
+            gripLocalPt[2] * sz
+          ).applyEuler(new THREE.Euler(rot[0], rot[1], rot[2], 'XYZ'));
+          const baseOff: Vec3Tuple = [
+            Number((-gripVec.x).toFixed(3)),
+            Number((-gripVec.y).toFixed(3)),
+            Number((-gripVec.z).toFixed(3)),
+          ];
+          const finalOff: Vec3Tuple = explicitOffset
+            ? [
+                Number((baseOff[0] + explicitOffset[0]).toFixed(3)),
+                Number((baseOff[1] + explicitOffset[1]).toFixed(3)),
+                Number((baseOff[2] + explicitOffset[2]).toFixed(3)),
+              ]
+            : baseOff;
+          return handle.attachToSocket(humanTarget, socket, finalOff, rot);
+        }
+
+        return handle.attachToSocket(
+          humanTarget,
+          socket,
+          explicitOffset ?? [0, 0, 0],
+          explicitRot ?? [0, 0, 0]
+        );
       },
       aimAtWorld(targetWorldPos, localForwardAxis = [0, 0, 1], opts = {}) {
         const node = workingNodes.find((n) => n.id === id);
@@ -1490,6 +2056,49 @@ export function executeStudioScript(
         const node = workingNodes.find((n) => n.id === id);
         if (!node || tid === id) return handle;
         node.lookAtTargetId = tid ?? undefined;
+        return handle;
+      },
+      autoAlignFacingToPath(forwardAxis?: ForwardAxisId) {
+        const node = workingNodes.find((n) => n.id === id);
+        if (!node) return handle;
+        const resolvedAxis: ForwardAxisId =
+          forwardAxis ?? (node.assetKey === 'explainer_arrow_3d' ? '+x' : '+z');
+        const posKfs = [...node.keyframes]
+          .filter((k) => Array.isArray(k.position))
+          .sort((a, b) => a.time - b.time);
+        if (posKfs.length < 2) return handle;
+
+        let prevYaw = node.rotation[1];
+        let appliedFirst = false;
+        for (let i = 0; i < posKfs.length; i++) {
+          let dx = 0;
+          let dz = 0;
+          if (i < posKfs.length - 1) {
+            dx = posKfs[i + 1].position![0] - posKfs[i].position![0];
+            dz = posKfs[i + 1].position![2] - posKfs[i].position![2];
+          }
+          if (Math.hypot(dx, dz) < 0.05 && i > 0) {
+            dx = posKfs[i].position![0] - posKfs[i - 1].position![0];
+            dz = posKfs[i].position![2] - posKfs[i - 1].position![2];
+          }
+          if (Math.hypot(dx, dz) < 0.05) continue;
+          const rawYaw = computePathFacingYaw(dx, dz, resolvedAxis);
+          const yaw = Number(
+            (appliedFirst ? wrapAngleNear(rawYaw, prevYaw) : wrapAngleNear(rawYaw, 0)).toFixed(4)
+          );
+          prevYaw = yaw;
+          const existingRot = posKfs[i].rotation ?? node.rotation;
+          posKfs[i].rotation = [existingRot[0], yaw, existingRot[2]];
+          if (!appliedFirst) {
+            node.rotation = [node.rotation[0], yaw, node.rotation[2]];
+            const obj = host.getObject(id);
+            if (obj) {
+              obj.rotation.y = yaw;
+              obj.updateMatrixWorld(true);
+            }
+            appliedFirst = true;
+          }
+        }
         return handle;
       },
       shiftPivot(mode) {
@@ -1586,6 +2195,30 @@ export function executeStudioScript(
         if (node) {
           node.characterAction = action;
           if (typeof speed === 'number') node.characterSpeed = speed;
+          // Re-align any auto-gripped hand props if setAction() was called after attachToHand()
+          const attachedProps = workingNodes.filter(
+            (n) =>
+              n.parentId === id && (n.parentSocket === 'handR' || n.parentSocket === 'handL')
+          );
+          for (const childNode of attachedProps) {
+            const childObj = host.getObject(childNode.id);
+            const meta = childObj?.userData?.__autoHandGrip as
+              | {
+                  side: 'right' | 'left';
+                  explicitGrip?: 'tool_down' | 'upright' | 'forward' | 'hold_center';
+                  explicitOffset?: Vec3Tuple;
+                  hasExplicitRot?: boolean;
+                }
+              | undefined;
+            if (meta && !meta.hasExplicitRot) {
+              const childHandle = makeHandle(childNode.id);
+              if (meta.explicitOffset) {
+                childHandle.attachToHand(id, meta.side, meta.explicitOffset, undefined, meta.explicitGrip);
+              } else {
+                childHandle.attachToHand(id, meta.side, meta.explicitGrip);
+              }
+            }
+          }
         }
         return handle;
       },
@@ -1603,6 +2236,62 @@ export function executeStudioScript(
       },
       moveBy(time, delta, opts = {}) {
         upsertKeyframe(id, time, { ...opts, deltaPosition: delta });
+        return handle;
+      },
+      animateSwing(axis, minDeg, maxDeg, opts = {}) {
+        const node = workingNodes.find((n) => n.id === id);
+        if (!node) return handle;
+        const axisIdx = axis === 'x' ? 0 : axis === 'z' ? 2 : 1;
+        const startT = Math.max(0, opts.startTime ?? 0);
+        const span = Math.max(0.4, opts.duration ?? Math.max(1, currentDuration - startT));
+        const cycles = Math.max(1, Math.min(20, Math.round(opts.cycles ?? Math.max(1, span / 2))));
+        const easing: EasingType = opts.easing ?? 'easeInOut';
+        const minR = (minDeg * Math.PI) / 180;
+        const maxR = (maxDeg * Math.PI) / 180;
+        const base: Vec3Tuple = [node.rotation[0], node.rotation[1], node.rotation[2]];
+        const isSymmetricDelta =
+          Math.abs(base[axisIdx]) > 0.05 &&
+          minDeg < 0 &&
+          maxDeg > 0 &&
+          Math.abs(minDeg + maxDeg) < 0.01;
+        const useRelative = opts.relative ?? isSymmetricDelta;
+        const offsetR = useRelative ? base[axisIdx] : 0;
+        const steps = cycles * 2;
+        for (let i = 0; i <= steps; i++) {
+          const t = Number((startT + (span * i) / steps).toFixed(2));
+          const rot: Vec3Tuple = [base[0], base[1], base[2]];
+          rot[axisIdx] = Number((offsetR + (i % 2 === 0 ? minR : maxR)).toFixed(4));
+          handle.keyframe(t, { rotation: rot, easing });
+        }
+        return handle;
+      },
+      animateRoll(axis, distanceMeters, radiusMeters, opts = {}) {
+        const node = workingNodes.find((n) => n.id === id);
+        const obj = host.getObject(id);
+        if (!node) return handle;
+        const axisIdx = axis === 'x' ? 0 : axis === 'z' ? 2 : 1;
+        let radius = typeof radiusMeters === 'number' && radiusMeters > 0.01 ? radiusMeters : 0;
+        if (!radius && obj) {
+          const wb = computeObjectWorldBounds(obj);
+          if (wb.hasGeometry) {
+            const perp =
+              axisIdx === 0
+                ? Math.max(wb.size[1], wb.size[2])
+                : axisIdx === 1
+                  ? Math.max(wb.size[0], wb.size[2])
+                  : Math.max(wb.size[0], wb.size[1]);
+            radius = Math.max(0.05, perp * 0.5);
+          }
+        }
+        radius = radius || 0.35;
+        const totalAngle = distanceMeters / radius;
+        const startT = Math.max(0, opts.startTime ?? 0);
+        const span = Math.max(0.2, opts.duration ?? Math.max(1, currentDuration - startT));
+        const base: Vec3Tuple = [node.rotation[0], node.rotation[1], node.rotation[2]];
+        const endRot: Vec3Tuple = [base[0], base[1], base[2]];
+        endRot[axisIdx] = Number((base[axisIdx] + totalAngle).toFixed(4));
+        handle.keyframe(Number(startT.toFixed(2)), { rotation: base, easing: 'linear' });
+        handle.keyframe(Number((startT + span).toFixed(2)), { rotation: endRot, easing: 'linear' });
         return handle;
       },
       applyMotionPreset(preset, durationSec) {
@@ -1766,14 +2455,170 @@ export function executeStudioScript(
     return handle;
   };
 
-  const addAsset = (assetKey: string, opts: ScriptAddOptions = {}): ScriptNodeHandle => {
+  const SAFE_LOCAL_GLB_URL_RE = /^\/models\/(?:user\/)?[a-zA-Z0-9_-]{1,80}\.glb$/;
+
+  const addModel = (
+    rawUrl: string,
+    opts: ScriptAddOptions & {
+      maxDim?: number;
+      targetMaxDim?: number;
+      clip?: string;
+      animationClip?: string;
+      speed?: number;
+      loop?: boolean;
+    } = {}
+  ): ScriptNodeHandle => {
     if (workingNodes.length >= MAX_SCRIPT_OBJECTS) {
       throw new Error(`Batas maksimum ${MAX_SCRIPT_OBJECTS} objek per scene tercapai.`);
     }
-    const cat = BUILTIN_ASSET_CATALOG.find((c) => c.key === assetKey);
+    const cleanUrl = String(rawUrl || '').trim();
+    if (!SAFE_LOCAL_GLB_URL_RE.test(cleanUrl)) {
+      pushLog('warn', [
+        `URL model GLB tidak valid atau tidak diizinkan: "${cleanUrl}". Hanya path lokal /models/*.glb atau /models/user/*.glb yang diizinkan.`,
+      ]);
+      return addAsset('group', { ...opts, name: opts.name || 'Model_Invalid' });
+    }
+
+    const id = makeId('glb');
+    const hostGroup = new THREE.Group();
+    const pos = toVec3(opts.position ?? opts.worldPosition, [0, 0, 0]);
+    const rot = toVec3(opts.rotation, [0, 0, 0]);
+    const scale = toVec3(opts.scale, [1, 1, 1]);
+    hostGroup.position.set(pos[0], pos[1], pos[2]);
+    hostGroup.rotation.set(rot[0], rot[1], rot[2]);
+    hostGroup.scale.set(scale[0], scale[1], scale[2]);
+    hostGroup.visible = opts.visible ?? true;
+
+    const rawMaxDim = opts.maxDim ?? opts.targetMaxDim ?? 2.2;
+    const maxDim =
+      typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim)
+        ? Math.max(0.1, Math.min(50, rawMaxDim))
+        : 2.2;
+    const clipName =
+      typeof (opts.clip ?? opts.animationClip) === 'string' &&
+      (opts.clip ?? opts.animationClip)!.trim()
+        ? (opts.clip ?? opts.animationClip)!.trim().slice(0, 80)
+        : undefined;
+    const speed =
+      typeof opts.speed === 'number' && Number.isFinite(opts.speed)
+        ? Math.max(-5, Math.min(5, opts.speed))
+        : 1;
+    const loop = opts.loop !== false;
+
+    const fallbackLabel =
+      cleanUrl
+        .split('/')
+        .pop()
+        ?.replace(/\.glb$/i, '')
+        .replace(/^glb_[a-f0-9]+_/i, '')
+        .replace(/[_-]+/g, ' ')
+        .trim() || 'Model_GLB';
+
+    const node: SceneNodeMeta = {
+      id,
+      name: opts.name || fallbackLabel,
+      kind: 'imported',
+      assetKey: cleanUrl,
+      visible: opts.visible ?? true,
+      locked: opts.locked ?? false,
+      position: pos,
+      rotation: rot,
+      scale,
+      material: { ...DEFAULT_MATERIAL_CONFIG },
+      keyframes: [],
+      assetMaxDim: maxDim,
+      activeClip: clipName,
+      animationSpeed: speed,
+      smoothPath: opts.smoothPath ? true : undefined,
+    };
+
+    host.registerObject(id, hostGroup);
+    workingNodes.push(node);
+    createdCount += 1;
+    explicitlyPositionedIds.add(id);
+
+    if (opts.parent) {
+      const rawPid = resolveId(opts.parent);
+      const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
+      if (pid && pid !== id) {
+        const tf = host.setObjectParent(id, pid, Boolean(opts.worldPosition && !opts.position), opts.parentSocket);
+        node.parentId = pid;
+        if (opts.parentSocket) node.parentSocket = opts.parentSocket;
+        if (tf) {
+          node.position = tf.position;
+          node.rotation = tf.rotation;
+          node.scale = tf.scale;
+        }
+      }
+    }
+
+    if (opts.lookAtTarget) {
+      const rawTid = resolveId(opts.lookAtTarget);
+      const tid = rawTid ? (findNode(rawTid)?.id ?? rawTid) : null;
+      if (tid && tid !== id) {
+        node.lookAtTargetId = tid;
+      }
+    }
+
+    host.loadGlbModel?.(id, cleanUrl, { maxDim, clip: clipName, speed, loop });
+    workingSelected = [id];
+    return makeHandle(id);
+  };
+
+  const addAsset = (rawAssetKey: string, opts: ScriptAddOptions = {}): ScriptNodeHandle => {
+    if (workingNodes.length >= MAX_SCRIPT_OBJECTS) {
+      throw new Error(`Batas maksimum ${MAX_SCRIPT_OBJECTS} objek per scene tercapai.`);
+    }
+    const rawTrimmed = String(rawAssetKey || '').trim();
+    if (rawTrimmed.startsWith('/models/') && rawTrimmed.toLowerCase().endsWith('.glb')) {
+      return addModel(rawTrimmed, opts as Parameters<typeof addModel>[1]);
+    }
+    const keyLower = rawTrimmed.toLowerCase();
+    const aliasMap: Record<string, string> = {
+      cube: 'box',
+      cuboid: 'box',
+      rect: 'box',
+      block: 'box',
+      slab: 'box',
+      plank: 'box',
+      ball: 'sphere',
+      orb: 'sphere',
+      ellipsoid: 'sphere',
+      tube: 'cylinder',
+      rod: 'cylinder',
+      pillar: 'cylinder',
+      pole: 'cylinder',
+      disc: 'cylinder',
+      disk: 'cylinder',
+      pyramid: 'cone',
+      donut: 'torus',
+      plane: 'plane_2d',
+      quad: 'plane_2d',
+      circle: 'circle_2d',
+      ring: 'ring_2d',
+      pill: 'capsule',
+      empty: 'group',
+      null: 'group',
+      pivot: 'group',
+      joint: 'group',
+      container: 'group',
+      root: 'group',
+      rig: 'group',
+      node: 'group',
+    };
+    const mappedKey = aliasMap[keyLower] ?? String(rawAssetKey || '').trim();
+    const cat = BUILTIN_ASSET_CATALOG.find((c) => c.key === mappedKey);
+    let assetKey = mappedKey;
+    if (!cat && mappedKey !== 'group') {
+      pushLog('warn', [
+        `assetKey "${rawAssetKey}" tidak dikenal di katalog — dibuat sebagai group kosong (gunakan primitif valid: box, sphere, cylinder, cone, torus, capsule, icosahedron).`,
+      ]);
+      assetKey = 'group';
+    }
     const built = buildBuiltinObject(assetKey, host.isSoftwareGl, host.maxAniso);
     const id = makeId('scr');
-    const kind: SceneNodeMeta['kind'] = cat?.category ?? 'primitive';
+    const kind: SceneNodeMeta['kind'] =
+      assetKey === 'group' ? 'group' : (cat?.category ?? 'primitive');
     const hasExplicitLocalPos =
       opts.localPosition !== undefined || opts.position !== undefined;
     const hasExplicitPos = hasExplicitLocalPos || opts.worldPosition !== undefined;
@@ -1791,7 +2636,31 @@ export function executeStudioScript(
         : toVec3(opts.localPosition ?? opts.position ?? opts.worldPosition, [0, 0, 0])
       : defaultObjPos;
     const rot = toVec3(opts.rotation, [0, 0, 0]);
-    const scale = toVec3(opts.scale, [1, 1, 1]);
+    const rawScale = toVec3(opts.scale, [1, 1, 1]);
+    const isStandardPrimitive =
+      standardUnitsMode && kind === 'primitive' && assetKey !== 'group';
+    let scale: Vec3Tuple = rawScale;
+    if (opts.size !== undefined || isStandardPrimitive) {
+      const targetSize: Vec3Tuple =
+        opts.size !== undefined
+          ? typeof opts.size === 'number' && Number.isFinite(opts.size)
+            ? [opts.size, opts.size, opts.size]
+            : toVec3(opts.size, [1, 1, 1])
+          : rawScale;
+      built.object.scale.set(1, 1, 1);
+      built.object.updateMatrixWorld(true);
+      const lb = getObjectLocalBounds(built.object);
+      if (lb) {
+        const bx = Math.abs(lb.max[0] - lb.min[0]);
+        const by = Math.abs(lb.max[1] - lb.min[1]);
+        const bz = Math.abs(lb.max[2] - lb.min[2]);
+        scale = [
+          bx > 1e-4 ? Math.max(0.001, Number((targetSize[0] / bx).toFixed(5))) : rawScale[0],
+          by > 1e-4 ? Math.max(0.001, Number((targetSize[1] / by).toFixed(5))) : rawScale[1],
+          bz > 1e-4 ? Math.max(0.001, Number((targetSize[2] / bz).toFixed(5))) : rawScale[2],
+        ];
+      }
+    }
 
     built.object.position.set(pos[0], pos[1], pos[2]);
     built.object.rotation.set(rot[0], rot[1], rot[2]);
@@ -1902,6 +2771,9 @@ export function executeStudioScript(
       node.pivotOffset = pv;
     } else if (opts.pivotAnchor) {
       const pv = applyPivotAnchorToObject(built.object, opts.pivotAnchor);
+      if (pv) node.pivotOffset = pv;
+    } else if (isStandardPrimitive && !opts.placeOnFloor) {
+      const pv = applyPivotAnchorToObject(built.object, 'center');
       if (pv) node.pivotOffset = pv;
     }
 
@@ -2400,7 +3272,12 @@ export function executeStudioScript(
       workingNodes = [];
       workingSelected = [];
     },
+    useStandardUnits(enabled = true) {
+      standardUnitsMode = Boolean(enabled);
+      return kx;
+    },
     add: addAsset,
+    addModel,
     addCustomMesh,
     addSketch(
       mode: SketchBuildMode = 'extrude3d',
@@ -2605,10 +3482,14 @@ export function executeStudioScript(
         | null
         | {
             parent?: string | ScriptNodeHandle | null;
+            parentSocket?: ObjectSocketId;
             position?: Vec3Tuple;
             localPosition?: Vec3Tuple;
             worldPosition?: Vec3Tuple;
             rotation?: Vec3Tuple;
+            axis?: 'x' | 'y' | 'z';
+            minDeg?: number;
+            maxDeg?: number;
             limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
             jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
             visible?: boolean;
@@ -2616,8 +3497,12 @@ export function executeStudioScript(
           },
       positionArg?: Vec3Tuple,
       optsArg?: {
+        parentSocket?: ObjectSocketId;
         worldPosition?: Vec3Tuple;
         rotation?: Vec3Tuple;
+        axis?: 'x' | 'y' | 'z';
+        minDeg?: number;
+        maxDeg?: number;
         limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
         jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
         visible?: boolean;
@@ -2635,10 +3520,14 @@ export function executeStudioScript(
       const objOpts = isObjOpts
         ? (parentOrOpts as {
             parent?: string | ScriptNodeHandle | null;
+            parentSocket?: ObjectSocketId;
             position?: Vec3Tuple;
             localPosition?: Vec3Tuple;
             worldPosition?: Vec3Tuple;
             rotation?: Vec3Tuple;
+            axis?: 'x' | 'y' | 'z';
+            minDeg?: number;
+            maxDeg?: number;
             limits?: { min?: Vec3Tuple; max?: Vec3Tuple };
             jointLimits?: { min?: Vec3Tuple; max?: Vec3Tuple };
             visible?: boolean;
@@ -2648,6 +3537,7 @@ export function executeStudioScript(
       const parentRef = isObjOpts
         ? objOpts?.parent
         : (parentOrOpts as string | ScriptNodeHandle | null | undefined);
+      const parentSocket = optsArg?.parentSocket ?? objOpts?.parentSocket;
       const hasExplicitLocalJoint =
         positionArg !== undefined ||
         objOpts?.localPosition !== undefined ||
@@ -2658,9 +3548,22 @@ export function executeStudioScript(
         [0, 0, 0]
       );
       const rot = toVec3(optsArg?.rotation ?? objOpts?.rotation, [0, 0, 0]);
-      const jointLimits = normalizeJointLimits(
-        optsArg?.jointLimits ?? optsArg?.limits ?? objOpts?.jointLimits ?? objOpts?.limits
-      );
+      const hingeAxis = optsArg?.axis ?? objOpts?.axis;
+      const minDeg = optsArg?.minDeg ?? objOpts?.minDeg;
+      const maxDeg = optsArg?.maxDeg ?? objOpts?.maxDeg;
+      let rawLimits =
+        optsArg?.jointLimits ?? optsArg?.limits ?? objOpts?.jointLimits ?? objOpts?.limits;
+      if (!rawLimits && (hingeAxis === 'x' || hingeAxis === 'y' || hingeAxis === 'z')) {
+        const lo = ((typeof minDeg === 'number' && Number.isFinite(minDeg) ? minDeg : -120) * Math.PI) / 180;
+        const hi = ((typeof maxDeg === 'number' && Number.isFinite(maxDeg) ? maxDeg : 120) * Math.PI) / 180;
+        const minR = Math.min(lo, hi);
+        const maxR = Math.max(lo, hi);
+        rawLimits = {
+          min: [hingeAxis === 'x' ? minR : 0, hingeAxis === 'y' ? minR : 0, hingeAxis === 'z' ? minR : 0],
+          max: [hingeAxis === 'x' ? maxR : 0, hingeAxis === 'y' ? maxR : 0, hingeAxis === 'z' ? maxR : 0],
+        };
+      }
+      const jointLimits = normalizeJointLimits(rawLimits);
       const visible = optsArg?.visible ?? objOpts?.visible ?? true;
       const locked = optsArg?.locked ?? objOpts?.locked ?? false;
 
@@ -2695,8 +3598,9 @@ export function executeStudioScript(
         const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
         if (pid && pid !== jointId) {
           const useWorldJoint = Boolean(worldPosJoint && !hasExplicitLocalJoint);
-          const tf = host.setObjectParent(jointId, pid, useWorldJoint);
+          const tf = host.setObjectParent(jointId, pid, useWorldJoint, parentSocket);
           node.parentId = pid;
+          if (parentSocket) node.parentSocket = parentSocket;
           if (tf) {
             node.position = tf.position;
             node.rotation = tf.rotation;
@@ -2761,21 +3665,69 @@ export function executeStudioScript(
       const pole = poleWorldHint ? toVec3(poleWorldHint, [0, 0, -1]) : undefined;
       const upperBoneDir = inferLocalBoneDirection(upperObj);
       const lowerBoneDir = inferLocalBoneDirection(lowerObj);
-      const res = solveTwoBoneIK(upperObj, lowerObj, resolvedEnd, target, pole, {
-        upperRefEuler: getRefEulerForTime(upperNode, opts.keyframeTime),
-        lowerRefEuler: getRefEulerForTime(lowerNode, opts.keyframeTime),
-        upperLimits: inferArticulatedJointLimits(upperNode, upperBoneDir) ?? undefined,
-        lowerLimits: inferArticulatedJointLimits(lowerNode, lowerBoneDir) ?? undefined,
-      });
+
+      // Temporarily evaluate animated ancestor transforms at opts.keyframeTime so world-space IK
+      // matches moving characters, vehicles, or cranes at that exact moment in the timeline.
+      const savedAncestors: Array<{
+        obj: THREE.Object3D;
+        pos: THREE.Vector3;
+        rot: THREE.Euler;
+        scl: THREE.Vector3;
+      }> = [];
+      const hasKfTime = typeof opts.keyframeTime === 'number' && Number.isFinite(opts.keyframeTime);
+      if (hasKfTime) {
+        const seenAnc = new Set<string>();
+        let curPid = upperNode.parentId;
+        while (curPid && !seenAnc.has(curPid)) {
+          seenAnc.add(curPid);
+          const ancNode = workingNodes.find((n) => n.id === curPid);
+          const ancObj = host.getObject(curPid);
+          if (ancNode && ancObj && ancNode.keyframes.length > 0) {
+            savedAncestors.push({
+              obj: ancObj,
+              pos: ancObj.position.clone(),
+              rot: ancObj.rotation.clone(),
+              scl: ancObj.scale.clone(),
+            });
+            const ev = evaluateNodeAtTime(ancNode, opts.keyframeTime!);
+            ancObj.position.set(ev.position[0], ev.position[1], ev.position[2]);
+            ancObj.rotation.set(ev.rotation[0], ev.rotation[1], ev.rotation[2]);
+            ancObj.scale.set(ev.scale[0], ev.scale[1], ev.scale[2]);
+          }
+          curPid = ancNode?.parentId;
+        }
+        if (savedAncestors.length > 0) {
+          upperObj.parent?.updateWorldMatrix(true, true);
+        }
+      }
+
+      let res: TwoBoneIkResult;
+      try {
+        res = solveTwoBoneIK(upperObj, lowerObj, resolvedEnd, target, pole, {
+          upperRefEuler: getRefEulerForTime(upperNode, opts.keyframeTime),
+          lowerRefEuler: getRefEulerForTime(lowerNode, opts.keyframeTime),
+          upperLimits: inferArticulatedJointLimits(upperNode, upperBoneDir) ?? undefined,
+          lowerLimits: inferArticulatedJointLimits(lowerNode, lowerBoneDir) ?? undefined,
+        });
+      } finally {
+        if (savedAncestors.length > 0) {
+          for (const s of savedAncestors) {
+            s.obj.position.copy(s.pos);
+            s.obj.rotation.copy(s.rot);
+            s.obj.scale.copy(s.scl);
+          }
+          upperObj.parent?.updateWorldMatrix(true, true);
+        }
+      }
 
       if (res.ok) {
-        if (typeof opts.keyframeTime === 'number' && Number.isFinite(opts.keyframeTime)) {
+        if (hasKfTime) {
           const easing = opts.easing ?? 'easeInOut';
-          upsertKeyframe(upperNode.id, opts.keyframeTime, {
+          upsertKeyframe(upperNode.id, opts.keyframeTime!, {
             rotation: res.upperRotation,
             easing,
           });
-          upsertKeyframe(lowerNode.id, opts.keyframeTime, {
+          upsertKeyframe(lowerNode.id, opts.keyframeTime!, {
             rotation: res.lowerRotation,
             easing,
           });
@@ -2804,6 +3756,129 @@ export function executeStudioScript(
         );
       }
       return tid ? makeHandle(tid) : null;
+    },
+    addConnector(
+      pointA:
+        | Vec3Tuple
+        | string
+        | ScriptNodeHandle
+        | { target: string | ScriptNodeHandle; anchor?: 'top' | 'bottom' | 'left' | 'right' | 'front' | 'back' | 'center' },
+      pointB:
+        | Vec3Tuple
+        | string
+        | ScriptNodeHandle
+        | { target: string | ScriptNodeHandle; anchor?: 'top' | 'bottom' | 'left' | 'right' | 'front' | 'back' | 'center' },
+      opts: ScriptAddOptions & {
+        radius?: number;
+        radiusTop?: number;
+        radiusBottom?: number;
+        radialSegments?: number;
+        shape?: 'cylinder' | 'box';
+        width?: number;
+        depth?: number;
+      } = {}
+    ) {
+      const resolveWorldPoint = (
+        pt:
+          | Vec3Tuple
+          | string
+          | ScriptNodeHandle
+          | { target: string | ScriptNodeHandle; anchor?: 'top' | 'bottom' | 'left' | 'right' | 'front' | 'back' | 'center' }
+      ): THREE.Vector3 => {
+        if (Array.isArray(pt)) {
+          const v = toVec3(pt, [0, 0, 0]);
+          return new THREE.Vector3(v[0], v[1], v[2]);
+        }
+        const isSpecObj =
+          pt && typeof pt === 'object' && 'target' in pt && !('id' in pt);
+        const ref = isSpecObj ? pt.target : (pt as string | ScriptNodeHandle);
+        const anchor = isSpecObj ? pt.anchor ?? 'center' : 'center';
+        const rawId = resolveId(ref);
+        const nid = rawId ? (findNode(rawId)?.id ?? rawId) : null;
+        const targetObj = nid ? host.getObject(nid) : undefined;
+        if (!targetObj) return new THREE.Vector3(0, 0, 0);
+        const wb = computeObjectWorldBounds(targetObj);
+        if (!wb.hasGeometry) {
+          return new THREE.Vector3(wb.worldPosition[0], wb.worldPosition[1], wb.worldPosition[2]);
+        }
+        const cx = wb.center[0];
+        const cy = wb.center[1];
+        const cz = wb.center[2];
+        if (anchor === 'top') return new THREE.Vector3(cx, wb.max[1], cz);
+        if (anchor === 'bottom') return new THREE.Vector3(cx, wb.min[1], cz);
+        if (anchor === 'left') return new THREE.Vector3(wb.min[0], cy, cz);
+        if (anchor === 'right') return new THREE.Vector3(wb.max[0], cy, cz);
+        if (anchor === 'front') return new THREE.Vector3(cx, cy, wb.max[2]);
+        if (anchor === 'back') return new THREE.Vector3(cx, cy, wb.min[2]);
+        return new THREE.Vector3(cx, cy, cz);
+      };
+
+      const a = resolveWorldPoint(pointA);
+      const b = resolveWorldPoint(pointB);
+      const delta = b.clone().sub(a);
+      const len = Math.max(0.01, delta.length());
+      const dir = delta.lengthSq() > 1e-8 ? delta.clone().normalize() : new THREE.Vector3(0, 1, 0);
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+
+      const qWorld = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      let finalQuat = qWorld;
+      if (opts.parent) {
+        const rawPid = resolveId(opts.parent);
+        const pid = rawPid ? (findNode(rawPid)?.id ?? rawPid) : null;
+        const parentObj = pid ? host.getObject(pid) : undefined;
+        if (parentObj) {
+          parentObj.updateWorldMatrix(true, false);
+          const parentWorldQ = new THREE.Quaternion();
+          parentObj.getWorldQuaternion(parentWorldQ);
+          finalQuat = parentWorldQ.invert().multiply(qWorld);
+        }
+      }
+      const rotEuler = new THREE.Euler().setFromQuaternion(finalQuat, 'XYZ');
+
+      const isBox = opts.shape === 'box';
+      const r = typeof opts.radius === 'number' && opts.radius > 0 ? opts.radius : 0.03;
+      const geo = isBox
+        ? new THREE.BoxGeometry(
+            typeof opts.width === 'number' && opts.width > 0 ? opts.width : r * 2,
+            len,
+            typeof opts.depth === 'number' && opts.depth > 0 ? opts.depth : r * 2
+          )
+        : new THREE.CylinderGeometry(
+            typeof opts.radiusTop === 'number' && opts.radiusTop >= 0 ? opts.radiusTop : r,
+            typeof opts.radiusBottom === 'number' && opts.radiusBottom >= 0 ? opts.radiusBottom : r,
+            len,
+            typeof opts.radialSegments === 'number' && opts.radialSegments >= 3
+              ? Math.min(48, Math.round(opts.radialSegments))
+              : 14
+          );
+
+      const {
+        radius: _r,
+        radiusTop: _rt,
+        radiusBottom: _rb,
+        radialSegments: _rs,
+        shape: _sh,
+        width: _w,
+        depth: _d,
+        ...restOpts
+      } = opts;
+
+      return addCustomMesh(geo, {
+        name: restOpts.name || 'Connector',
+        ...restOpts,
+        worldPosition: [
+          Number(mid.x.toFixed(4)),
+          Number(mid.y.toFixed(4)),
+          Number(mid.z.toFixed(4)),
+        ],
+        rotation: [
+          Number(rotEuler.x.toFixed(4)),
+          Number(rotEuler.y.toFixed(4)),
+          Number(rotEuler.z.toFixed(4)),
+        ],
+        groundToFloor: false,
+        placeOnFloor: false,
+      });
     },
     group: createGroup,
     ungroup(groupTarget: string | ScriptNodeHandle) {
@@ -3176,6 +4251,323 @@ export function executeStudioScript(
         ),
       ];
     },
+    buildStack(
+      name: string,
+      items: Array<string | ScriptNodeHandle>,
+      opts: { gap?: number; position?: Vec3Tuple; placeOnFloor?: boolean; floorY?: number } = {}
+    ) {
+      const gap = typeof opts.gap === 'number' && Number.isFinite(opts.gap) ? opts.gap : 0;
+      const validIds: string[] = [];
+      for (const item of items) {
+        const raw = resolveId(item);
+        const nid = raw ? (findNode(raw)?.id ?? raw) : null;
+        if (nid && findNode(nid)) validIds.push(nid);
+      }
+      if (validIds.length === 0) return createGroup(name, [], { pivot: 'bottom' });
+      for (let i = 1; i < validIds.length; i++) {
+        makeHandle(validIds[i]).placeOnTopOf(validIds[i - 1], gap);
+      }
+      const grp = createGroup(name, validIds, { pivot: 'bottom' });
+      if (grp && Array.isArray(opts.position)) {
+        grp.setWorldPosition(opts.position[0], opts.position[1], opts.position[2]);
+      }
+      if (grp && opts.placeOnFloor !== false) {
+        grp.placeOnFloor(opts.floorY ?? 0);
+      }
+      return grp;
+    },
+    mirrorSymmetry(
+      target: string | ScriptNodeHandle,
+      axis: 'x' | 'z' = 'x',
+      opts: { center?: number; name?: string; parent?: string | ScriptNodeHandle } = {}
+    ) {
+      const raw = resolveId(target);
+      const srcNode = raw ? findNode(raw) : undefined;
+      const srcObj = srcNode ? host.getObject(srcNode.id) : undefined;
+      if (!srcNode || !srcObj) return null;
+      const center = typeof opts.center === 'number' && Number.isFinite(opts.center) ? opts.center : 0;
+      const autoName =
+        opts.name ||
+        (srcNode.name.includes('Kiri')
+          ? srcNode.name.replace('Kiri', 'Kanan')
+          : srcNode.name.includes('Kanan')
+            ? srcNode.name.replace('Kanan', 'Kiri')
+            : srcNode.name.includes('Left')
+              ? srcNode.name.replace('Left', 'Right')
+              : srcNode.name.includes('Right')
+                ? srcNode.name.replace('Right', 'Left')
+                : `${srcNode.name}_Mirror`);
+      const dup = duplicateById(srcNode.id, [0, 0, 0], autoName);
+      if (!dup) return null;
+      const dupNode = findNode(dup.id);
+      if (!dupNode) return dup;
+      const useLocal = Boolean(srcNode.parentId && !opts.parent);
+      if (useLocal) {
+        const p: Vec3Tuple = [...srcNode.position];
+        if (axis === 'x') p[0] = Number((2 * center - p[0]).toFixed(4));
+        else p[2] = Number((2 * center - p[2]).toFixed(4));
+        dup.setPosition(p[0], p[1], p[2]);
+      } else {
+        const wp = makeHandle(srcNode.id).getWorldPosition();
+        if (axis === 'x') wp[0] = Number((2 * center - wp[0]).toFixed(4));
+        else wp[2] = Number((2 * center - wp[2]).toFixed(4));
+        dup.setWorldPosition(wp[0], wp[1], wp[2]);
+      }
+      const r: Vec3Tuple = [...srcNode.rotation];
+      if (axis === 'x') {
+        dup.setRotation(r[0], Number((-r[1]).toFixed(4)), Number((-r[2]).toFixed(4)));
+      } else {
+        dup.setRotation(Number((-r[0]).toFixed(4)), Number((-r[1]).toFixed(4)), r[2]);
+      }
+      if (opts.parent) dup.setParent(opts.parent, true);
+      explicitlyPositionedIds.add(dup.id);
+      return dup;
+    },
+    attachHinge(
+      part: string | ScriptNodeHandle,
+      parent: string | ScriptNodeHandle,
+      side: 'top' | 'bottom' | 'left' | 'right' | 'front' | 'back',
+      opts: { axis?: 'x' | 'y' | 'z'; minDeg?: number; maxDeg?: number; gap?: number } = {}
+    ) {
+      const rawPart = resolveId(part);
+      const rawParent = resolveId(parent);
+      const partNode = rawPart ? findNode(rawPart) : undefined;
+      const parentNode = rawParent ? findNode(rawParent) : undefined;
+      if (!partNode || !parentNode || partNode.id === parentNode.id) return null;
+      const oppositeMap: Record<typeof side, typeof side> = {
+        top: 'bottom',
+        bottom: 'top',
+        left: 'right',
+        right: 'left',
+        front: 'back',
+        back: 'front',
+      };
+      const myAnchor = oppositeMap[side];
+      const h = makeHandle(partNode.id);
+      h.connectTo(parentNode.id, myAnchor, side, opts.gap ?? 0);
+      h.shiftPivot(myAnchor);
+      h.setParent(parentNode.id, true);
+      const defaultAxis: 'x' | 'y' | 'z' =
+        side === 'left' || side === 'right' ? 'y' : 'x';
+      const ax = opts.axis ?? defaultAxis;
+      const minR = ((opts.minDeg ?? -90) * Math.PI) / 180;
+      const maxR = ((opts.maxDeg ?? 90) * Math.PI) / 180;
+      h.setJointLimits({
+        min: [ax === 'x' ? minR : -0.1, ax === 'y' ? minR : -0.1, ax === 'z' ? minR : -0.1],
+        max: [ax === 'x' ? maxR : 0.1, ax === 'y' ? maxR : 0.1, ax === 'z' ? maxR : 0.1],
+      });
+      return h;
+    },
+    autoHeal(opts: { resolveOverlaps?: boolean; silent?: boolean } = {}) {
+      const actions: string[] = [];
+      const initialIssues = [
+        ...runSpatialIntegrityDiagnostics(workingNodes, (id) => host.getObject(id)),
+        ...runAnimationSanityDiagnostics(workingNodes, currentDuration, (id) =>
+          host.getObject(id)
+        ),
+      ].filter((i) => i.severity === 'warn');
+
+      const seenFix = new Set<string>();
+      for (const issue of initialIssues) {
+        const nid = issue.nodeId;
+        if (!nid) continue;
+        const fixKey = `${issue.code}:${nid}`;
+        if (seenFix.has(fixKey)) continue;
+        seenFix.add(fixKey);
+
+        const node = findNode(nid);
+        const obj = host.getObject(nid);
+        if (!node || !obj) continue;
+
+        if (issue.code === 'floating_root' || issue.code === 'sunk_below_floor') {
+          if (node.parentId) continue;
+          const wb = computeObjectWorldBounds(obj);
+          if (!wb.hasGeometry) continue;
+          // Jangan angkat pelat lantai lebar yang permukaan atasnya memang sengaja rata di Y = 0
+          if (
+            issue.code === 'sunk_below_floor' &&
+            Math.abs(wb.max[1]) <= 0.035 &&
+            wb.size[1] <= 0.3 &&
+            Math.max(wb.size[0], wb.size[2]) >= 2.0
+          ) {
+            continue;
+          }
+          let deltaY = -wb.min[1];
+          const posKfs = node.keyframes.filter((k) => Array.isArray(k.position));
+          if (issue.code === 'sunk_below_floor' && posKfs.length > 0) {
+            const baseOffsetY = wb.min[1] - wb.worldPosition[1];
+            let lowest = wb.min[1];
+            for (const kf of posKfs) {
+              const cand = kf.position![1] + baseOffsetY;
+              if (cand < lowest) lowest = cand;
+            }
+            deltaY = lowest < 0 ? -lowest : 0;
+          }
+          if (Math.abs(deltaY) >= 0.02 && Math.abs(deltaY) <= 12) {
+            const nextPos = translateObjectByWorldDelta(obj, [0, deltaY, 0]);
+            node.position = nextPos;
+            for (const kf of posKfs) {
+              kf.position = [
+                kf.position![0],
+                Number((kf.position![1] + deltaY).toFixed(4)),
+                kf.position![2],
+              ];
+            }
+            actions.push(`Rapatkan "${node.name}" ke lantai Y=0`);
+          }
+        } else if (issue.code === 'animation_backwards_facing') {
+          makeHandle(node.id).autoAlignFacingToPath();
+          actions.push(`Arahkan "${node.name}" searah jalur gerak`);
+        } else if (issue.code === 'inverted_hand_prop') {
+          if (node.parentId && (node.parentSocket === 'handR' || node.parentSocket === 'handL')) {
+            const side = node.parentSocket === 'handL' ? 'left' : 'right';
+            makeHandle(node.id).attachToHand(node.parentId, side, 'tool_down');
+            actions.push(`Balik & rapikan genggaman "${node.name}"`);
+          }
+        } else if (issue.code === 'detached_child' && node.parentId) {
+          const parentNode = findNode(node.parentId);
+          if (!parentNode) continue;
+          if (node.parentSocket === 'handR' || node.parentSocket === 'handL') {
+            const side = node.parentSocket === 'handL' ? 'left' : 'right';
+            const grip = parentNode.characterAction === 'work' ? 'tool_down' : 'upright';
+            makeHandle(node.id).attachToHand(parentNode.id, side, grip);
+            actions.push(`Tempelkan ulang "${node.name}" ke tangan`);
+          } else if (
+            node.parentSocket === 'head' ||
+            node.parentSocket === 'back' ||
+            node.parentSocket === 'chest' ||
+            node.parentSocket === 'top' ||
+            node.parentSocket === 'bottom'
+          ) {
+            makeHandle(node.id).attachToSocket(parentNode.id, node.parentSocket);
+            actions.push(`Rapatkan "${node.name}" ke socket ${node.parentSocket}`);
+          } else if (parentNode.kind === 'group') {
+            // Pull floating sub-part flush onto its nearest sibling inside the compact group
+            const cb = computeObjectWorldBounds(obj);
+            if (!cb.hasGeometry) continue;
+            const siblings = workingNodes.filter(
+              (s) =>
+                s.id !== node.id &&
+                s.parentId === parentNode.id &&
+                s.visible &&
+                s.kind !== 'camera' &&
+                s.kind !== 'light' &&
+                s.kind !== 'shape2d'
+            );
+            let bestDist = Infinity;
+            let bestDelta: Vec3Tuple | null = null;
+            for (const sib of siblings) {
+              const sibObj = host.getObject(sib.id);
+              if (!sibObj) continue;
+              const sb = computeObjectWorldBounds(sibObj);
+              if (!sb.hasGeometry) continue;
+              const dx = cb.max[0] < sb.min[0] ? sb.min[0] - cb.max[0] : cb.min[0] > sb.max[0] ? sb.max[0] - cb.min[0] : 0;
+              const dy = cb.max[1] < sb.min[1] ? sb.min[1] - cb.max[1] : cb.min[1] > sb.max[1] ? sb.max[1] - cb.min[1] : 0;
+              const dz = cb.max[2] < sb.min[2] ? sb.min[2] - cb.max[2] : cb.min[2] > sb.max[2] ? sb.max[2] - cb.min[2] : 0;
+              const d = Math.hypot(dx, dy, dz);
+              if (d > 0.025 && d < 0.45 && d < bestDist) {
+                bestDist = d;
+                bestDelta = [dx, dy, dz];
+              }
+            }
+            if (bestDelta) {
+              const nextPos = translateObjectByWorldDelta(obj, bestDelta);
+              node.position = nextPos;
+              actions.push(`Rapatkan celah "${node.name}" (${bestDist.toFixed(2)}m)`);
+            }
+          }
+        } else if (issue.code === 'center_pivot_hinge' && node.parentId) {
+          const parentObj = host.getObject(node.parentId);
+          const cb = computeObjectWorldBounds(obj);
+          if (parentObj && cb.hasGeometry) {
+            const pPos = new THREE.Vector3();
+            parentObj.updateWorldMatrix(true, false);
+            parentObj.getWorldPosition(pPos);
+            const candidates: Array<{ anchor: PivotAnchorMode; pt: [number, number, number] }> = [
+              { anchor: 'top', pt: [cb.center[0], cb.max[1], cb.center[2]] },
+              { anchor: 'bottom', pt: [cb.center[0], cb.min[1], cb.center[2]] },
+              { anchor: 'left', pt: [cb.min[0], cb.center[1], cb.center[2]] },
+              { anchor: 'right', pt: [cb.max[0], cb.center[1], cb.center[2]] },
+              { anchor: 'front', pt: [cb.center[0], cb.center[1], cb.max[2]] },
+              { anchor: 'back', pt: [cb.center[0], cb.center[1], cb.min[2]] },
+            ];
+            candidates.sort(
+              (u, w) =>
+                Math.hypot(u.pt[0] - pPos.x, u.pt[1] - pPos.y, u.pt[2] - pPos.z) -
+                Math.hypot(w.pt[0] - pPos.x, w.pt[1] - pPos.y, w.pt[2] - pPos.z)
+            );
+            makeHandle(node.id).shiftPivot(candidates[0].anchor);
+            actions.push(`Geser pivot engsel "${node.name}" ke ${candidates[0].anchor}`);
+          }
+        } else if (
+          issue.code === 'animation_twist_jump' ||
+          issue.code === 'animation_hinge_overrotate'
+        ) {
+          const rotKfs = node.keyframes
+            .filter((k) => Array.isArray(k.rotation))
+            .sort((a, b) => a.time - b.time);
+          const maxHingeRad = (150 * Math.PI) / 180;
+          let changed = false;
+          for (let i = 0; i < rotKfs.length; i++) {
+            const r: Vec3Tuple = [...rotKfs[i].rotation!];
+            if (i > 0 && issue.code === 'animation_twist_jump') {
+              const prev = rotKfs[i - 1].rotation!;
+              for (let ax = 0; ax < 3; ax++) {
+                let diff = r[ax] - prev[ax];
+                if (Math.abs(diff) > Math.PI) {
+                  diff -= Math.PI * 2 * Math.round(diff / (Math.PI * 2));
+                  r[ax] = Number((prev[ax] + diff).toFixed(4));
+                  changed = true;
+                }
+              }
+            }
+            if (issue.code === 'animation_hinge_overrotate') {
+              for (let ax = 0; ax < 3; ax++) {
+                if (Math.abs(r[ax]) > maxHingeRad) {
+                  r[ax] = Number((Math.sign(r[ax]) * maxHingeRad).toFixed(4));
+                  changed = true;
+                }
+              }
+            }
+            rotKfs[i].rotation = r;
+          }
+          if (changed) actions.push(`Haluskan sudut rotasi "${node.name}"`);
+        }
+      }
+
+      if (
+        opts.resolveOverlaps === true &&
+        initialIssues.some((i) => i.code === 'overlapping_objects')
+      ) {
+        const res = resolveSceneOverlaps(workingNodes, (id) => host.getObject(id), {
+          minGap: 0.35,
+          maxIterations: 4,
+          protectedNodeIds: explicitlyPositionedIds,
+        });
+        if (res.movedCount > 0) {
+          actions.push(`Pisahkan ${res.movedCount} objek tumpang-tindih`);
+        }
+      }
+
+      const remainingWarnings = [
+        ...runSpatialIntegrityDiagnostics(workingNodes, (id) => host.getObject(id)),
+        ...runAnimationSanityDiagnostics(workingNodes, currentDuration, (id) =>
+          host.getObject(id)
+        ),
+      ].filter((i) => i.severity === 'warn');
+
+      if (!opts.silent && actions.length > 0) {
+        pushLog('success', [`Auto-Heal: ${actions.length} perbaikan (${actions.join('; ')})`]);
+      } else if (!opts.silent && remainingWarnings.length === 0) {
+        pushLog('info', ['Auto-Heal: Scene sudah rapi, tidak ada masalah spasial.']);
+      }
+
+      return {
+        fixedCount: actions.length,
+        actions,
+        remainingWarnings,
+      };
+    },
     deg(degrees: number) {
       return (degrees * Math.PI) / 180;
     },
@@ -3343,6 +4735,11 @@ export function executeStudioScript(
       `Selesai dalam ${durationMs} ms (+${createdCount} dibuat, -${removedCount} dihapus, total ${workingNodes.length} objek).`,
     ]);
 
+    const diagnostics: ScriptDiagnosticSummary[] = [
+      ...runSpatialIntegrityDiagnostics(workingNodes, (id) => host.getObject(id)),
+      ...runAnimationSanityDiagnostics(workingNodes, currentDuration, (id) => host.getObject(id)),
+    ].slice(0, 12);
+
     return {
       ok: true,
       durationMs,
@@ -3352,6 +4749,7 @@ export function executeStudioScript(
       totalNodes: workingNodes.length,
       calledResolveOverlaps,
       protectedNodeIds: Array.from(explicitlyPositionedIds),
+      diagnostics,
     };
   } catch (err: unknown) {
     // Commit any partial valid mutations? Better to still sync workingNodes so scene & state never diverge

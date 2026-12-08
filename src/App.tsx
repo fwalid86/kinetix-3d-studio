@@ -16,6 +16,7 @@ import {
   Maximize2,
   Mic,
   Monitor,
+  Package,
   Save,
   Smartphone,
   Sparkles,
@@ -245,6 +246,8 @@ import {
   decodeAudioDataUrl,
   generateTtsAudio,
 } from './engine/audioSubtitleEngine';
+import { GlbLibraryModal } from './components/GlbLibraryModal';
+import { UserGlbAssetRecord, fetchGlbLibrary } from './engine/glbLibraryClient';
 import {
   AiActionScope,
   AiChatMessage,
@@ -265,7 +268,6 @@ import {
   compressViewportSnapshotDataUrl,
   formatAiModelLabel,
   loadAiModelPreference,
-  requestAiScenePlan,
   requestAiScenePlanWithMeta,
   sanitizeCharacterAction,
   sanitizeEnvironment,
@@ -583,7 +585,10 @@ export default function App() {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiLoadingPhase, setAiLoadingPhase] = useState<'generating' | 'verifying'>('generating');
+  const [aiRepairStatus, setAiRepairStatus] = useState<string | null>(null);
   const [aiVisualQaEnabled, setAiVisualQaEnabled] = useState(true);
+  const [aiPlanFirstEnabled, setAiPlanFirstEnabled] = useState(true);
+  const [aiSearchRefEnabled, setAiSearchRefEnabled] = useState(false);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
   const [aiActionScope, setAiActionScope] = useState<AiActionScope>('auto');
   const [aiGenerationStyle, setAiGenerationStyle] = useState<AiGenerationStyle>('auto');
@@ -592,7 +597,11 @@ export default function App() {
   );
   const [audioPanelOpen, setAudioPanelOpen] = useState(false);
   const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
+  const audioClipsRef = useRef<AudioClip[]>([]);
+  audioClipsRef.current = audioClips;
   const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
+  const subtitlesRef = useRef<SubtitleCue[]>([]);
+  subtitlesRef.current = subtitles;
   const [subtitleConfig, setSubtitleConfig] = useState<SubtitleConfig>(() => ({
     ...DEFAULT_SUBTITLE_CONFIG,
   }));
@@ -601,6 +610,9 @@ export default function App() {
   }));
   effectsConfigHistoryRef.current = effectsConfig;
   const [storyboardOpen, setStoryboardOpen] = useState(false);
+  const [glbLibraryOpen, setGlbLibraryOpen] = useState(false);
+  const [glbLibraryItems, setGlbLibraryItems] = useState<UserGlbAssetRecord[]>([]);
+  const [glbLibraryLoading, setGlbLibraryLoading] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
   const [uvEditorOpen, setUvEditorOpen] = useState(false);
   const [activeWorkspace, setActiveWorkspace] = useState<BlenderWorkspaceId>('layout');
@@ -948,11 +960,19 @@ export default function App() {
             );
           }
           if (res.clips.length > 0) {
-            vp.setObjectAnimations(nodeId, res.clips);
+            const existingMeta = nodesRef.current.find((n) => n.id === nodeId);
+            vp.setObjectAnimations(nodeId, res.clips, {
+              clipName: existingMeta?.activeClip,
+              speed: existingMeta?.animationSpeed,
+            });
             setNodes((prev) =>
               prev.map((n) =>
                 n.id === nodeId
-                  ? { ...n, animationClips: res.clips.map((c) => c.name || 'Animasi') }
+                  ? {
+                      ...n,
+                      animationClips: res.clips.map((c) => c.name || 'Animasi'),
+                      activeClip: n.activeClip || res.clips[0]?.name || 'Animasi',
+                    }
                   : n
               )
             );
@@ -1993,6 +2013,45 @@ export default function App() {
           onStateTrack?.subtitlesCleared?.();
           setSubtitles([]);
         },
+        loadGlbModel: (nodeId, url, opts) => {
+          const maxDim =
+            typeof opts?.maxDim === 'number' && Number.isFinite(opts.maxDim)
+              ? Math.max(0.1, Math.min(50, opts.maxDim))
+              : 2.2;
+          void importThreeAssetFromUrl(url, { targetMaxDim: maxDim })
+            .then((res) => {
+              const liveVp = viewportRef.current;
+              if (!liveVp) return;
+              const hostObj = liveVp.getObject(nodeId);
+              if (!hostObj) return;
+              hostObj.add(res.object);
+              if (res.clips.length > 0) {
+                liveVp.setObjectAnimations(nodeId, res.clips, {
+                  clipName: opts?.clip,
+                  speed: opts?.speed,
+                  loop: opts?.loop,
+                });
+                const wanted = opts?.clip?.trim().toLowerCase();
+                const matchedClip =
+                  (wanted
+                    ? res.clips.find((c) => (c.name || '').trim().toLowerCase() === wanted) ??
+                      res.clips.find((c) => (c.name || '').trim().toLowerCase().includes(wanted))
+                    : undefined) ?? res.clips[0];
+                const clipNames = res.clips.map((c) => c.name || 'Animasi');
+                const activeClipName = matchedClip?.name || clipNames[0];
+                nodesRef.current = nodesRef.current.map((n) =>
+                  n.id === nodeId
+                    ? { ...n, animationClips: clipNames, activeClip: activeClipName }
+                    : n
+                );
+                setNodes(nodesRef.current);
+              }
+              liveVp.requestRender();
+            })
+            .catch((err) => {
+              console.warn('[Script GLB Load Error]', url, err);
+            });
+        },
         capturePng: () => vp.takePngSnapshot(),
         openVideoExport: () => setExportOpen(true),
         requestRender: () => vp.requestRender(),
@@ -2002,9 +2061,25 @@ export default function App() {
   );
 
   const applyAiScenePlan = useCallback(
-    (plan: AiScenePlan, scope: AiActionScope = 'auto'): string => {
+    (
+      plan: AiScenePlan,
+      scope: AiActionScope = 'auto',
+      options?: {
+        preserveAudio?: boolean;
+        preserveSubtitles?: boolean;
+        preserveProjectTitle?: boolean;
+        seedAudioClips?: AudioClip[];
+        seedSubtitles?: SubtitleCue[];
+      }
+    ): string => {
       const vp = viewportRef.current;
       if (!vp || plan.mode === 'chat_only') return '';
+
+      const keepAudio = Boolean(options?.preserveAudio);
+      const keepSubtitles = Boolean(options?.preserveSubtitles);
+      const keepProjectMeta = Boolean(options?.preserveProjectTitle);
+      const baseAudioForPreserve = options?.seedAudioClips ?? audioClipsRef.current;
+      const baseSubsForPreserve = options?.seedSubtitles ?? subtitlesRef.current;
 
       const nextDuration =
         typeof plan.duration === 'number' && Number.isFinite(plan.duration)
@@ -2150,7 +2225,7 @@ export default function App() {
         }
 
         let nextSubtitles = [...opts.subtitlesTarget];
-        if (Array.isArray(plan.subtitles) && plan.subtitles.length > 0) {
+        if (!keepSubtitles && Array.isArray(plan.subtitles) && plan.subtitles.length > 0) {
           const addedCues: SubtitleCue[] = plan.subtitles
             .filter((s) => s && typeof s.text === 'string' && s.text.trim())
             .map((s) => {
@@ -2168,6 +2243,7 @@ export default function App() {
               (a, b) => a.startTime - b.startTime
             );
             nextSubConfig = { ...nextSubConfig, enabled: true };
+            subtitlesRef.current = nextSubtitles;
             setSubtitles(nextSubtitles);
             setSubtitleConfig(nextSubConfig);
           }
@@ -2271,11 +2347,20 @@ export default function App() {
         if (isReplace) {
           nodesRef.current.forEach((n) => cacheObjectForUndo(n.id));
           vp.clearScene();
-          setAudioClips([]);
-          setSubtitles([]);
+          if (!keepAudio) {
+            audioClipsRef.current = [];
+            setAudioClips([]);
+          }
+          if (!keepSubtitles) {
+            subtitlesRef.current = [];
+            setSubtitles([]);
+          }
         } else {
           // Never wipe existing objects when modifying/adding to current project
           codeToRun = codeToRun.replace(/\b(?:kx|kinetix)\.clear\s*\(\s*\)\s*;?/g, '');
+        }
+        if (keepSubtitles) {
+          codeToRun = codeToRun.replace(/\b(?:kx|kinetix)\.clearSubtitles\s*\(\s*\)\s*;?/g, '');
         }
 
         let scriptNodes: SceneNodeMeta[] = isReplace ? [] : [...baseNodesAfterDelete];
@@ -2291,8 +2376,10 @@ export default function App() {
         let scriptPreview: ScreenPreviewId = sanitizeScreenPreview(plan.screenPreview) ?? screenPreview;
         let scriptEffects: SceneEffectsConfig = effectsConfig;
         let scriptCompositing: CompositingConfig = compositingConfigRef.current;
-        let scriptAudioClips: AudioClip[] = isReplace ? [] : [...audioClips];
-        let scriptSubtitles: SubtitleCue[] = isReplace ? [] : [...subtitles];
+        let scriptAudioClips: AudioClip[] =
+          isReplace && !keepAudio ? [] : [...baseAudioForPreserve];
+        let scriptSubtitles: SubtitleCue[] =
+          isReplace && !keepSubtitles ? [] : [...baseSubsForPreserve];
         let scriptSubConfig = subtitleConfig;
         let scriptShowGrid = showGrid;
 
@@ -2489,15 +2576,23 @@ export default function App() {
           }
 
           const isForkingSample = !isReplace && activeSampleId !== 'custom_project';
-          const resolvedProjectId = isReplace || isForkingSample ? makeId('proj') : currentProjectId;
-          const resolvedTitle = isReplace
+          const resolvedProjectId = keepProjectMeta
+            ? currentProjectId
+            : isReplace || isForkingSample
+            ? makeId('proj')
+            : currentProjectId;
+          const resolvedTitle = keepProjectMeta
+            ? currentProjectTitle
+            : isReplace
             ? plan.projectTitle?.trim() || 'Scene AI Studio'
             : plan.projectTitle?.trim() ||
               (isForkingSample ? `${currentProjectTitle} (AI)` : currentProjectTitle);
 
           setActiveSampleId('custom_project');
-          setCurrentProjectId(resolvedProjectId);
-          setCurrentProjectTitle(resolvedTitle);
+          if (!keepProjectMeta) {
+            setCurrentProjectId(resolvedProjectId);
+            setCurrentProjectTitle(resolvedTitle);
+          }
           vp.requestRender();
 
           let autoSaved = false;
@@ -2567,8 +2662,14 @@ export default function App() {
       if (isReplace) {
         nodesRef.current.forEach((n) => cacheObjectForUndo(n.id));
         vp.clearScene();
-        setAudioClips([]);
-        setSubtitles([]);
+        if (!keepAudio) {
+          audioClipsRef.current = [];
+          setAudioClips([]);
+        }
+        if (!keepSubtitles) {
+          subtitlesRef.current = [];
+          setSubtitles([]);
+        }
       }
 
       const deletedCount = preDeletedIds.length;
@@ -3693,15 +3794,23 @@ export default function App() {
       if (nextPreview) setScreenPreview(nextPreview);
 
       const isForkingSample = !isReplace && activeSampleId !== 'custom_project';
-      const resolvedProjectId = isReplace || isForkingSample ? makeId('proj') : currentProjectId;
-      const resolvedTitle = isReplace
+      const resolvedProjectId = keepProjectMeta
+        ? currentProjectId
+        : isReplace || isForkingSample
+        ? makeId('proj')
+        : currentProjectId;
+      const resolvedTitle = keepProjectMeta
+        ? currentProjectTitle
+        : isReplace
         ? plan.projectTitle?.trim() || 'Scene AI Studio'
         : plan.projectTitle?.trim() ||
           (isForkingSample ? `${currentProjectTitle} (AI)` : currentProjectTitle);
 
       setActiveSampleId('custom_project');
-      setCurrentProjectId(resolvedProjectId);
-      setCurrentProjectTitle(resolvedTitle);
+      if (!keepProjectMeta) {
+        setCurrentProjectId(resolvedProjectId);
+        setCurrentProjectTitle(resolvedTitle);
+      }
 
       if (isReplace) {
         setCurrentTime(0);
@@ -3785,9 +3894,9 @@ export default function App() {
         selectedNodeId: nextSelId,
         effectsTarget: effectsConfig,
         compositingTarget: compositingConfigRef.current,
-        subtitlesTarget: isReplace ? [] : subtitles,
+        subtitlesTarget: isReplace && !keepSubtitles ? [] : [...baseSubsForPreserve],
         subConfigTarget: subtitleConfig,
-        audioClipsTarget: isReplace ? [] : audioClips,
+        audioClipsTarget: isReplace && !keepAudio ? [] : [...baseAudioForPreserve],
       });
 
       vp.requestRender();
@@ -3934,6 +4043,7 @@ export default function App() {
       try {
         let preViewportImg: AiViewportImagePayload | undefined;
         if (
+          effectiveScope !== 'new_project' &&
           aiVisualQaEnabled &&
           effectiveModelPref !== 'free_alt' &&
           nodesRef.current.length > 0 &&
@@ -3972,10 +4082,25 @@ export default function App() {
           effectiveScope,
           effectiveStyle,
           preViewportImg,
-          effectiveModelPref
+          effectiveModelPref,
+          aiPlanFirstEnabled,
+          aiSearchRefEnabled
         );
         const plan = planRes.plan;
         let summary = applyAiScenePlan(plan, effectiveScope);
+        if (plan.mode !== 'chat_only' && viewportRef.current) {
+          try {
+            const healHost = buildStudioScriptHost({
+              vp: viewportRef.current,
+              initialNodes: nodesRef.current,
+              selectedIds: selectedIdsRef.current,
+              cacheDeleted: cacheObjectForUndo,
+            });
+            executeStudioScript('kx.autoHeal({ silent: true });', healHost);
+          } catch {
+            // Non-blocking deterministic cleanup pass
+          }
+        }
         if (Array.isArray(plan.ttsVoiceovers) && plan.ttsVoiceovers.length > 0) {
           void enqueueAiTtsVoiceovers(plan.ttsVoiceovers);
         }
@@ -3987,78 +4112,154 @@ export default function App() {
             planRes.modelUsed!.startsWith('cerebras:') ||
             planRes.modelUsed!.startsWith('openrouter:'));
 
-        if (
-          aiVisualQaEnabled &&
-          plan.mode !== 'chat_only' &&
-          viewportRef.current &&
-          effectiveModelPref !== 'free_alt' &&
-          !isExternalFreeUsed
-        ) {
-          await new Promise<void>((resolve) =>
-            window.requestAnimationFrame(() =>
-              window.requestAnimationFrame(() => window.setTimeout(resolve, 80))
-            )
-          );
+        const isFreeTierRun = effectiveModelPref === 'free_alt' || isExternalFreeUsed;
+
+        const repairNotes: string[] = [];
+        if (aiVisualQaEnabled && plan.mode !== 'chat_only' && viewportRef.current) {
           const activeDurForQa =
             typeof plan.duration === 'number' && Number.isFinite(plan.duration)
               ? Math.max(1, Math.min(180, plan.duration))
               : duration;
-          const diagnostics = [
-            ...runSpatialIntegrityDiagnostics(nodesRef.current, (id) =>
-              viewportRef.current?.getObject(id)
-            ),
-            ...runAnimationSanityDiagnostics(nodesRef.current, activeDurForQa, (id) =>
-              viewportRef.current?.getObject(id)
-            ),
-          ].slice(0, 12);
-          const shouldVerify =
-            Boolean(plan.scriptCode?.trim()) ||
-            (plan.spawnObjects?.length ?? 0) >= 1 ||
-            (plan.updateObjects?.length ?? 0) >= 1 ||
-            diagnostics.some((d) => d.severity === 'warn');
+          const maxRepairRounds = isFreeTierRun ? 1 : 2;
+          const qaLabel = isFreeTierRun ? 'Subagent QA' : 'Subagent Visual QA';
+          let currentScriptForQa =
+            typeof plan.scriptCode === 'string' ? plan.scriptCode : undefined;
+          let appliedFixCount = 0;
 
-          if (shouldVerify) {
+          for (let round = 1; round <= maxRepairRounds; round++) {
+            if (!viewportRef.current) break;
+            await new Promise<void>((resolve) =>
+              window.requestAnimationFrame(() =>
+                window.requestAnimationFrame(() => window.setTimeout(resolve, 80))
+              )
+            );
+            const diagnostics = [
+              ...runSpatialIntegrityDiagnostics(nodesRef.current, (id) =>
+                viewportRef.current?.getObject(id)
+              ),
+              ...runAnimationSanityDiagnostics(nodesRef.current, activeDurForQa, (id) =>
+                viewportRef.current?.getObject(id)
+              ),
+            ].slice(0, 12);
+            const hasDiagnosticWarn = diagnostics.some((d) => d.severity === 'warn');
+            const shouldVerifyThisRound =
+              round === 1
+                ? isFreeTierRun
+                  ? hasDiagnosticWarn
+                  : Boolean(plan.scriptCode?.trim()) ||
+                    (plan.spawnObjects?.length ?? 0) >= 1 ||
+                    (plan.updateObjects?.length ?? 0) >= 1 ||
+                    hasDiagnosticWarn
+                : appliedFixCount > 0;
+
+            if (!shouldVerifyThisRound) break;
+
             setAiLoadingPhase('verifying');
-            const postRawSnap = await viewportRef.current.captureCompositedDataUrl();
-            const postViewportImg = await compressViewportSnapshotDataUrl(postRawSnap, 960, 0.76);
-            const postCtx = buildAiProjectSceneContext({
-              projectTitle: currentProjectTitle,
-              duration,
-              currentTime,
-              environmentPreset,
-              screenPreview,
-              cameraViewMode,
-              activeWorkspace,
-              studioMode,
-              editSubMode,
-              transformMode,
-              compositingEnabled: compositingConfig.enabled,
-              cursor3D,
-              selectedId: selectedIdRef.current,
-              selectedIds: selectedIdsRef.current,
-              nodes: nodesRef.current,
-              getObject: (id) => viewportRef.current?.getObject(id),
-              sceneRoot: viewportRef.current.getAllSceneGroup(),
-              storyboardScenes,
-              activeStoryboardSceneId,
-            });
-            const verifyRes = await verifyAiScenePlan({
-              prompt,
-              sceneContext: postCtx,
-              viewportImage: postViewportImg,
-              diagnostics,
-              previousScriptCode: typeof plan.scriptCode === 'string' ? plan.scriptCode : undefined,
-            });
-            if (!verifyRes.ok && verifyRes.fixPlan) {
-              const fixScope: AiActionScope =
-                verifyRes.fixPlan.mode === 'replace_scene' ? 'new_project' : 'current_project';
-              const fixSummary = applyAiScenePlan(verifyRes.fixPlan, fixScope);
-              summary = [summary, fixSummary, 'Visual QA diperbaiki']
-                .filter(Boolean)
-                .join(' · ');
-            } else {
-              summary = [summary, 'Visual QA OK'].filter(Boolean).join(' · ');
+            setAiRepairStatus(
+              round === 1
+                ? `Subagent memeriksa hasil render (putaran 1/${maxRepairRounds})...`
+                : `Subagent memverifikasi perbaikan (putaran ${round}/${maxRepairRounds})...`
+            );
+            try {
+              const postViewportImg = isFreeTierRun
+                ? undefined
+                : await compressViewportSnapshotDataUrl(
+                    await viewportRef.current.captureCompositedDataUrl(),
+                    960,
+                    0.76
+                  );
+              const extraViewportImages: AiViewportImagePayload[] = [];
+              if (!isFreeTierRun) {
+                const altRaw = await viewportRef.current
+                  .captureDiagnosticAngleDataUrl('side_alt')
+                  .catch(() => null);
+                if (altRaw) {
+                  const altImg = await compressViewportSnapshotDataUrl(altRaw, 720, 0.68);
+                  if (altImg) extraViewportImages.push(altImg);
+                }
+              }
+              const postCtx = buildAiProjectSceneContext({
+                projectTitle: currentProjectTitle,
+                duration,
+                currentTime,
+                environmentPreset,
+                screenPreview,
+                cameraViewMode,
+                activeWorkspace,
+                studioMode,
+                editSubMode,
+                transformMode,
+                compositingEnabled: compositingConfig.enabled,
+                cursor3D,
+                selectedId: selectedIdRef.current,
+                selectedIds: selectedIdsRef.current,
+                nodes: nodesRef.current,
+                getObject: (id) => viewportRef.current?.getObject(id),
+                sceneRoot: viewportRef.current.getAllSceneGroup(),
+                storyboardScenes,
+                activeStoryboardSceneId,
+              });
+              const verifyRes = await verifyAiScenePlan({
+                prompt,
+                sceneContext: postCtx,
+                ...(postViewportImg ? { viewportImage: postViewportImg } : {}),
+                ...(extraViewportImages.length > 0 ? { extraViewportImages } : {}),
+                diagnostics,
+                previousScriptCode: currentScriptForQa,
+                repairRound: round,
+                previousIssues: repairNotes.length > 0 ? repairNotes : undefined,
+                ...(isFreeTierRun ? { preferFreeModel: true } : {}),
+              });
+              if (!verifyRes.ok && verifyRes.fixPlan) {
+                setAiRepairStatus(
+                  `Subagent menerapkan perbaikan otomatis (putaran ${round}/${maxRepairRounds})...`
+                );
+                const fixScope: AiActionScope =
+                  verifyRes.fixPlan.mode === 'replace_scene' ? 'new_project' : 'current_project';
+                applyAiScenePlan(verifyRes.fixPlan, fixScope);
+                if (viewportRef.current) {
+                  try {
+                    const postHealHost = buildStudioScriptHost({
+                      vp: viewportRef.current,
+                      initialNodes: nodesRef.current,
+                      selectedIds: selectedIdsRef.current,
+                      cacheDeleted: cacheObjectForUndo,
+                    });
+                    executeStudioScript('kx.autoHeal({ silent: true });', postHealHost);
+                  } catch {
+                    // Non-blocking cleanup
+                  }
+                }
+                if (typeof verifyRes.fixPlan.scriptCode === 'string' && verifyRes.fixPlan.scriptCode.trim()) {
+                  currentScriptForQa = verifyRes.fixPlan.scriptCode;
+                }
+                appliedFixCount += 1;
+                const noteText =
+                  verifyRes.issueSummary?.trim() ||
+                  verifyRes.fixPlan.reply?.trim() ||
+                  'Posisi/proporsi dirapikan otomatis';
+                repairNotes.push(`Putaran ${round}: ${noteText}`);
+              } else {
+                summary = [
+                  summary,
+                  appliedFixCount > 0
+                    ? `${qaLabel} diperbaiki ${appliedFixCount}× · OK`
+                    : `${qaLabel} OK`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                break;
+              }
+            } catch (qaErr) {
+              console.warn(`[AI Director Subagent R${round}] Dilewati:`, qaErr);
+              break;
             }
+          }
+
+          if (appliedFixCount > 0 && !summary.includes('Subagent')) {
+            summary = [summary, `${qaLabel} diperbaiki ${appliedFixCount}×`]
+              .filter(Boolean)
+              .join(' · ');
           }
         }
 
@@ -4071,6 +4272,9 @@ export default function App() {
             summary: summary || undefined,
             modelUsed: planRes.modelUsed,
             usedFallback: planRes.usedFallback,
+            referenceSources: planRes.referenceSources,
+            repairNotes: repairNotes.length > 0 ? repairNotes : undefined,
+            sourcePrompt: plan.mode !== 'chat_only' ? prompt : undefined,
             timestamp: Date.now(),
           },
         ]);
@@ -4105,6 +4309,7 @@ export default function App() {
       } finally {
         setAiLoading(false);
         setAiLoadingPhase('generating');
+        setAiRepairStatus(null);
       }
     },
     [
@@ -4115,6 +4320,8 @@ export default function App() {
       aiMessages,
       aiModelPreference,
       aiVisualQaEnabled,
+      aiPlanFirstEnabled,
+      aiSearchRefEnabled,
       applyAiScenePlan,
       cameraViewMode,
       compositingConfig.enabled,
@@ -4124,6 +4331,146 @@ export default function App() {
       duration,
       editSubMode,
       enqueueAiTtsVoiceovers,
+      environmentPreset,
+      screenPreview,
+      showToast,
+      storyboardScenes,
+      studioMode,
+      transformMode,
+    ]
+  );
+
+  const handleManualSubagentRepair = useCallback(
+    async (messageId: string, sourcePrompt: string, priorNotes: string[] = []) => {
+      if (!viewportRef.current || aiLoading) return;
+      setAiLoading(true);
+      setAiLoadingPhase('verifying');
+      const nextRound = priorNotes.length + 1;
+      setAiRepairStatus(`Subagent memeriksa & memperbaiki ulang (putaran ${nextRound})...`);
+      try {
+        const isFreePref = aiModelPreference === 'free_alt';
+        const diagnostics = [
+          ...runSpatialIntegrityDiagnostics(nodesRef.current, (id) =>
+            viewportRef.current?.getObject(id)
+          ),
+          ...runAnimationSanityDiagnostics(nodesRef.current, duration, (id) =>
+            viewportRef.current?.getObject(id)
+          ),
+        ].slice(0, 12);
+
+        const postViewportImg = isFreePref
+          ? undefined
+          : await compressViewportSnapshotDataUrl(
+              await viewportRef.current.captureCompositedDataUrl(),
+              960,
+              0.76
+            );
+        const extraViewportImages: AiViewportImagePayload[] = [];
+        if (!isFreePref) {
+          const altRaw = await viewportRef.current
+            .captureDiagnosticAngleDataUrl('side_alt')
+            .catch(() => null);
+          if (altRaw) {
+            const altImg = await compressViewportSnapshotDataUrl(altRaw, 720, 0.68);
+            if (altImg) extraViewportImages.push(altImg);
+          }
+        }
+        const postCtx = buildAiProjectSceneContext({
+          projectTitle: currentProjectTitle,
+          duration,
+          currentTime,
+          environmentPreset,
+          screenPreview,
+          cameraViewMode,
+          activeWorkspace,
+          studioMode,
+          editSubMode,
+          transformMode,
+          compositingEnabled: compositingConfig.enabled,
+          cursor3D,
+          selectedId: selectedIdRef.current,
+          selectedIds: selectedIdsRef.current,
+          nodes: nodesRef.current,
+          getObject: (id) => viewportRef.current?.getObject(id),
+          sceneRoot: viewportRef.current.getAllSceneGroup(),
+          storyboardScenes,
+          activeStoryboardSceneId,
+        });
+
+        const verifyRes = await verifyAiScenePlan({
+          prompt: sourcePrompt,
+          sceneContext: postCtx,
+          ...(postViewportImg ? { viewportImage: postViewportImg } : {}),
+          ...(extraViewportImages.length > 0 ? { extraViewportImages } : {}),
+          diagnostics,
+          repairRound: nextRound,
+          previousIssues: priorNotes.length > 0 ? priorNotes : undefined,
+          ...(isFreePref ? { preferFreeModel: true } : {}),
+        });
+
+        if (!verifyRes.ok && verifyRes.fixPlan) {
+          const fixScope: AiActionScope =
+            verifyRes.fixPlan.mode === 'replace_scene' ? 'new_project' : 'current_project';
+          applyAiScenePlan(verifyRes.fixPlan, fixScope);
+          if (viewportRef.current) {
+            try {
+              const healHost = buildStudioScriptHost({
+                vp: viewportRef.current,
+                initialNodes: nodesRef.current,
+                selectedIds: selectedIdsRef.current,
+                cacheDeleted: cacheObjectForUndo,
+              });
+              executeStudioScript('kx.autoHeal({ silent: true });', healHost);
+            } catch {
+              // Non-blocking
+            }
+          }
+          const noteText =
+            verifyRes.issueSummary?.trim() ||
+            verifyRes.fixPlan.reply?.trim() ||
+            'Scene diperbaiki ulang oleh Subagent';
+          const nextNotes = [...priorNotes, `Putaran ${nextRound}: ${noteText}`];
+          setAiMessages((prev) =>
+            prev.map((m) =>
+              m.id === messageId
+                ? {
+                    ...m,
+                    repairNotes: nextNotes,
+                    summary: [
+                      m.summary?.replace(/\s*·\s*Subagent.*$/i, ''),
+                      `Subagent diperbaiki ${nextNotes.length}×`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
+                  }
+                : m
+            )
+          );
+          showToast(`Subagent QA: ${noteText}`);
+        } else {
+          showToast('Subagent QA: Tidak ditemukan cacat besar tambahan.');
+        }
+      } catch {
+        showToast('Subagent QA gagal memeriksa scene. Coba lagi.');
+      } finally {
+        setAiLoading(false);
+        setAiLoadingPhase('generating');
+        setAiRepairStatus(null);
+      }
+    },
+    [
+      activeStoryboardSceneId,
+      activeWorkspace,
+      aiLoading,
+      aiModelPreference,
+      applyAiScenePlan,
+      cameraViewMode,
+      compositingConfig.enabled,
+      currentProjectTitle,
+      currentTime,
+      cursor3D,
+      duration,
+      editSubMode,
       environmentPreset,
       screenPreview,
       showToast,
@@ -4287,8 +4634,12 @@ export default function App() {
       setShowGrid(rec.showGrid);
       setDuration(rec.duration || 6);
       setCurrentTime(0);
-      setAudioClips(Array.isArray(rec.audioClips) ? rec.audioClips : []);
-      setSubtitles(Array.isArray(rec.subtitles) ? rec.subtitles : []);
+      const nextLoadedAudio = Array.isArray(rec.audioClips) ? rec.audioClips : [];
+      const nextLoadedSubs = Array.isArray(rec.subtitles) ? rec.subtitles : [];
+      audioClipsRef.current = nextLoadedAudio;
+      subtitlesRef.current = nextLoadedSubs;
+      setAudioClips(nextLoadedAudio);
+      setSubtitles(nextLoadedSubs);
       setSubtitleConfig(
         rec.subtitleConfig
           ? { ...DEFAULT_SUBTITLE_CONFIG, ...rec.subtitleConfig }
@@ -4334,8 +4685,8 @@ export default function App() {
               effectsConfig: { ...effectsConfig },
               showGrid,
               nodes: serialized,
-              audioClips: [...audioClips],
-              subtitles: [...subtitles],
+              audioClips: [...audioClipsRef.current],
+              subtitles: [...subtitlesRef.current],
               subtitleConfig: { ...subtitleConfig },
               updatedAt: new Date().toISOString(),
             }
@@ -4481,23 +4832,50 @@ export default function App() {
     async (id: string) => {
       const synced = syncActiveStoryboardScene();
       const target = synced.find((s) => s.id === id);
-      if (!target || !target.visualPrompt.trim()) return;
+      const rawVisualPrompt = target?.visualPrompt.trim() ?? '';
+      if (!target || !rawVisualPrompt) return;
 
       setStoryboardPlayingAll(false);
       if (id !== activeStoryboardSceneId) {
         loadStoryboardSceneIntoViewport(target, false);
       }
 
-      const savedAudio = [...target.audioClips];
-      const savedSubs = [...target.subtitles];
+      const mergeClipsUnique = (primary: AudioClip[], secondary: AudioClip[]): AudioClip[] => {
+        const seen = new Set<string>();
+        const out: AudioClip[] = [];
+        for (const clip of [...primary, ...secondary]) {
+          if (!clip?.id || seen.has(clip.id)) continue;
+          seen.add(clip.id);
+          out.push(clip);
+        }
+        return out;
+      };
+
+      const savedAudio =
+        id === activeStoryboardSceneId
+          ? mergeClipsUnique(audioClipsRef.current, target.audioClips)
+          : [...target.audioClips];
+      const savedSubs =
+        id === activeStoryboardSceneId && subtitlesRef.current.length > 0
+          ? [...subtitlesRef.current]
+          : [...target.subtitles];
       const savedSubCfg = { ...target.subtitleConfig };
+
+      const maxAudioEnd = savedAudio.reduce(
+        (max, c) => Math.max(max, (Number(c.startTime) || 0) + (Number(c.duration) || 0)),
+        0
+      );
+      const minAudioDuration =
+        maxAudioEnd > 0 ? Math.min(60, Math.max(2, Math.ceil(maxAudioEnd + 0.4))) : 0;
+      const targetDuration = Math.max(target.duration || 6, minAudioDuration);
 
       setStoryboardBusySceneId(id);
       setStoryboardBusyAction('ai_3d');
       try {
+        // Isolate scene context strictly to THIS storyboard scene so other scenes never bleed in
         const ctx = buildAiProjectSceneContext({
           projectTitle: target.title,
-          duration: target.duration,
+          duration: targetDuration,
           currentTime: 0,
           environmentPreset: target.environmentPreset,
           screenPreview,
@@ -4505,61 +4883,175 @@ export default function App() {
           cursor3D: [0, 0, 0],
           selectedId: null,
           nodes: [],
-          storyboardScenes,
-          activeStoryboardSceneId: id,
         });
-        const fullPrompt = `${target.visualPrompt}\n\nDurasi target scene: ${target.duration} detik. Environment: ${target.environmentPreset}. Buat kamera dinamis (director_camera) dengan framing menarik.`;
-        const plan = await requestAiScenePlan(fullPrompt, ctx, [], 'new_project');
-        applyAiScenePlan(plan, 'new_project');
 
-        // Restore any voiceover & subtitles belonging to this storyboard scene
-        if (savedAudio.length > 0) setAudioClips(savedAudio);
-        if (savedSubs.length > 0) setSubtitles(savedSubs);
-        setSubtitleConfig(savedSubCfg);
+        const narrationNote = target.narrationScript.trim()
+          ? `\nCatatan timing narasi audio saja (JANGAN mengganti objek/adegan dari Prompt Visual 3D di atas): "${target.narrationScript.trim().slice(0, 220)}"`
+          : '';
+        const fullPrompt = [
+          `PROMPT VISUAL 3D WAJIB (bangun 100% sesuai instruksi ini — jangan mengganti topik, objek utama, aksi, atau latar):`,
+          rawVisualPrompt,
+          '',
+          `Spesifikasi teknis scene storyboard "${target.title}":`,
+          `- Durasi target: ${targetDuration} detik.`,
+          `- Environment default: ${target.environmentPreset} (boleh disesuaikan hanya jika Prompt Visual 3D secara eksplisit meminta suasana berbeda).`,
+          `- Wajib sertakan kamera dinamis (director_camera) dengan framing jelas menyorot subjek utama.`,
+          `- JANGAN membuat ttsVoiceovers atau subtitles baru (voiceover & subtitle scene ini dikelola terpisah di Storyboard).`,
+          narrationNote,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const planRes = await requestAiScenePlanWithMeta(
+          fullPrompt,
+          ctx,
+          [],
+          'new_project',
+          aiGenerationStyle,
+          undefined,
+          aiModelPreference,
+          aiPlanFirstEnabled,
+          aiSearchRefEnabled
+        );
+        const plan = planRes.plan;
+
+        applyAiScenePlan(plan, 'new_project', {
+          preserveAudio: savedAudio.length > 0,
+          preserveSubtitles: savedSubs.length > 0,
+          preserveProjectTitle: true,
+          seedAudioClips: savedAudio,
+          seedSubtitles: savedSubs,
+        });
+
+        if (plan.mode !== 'chat_only' && viewportRef.current) {
+          try {
+            const healHost = buildStudioScriptHost({
+              vp: viewportRef.current,
+              initialNodes: nodesRef.current,
+              selectedIds: selectedIdsRef.current,
+              cacheDeleted: () => {},
+            });
+            executeStudioScript('kx.autoHeal({ silent: true });', healHost);
+          } catch {
+            // Non-blocking deterministic cleanup pass
+          }
+        }
+
+        const planDur =
+          typeof plan.duration === 'number' && Number.isFinite(plan.duration)
+            ? Math.max(2, Math.min(60, Math.round(plan.duration)))
+            : targetDuration;
+        const resolvedDuration = Math.max(planDur, minAudioDuration);
+        setDuration(resolvedDuration);
+
+        const resolvedEnv: EnvironmentPreset =
+          sanitizeEnvironment(plan.environment) ?? target.environmentPreset;
+        const resolvedLighting: SceneLightingConfig = sanitizeEnvironment(plan.environment)
+          ? sanitizeLightingConfig(plan.lighting, resolvedEnv)
+          : plan.lighting && typeof plan.lighting === 'object'
+          ? sanitizeLightingConfig({ ...target.lightingConfig, ...plan.lighting }, resolvedEnv)
+          : target.lightingConfig;
+        const baseEffects: SceneEffectsConfig = target.effectsConfig
+          ? { ...DEFAULT_EFFECTS_CONFIG, ...target.effectsConfig }
+          : { ...DEFAULT_EFFECTS_CONFIG };
+        const resolvedEffects: SceneEffectsConfig =
+          plan.effects && typeof plan.effects === 'object'
+            ? { ...baseEffects, ...plan.effects }
+            : baseEffects;
+        const resolvedShowGrid =
+          typeof plan.showGrid === 'boolean' ? plan.showGrid : target.showGrid;
+        const hasDirectorCam = nodesRef.current.some((n) => n.kind === 'camera');
+        const resolvedCamMode: CameraViewMode =
+          plan.cameraViewMode === 'orbit'
+            ? 'orbit'
+            : hasDirectorCam
+            ? 'director'
+            : 'orbit';
+
+        // Always keep existing voiceover & subtitles intact and resync audio playback engine
+        if (savedAudio.length > 0) {
+          setAudioClips((prev) => {
+            const merged = mergeClipsUnique(savedAudio, prev);
+            audioClipsRef.current = merged;
+            return merged;
+          });
+          setAudioSyncEpoch((e) => e + 1);
+        }
+        if (savedSubs.length > 0) {
+          subtitlesRef.current = savedSubs;
+          setSubtitles(savedSubs);
+          setSubtitleConfig(savedSubCfg);
+        }
         setActiveStoryboardSceneId(id);
 
-        // Sync snapshot after state flush
+        // Sync snapshot after render flush using nodesRef (never nest setState inside setNodes)
         window.setTimeout(() => {
           const vp = viewportRef.current;
           if (!vp) return;
-          setNodes((latestNodes) => {
-            const ser = latestNodes.map((meta) => {
-              const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
-              const isBundledGlb =
-                meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry;
-              const needsParts =
-                !isBanner &&
-                !isBundledGlb &&
-                (meta.hasCustomGeometry ||
-                  meta.kind === 'custom_mesh' ||
-                  meta.kind === 'shape2d' ||
-                  meta.kind === 'imported');
-              const obj = vp.getObject(meta.id);
-              return {
-                meta,
-                serializedParts: needsParts && obj ? serializeObjectParts(obj) : undefined,
-              };
-            });
-            setStoryboardScenes((prev) =>
-              prev.map((sc) =>
-                sc.id === id
-                  ? {
-                      ...sc,
-                      nodes: ser,
-                      audioClips: savedAudio,
-                      subtitles: savedSubs,
-                      subtitleConfig: savedSubCfg,
-                      updatedAt: new Date().toISOString(),
-                    }
-                  : sc
-              )
-            );
-            return latestNodes;
+          const latestNodes = nodesRef.current;
+          const ser = latestNodes.map((meta) => {
+            const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
+            const isBundledGlb =
+              meta.kind === 'imported' &&
+              meta.assetKey.startsWith('/models/') &&
+              !meta.hasCustomGeometry;
+            const needsParts =
+              !isBanner &&
+              !isBundledGlb &&
+              (meta.hasCustomGeometry ||
+                meta.kind === 'custom_mesh' ||
+                meta.kind === 'shape2d' ||
+                meta.kind === 'imported');
+            const obj = vp.getObject(meta.id);
+            return {
+              meta,
+              serializedParts: needsParts && obj ? serializeObjectParts(obj) : undefined,
+            };
           });
+          setStoryboardScenes((prev) =>
+            prev.map((sc) => {
+              if (sc.id !== id) return sc;
+              const preservedAudio = mergeClipsUnique(
+                savedAudio,
+                mergeClipsUnique(sc.audioClips, audioClipsRef.current)
+              );
+              const preservedSubs =
+                savedSubs.length > 0
+                  ? savedSubs
+                  : sc.subtitles.length > 0
+                  ? sc.subtitles
+                  : subtitlesRef.current;
+              return {
+                ...sc,
+                duration: resolvedDuration,
+                cameraViewMode: resolvedCamMode,
+                environmentPreset: resolvedEnv,
+                lightingConfig: { ...resolvedLighting },
+                effectsConfig: { ...resolvedEffects },
+                showGrid: resolvedShowGrid,
+                nodes: ser,
+                audioClips: preservedAudio,
+                subtitles: [...preservedSubs],
+                subtitleConfig: { ...savedSubCfg },
+                updatedAt: new Date().toISOString(),
+              };
+            })
+          );
         }, 120);
 
         showToast(`Scene 3D "${target.title}" berhasil dibuat AI!`);
       } catch (err: unknown) {
+        // Restore voiceover & subtitles even if script execution failed mid-way
+        if (savedAudio.length > 0) {
+          audioClipsRef.current = savedAudio;
+          setAudioClips(savedAudio);
+          setAudioSyncEpoch((e) => e + 1);
+        }
+        if (savedSubs.length > 0) {
+          subtitlesRef.current = savedSubs;
+          setSubtitles(savedSubs);
+          setSubtitleConfig(savedSubCfg);
+        }
         const msg = err instanceof Error ? err.message : 'Gagal membuat scene 3D.';
         showToast(msg);
       } finally {
@@ -4569,7 +5061,12 @@ export default function App() {
     },
     [
       activeStoryboardSceneId,
+      aiGenerationStyle,
+      aiModelPreference,
+      aiPlanFirstEnabled,
+      aiSearchRefEnabled,
       applyAiScenePlan,
+      buildStudioScriptHost,
       loadStoryboardSceneIntoViewport,
       screenPreview,
       showToast,
@@ -4581,7 +5078,8 @@ export default function App() {
     async (id: string, voice: string) => {
       const synced = syncActiveStoryboardScene();
       const target = synced.find((s) => s.id === id);
-      if (!target || !target.narrationScript.trim()) return;
+      const narrationText = target?.narrationScript.trim() ?? '';
+      if (!target || !narrationText) return;
 
       setStoryboardPlayingAll(false);
       if (id !== activeStoryboardSceneId) {
@@ -4594,7 +5092,7 @@ export default function App() {
         const ttsRes = await generateTtsAudio({
           provider: 'edge_free',
           voice,
-          text: target.narrationScript.trim(),
+          text: narrationText,
           rate: 1.0,
         });
         const clipDur = Math.max(0.5, Number(ttsRes.duration.toFixed(2)));
@@ -4609,30 +5107,42 @@ export default function App() {
           muted: false,
           provider: 'edge_free',
           voiceName: ttsRes.voice || voice,
-          sourceText: target.narrationScript.trim(),
+          sourceText: narrationText,
         };
-        const newCues = autoGenerateSubtitleCues(target.narrationScript.trim(), 0, clipDur, makeId);
+        const newCues = autoGenerateSubtitleCues(narrationText, 0, clipDur, makeId);
         const nextDur = Math.min(60, Math.max(target.duration, Math.ceil(clipDur + 0.4)));
 
-        const nonVoClips = target.audioClips.filter((c) => c.kind !== 'voiceover');
+        const baseClips =
+          id === activeStoryboardSceneId && audioClipsRef.current.length > 0
+            ? audioClipsRef.current
+            : target.audioClips;
+        const nonVoClips = baseClips.filter((c) => c.kind !== 'voiceover');
         const nextAudio = [...nonVoClips, newClip];
 
+        audioClipsRef.current = nextAudio;
+        subtitlesRef.current = newCues;
+        setActiveStoryboardSceneId(id);
         setAudioClips(nextAudio);
         setSubtitles(newCues);
         setDuration(nextDur);
         setAudioSyncEpoch((e) => e + 1);
         setStoryboardScenes((prev) =>
-          prev.map((sc) =>
-            sc.id === id
-              ? {
-                  ...sc,
-                  duration: nextDur,
-                  audioClips: nextAudio,
-                  subtitles: newCues,
-                  updatedAt: new Date().toISOString(),
-                }
-              : sc
-          )
+          prev.map((sc) => {
+            if (sc.id !== id) return sc;
+            const latestNonVo = sc.audioClips.filter((c) => c.kind !== 'voiceover');
+            const seen = new Set<string>(latestNonVo.map((c) => c.id));
+            const mergedNonVo = [
+              ...latestNonVo,
+              ...nonVoClips.filter((c) => !seen.has(c.id)),
+            ];
+            return {
+              ...sc,
+              duration: Math.max(sc.duration || 0, nextDur),
+              audioClips: [...mergedNonVo, newClip],
+              subtitles: newCues,
+              updatedAt: new Date().toISOString(),
+            };
+          })
         );
         showToast(`Voiceover & ${newCues.length} subtitle dibuat (${clipDur.toFixed(1)}s)`);
       } catch (err: unknown) {
@@ -4649,6 +5159,94 @@ export default function App() {
       showToast,
       syncActiveStoryboardScene,
     ]
+  );
+
+  const handleRefreshGlbLibrary = useCallback(async () => {
+    setGlbLibraryLoading(true);
+    try {
+      const list = await fetchGlbLibrary();
+      setGlbLibraryItems(list);
+    } catch (err) {
+      console.warn('[GLB Library Refresh]', err);
+    } finally {
+      setGlbLibraryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void handleRefreshGlbLibrary();
+  }, [handleRefreshGlbLibrary]);
+
+  const handleSpawnLibraryGlb = useCallback(
+    (item: UserGlbAssetRecord, clipName?: string) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      pushSceneHistory(`Tambah GLB: ${item.name}`, 0);
+      const id = makeId('glb');
+      const pos: Vec3Tuple = [...cursor3DRef.current];
+      const maxDim = Math.max(0.1, Math.min(50, item.defaultMaxDim || 2.2));
+      const hostGroup = new THREE.Group();
+      hostGroup.position.set(pos[0], pos[1], pos[2]);
+      vp.registerObject(id, hostGroup);
+
+      const activeClipInit = clipName || item.animationClips[0]?.name;
+      const newNode: SceneNodeMeta = {
+        id,
+        name: item.name,
+        kind: 'imported',
+        assetKey: item.url,
+        visible: true,
+        locked: false,
+        position: pos,
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: { ...DEFAULT_MATERIAL_CONFIG },
+        keyframes: [],
+        assetMaxDim: maxDim,
+        activeClip: activeClipInit,
+        animationSpeed: 1,
+      };
+      const nextNodes = [...nodesRef.current, newNode];
+      nodesRef.current = nextNodes;
+      setNodes(nextNodes);
+      setSelectedId(id);
+      setSelectedIds([id]);
+      setActiveSampleId('custom_project');
+      setGlbLibraryOpen(false);
+      showToast(`Memuat "${item.name}" ke scene...`);
+
+      void importThreeAssetFromUrl(item.url, { targetMaxDim: maxDim })
+        .then((res) => {
+          const liveVp = viewportRef.current;
+          if (!liveVp) return;
+          const liveHost = liveVp.getObject(id);
+          if (!liveHost) return;
+          liveHost.add(res.object);
+          if (res.clips.length > 0) {
+            liveVp.setObjectAnimations(id, res.clips, { clipName: activeClipInit, speed: 1, loop: true });
+            const clipNames = res.clips.map((c) => c.name || 'Animasi');
+            const chosen =
+              (activeClipInit
+                ? clipNames.find((cn) => cn.toLowerCase() === activeClipInit.toLowerCase()) ??
+                  clipNames.find((cn) => cn.toLowerCase().includes(activeClipInit.toLowerCase()))
+                : undefined) ?? clipNames[0];
+            nodesRef.current = nodesRef.current.map((n) =>
+              n.id === id ? { ...n, animationClips: clipNames, activeClip: chosen } : n
+            );
+            setNodes(nodesRef.current);
+            setIsPlaying(true);
+            showToast(`"${item.name}" dimuat (animasi: ${chosen})`);
+          } else {
+            showToast(`"${item.name}" berhasil dimuat ke scene.`);
+          }
+          liveVp.requestRender();
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : 'Gagal memuat file GLB.';
+          showToast(msg);
+        });
+    },
+    [pushSceneHistory, showToast]
   );
 
   const handleTogglePlayAllStoryboard = useCallback(() => {
@@ -8689,6 +9287,24 @@ export default function App() {
             <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0c0f15] border border-white/10">
               <button
                 type="button"
+                onClick={() => setGlbLibraryOpen(true)}
+                title="Pustaka Model GLB Kustom — Upload file .glb agar bisa langsung dipakai & dianimasikan AI"
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                  glbLibraryOpen
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                    : 'text-emerald-300 hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">GLB</span>
+                {glbLibraryItems.some((i) => i.source === 'user') && (
+                  <span className="px-1 rounded bg-emerald-500/25 text-emerald-200 text-[10px] font-bold">
+                    {glbLibraryItems.filter((i) => i.source === 'user').length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setAiPromptMode('full_project');
                   setAiPromptOpen(true);
@@ -9277,6 +9893,7 @@ export default function App() {
               setAiPromptOpen(true);
             }}
             onRunScript={handleRunStudioScript}
+            onAutoHeal={() => handleRunStudioScript('kx.autoHeal();')}
           />
         ) : (
           <InspectorSidebar
@@ -9881,8 +10498,14 @@ export default function App() {
         messages={aiMessages}
         loading={aiLoading}
         loadingPhase={aiLoadingPhase}
+        repairStatus={aiRepairStatus}
+        onManualRepair={handleManualSubagentRepair}
         visualQaEnabled={aiVisualQaEnabled}
         onToggleVisualQa={() => setAiVisualQaEnabled((v) => !v)}
+        planFirstEnabled={aiPlanFirstEnabled}
+        onTogglePlanFirst={() => setAiPlanFirstEnabled((v) => !v)}
+        searchRefEnabled={aiSearchRefEnabled}
+        onToggleSearchRef={() => setAiSearchRefEnabled((v) => !v)}
         actionScope={aiActionScope}
         onChangeActionScope={setAiActionScope}
         generationStyle={aiGenerationStyle}
@@ -9976,6 +10599,18 @@ export default function App() {
         }}
       />
 
+      {/* Custom User GLB Asset Library Modal */}
+      <GlbLibraryModal
+        open={glbLibraryOpen}
+        onClose={() => setGlbLibraryOpen(false)}
+        items={glbLibraryItems}
+        loading={glbLibraryLoading}
+        onRefresh={handleRefreshGlbLibrary}
+        onItemsChanged={setGlbLibraryItems}
+        onSpawnModel={handleSpawnLibraryGlb}
+        onNotify={showToast}
+      />
+
       {/* Multi-Scene Storyboard & AI Script-to-Storyboard Slide-Over Panel */}
       <StoryboardPanel
         open={storyboardOpen}
@@ -10059,6 +10694,7 @@ export default function App() {
             setAiPromptOpen(true);
           }}
           onRunScript={handleRunStudioScript}
+          onAutoHeal={() => handleRunStudioScript('kx.autoHeal();')}
         />
       )}
 

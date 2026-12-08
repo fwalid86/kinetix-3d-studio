@@ -89,6 +89,7 @@ export interface SceneNodeMeta {
   assetMaxDim?: number;
   animationClips?: string[];
   activeClip?: string;
+  animationSpeed?: number;
   characterAction?: CharacterActionId;
   characterSpeed?: number;
   lipSyncEnabled?: boolean;

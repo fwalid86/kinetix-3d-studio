@@ -487,6 +487,11 @@ export interface AiSceneContext {
   storyboardScenes?: AiStoryboardSceneSummary[];
 }
 
+export interface AiReferenceSource {
+  title: string;
+  uri: string;
+}
+
 export interface AiChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -494,6 +499,9 @@ export interface AiChatMessage {
   summary?: string;
   modelUsed?: string;
   usedFallback?: boolean;
+  referenceSources?: AiReferenceSource[];
+  repairNotes?: string[];
+  sourcePrompt?: string;
   error?: boolean;
   retryPrompt?: string;
   retryScope?: AiActionScope;

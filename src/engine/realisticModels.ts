@@ -244,6 +244,19 @@ export function buildBuiltinObject(
 ): { object: THREE.Object3D; defaultMat: StudioMaterialConfig } {
   const matConfig: StudioMaterialConfig = { ...DEFAULT_MATERIAL_CONFIG };
 
+  if (
+    key === 'group' ||
+    key === 'empty' ||
+    key === 'null' ||
+    key === 'pivot' ||
+    key === 'joint' ||
+    key === 'container' ||
+    key === 'root' ||
+    key === 'rig'
+  ) {
+    return { object: new THREE.Group(), defaultMat: matConfig };
+  }
+
   const worldAsset = tryBuildWorldAsset(key, isSoftwareGl, maxAnisotropy, matConfig);
   if (worldAsset) return worldAsset;
 
@@ -896,7 +909,7 @@ export function buildBuiltinObject(
 
     const jacketMat = new THREE.MeshPhysicalMaterial({
       color: '#2c3a52',
-      map: createFabricWeaveTexture('#2c3a52', maxAnisotropy),
+      map: createFabricWeaveTexture('#f1f5f9', maxAnisotropy),
       roughness: 0.84,
       metalness: 0.04,
       sheen: 0.45,
@@ -934,6 +947,11 @@ export function buildBuiltinObject(
       roughness: 0.52,
       metalness: 0.02,
     });
+
+    // Keep natural anatomy/footwear untouched when a node-level color tint is applied (only recolor outfit top)
+    for (const fixedMat of [skinMat, lipMat, hairMat, eyeMat, pantsMat, leatherMat, chromeMat, soleMat]) {
+      fixedMat.userData.preserveBaseColor = true;
+    }
 
     // Articulated Character Rig Root (pelvis pivot at hip height y = 0.86)
     const bodyRoot = new THREE.Group();
@@ -2041,7 +2059,7 @@ export function applyMaterialConfigToObject(
       };
 
       if (isSingleMeshOverride) {
-        if (mat.color) mat.color.set(cfg.color);
+        if (mat.color && !mat.userData?.preserveBaseColor) mat.color.set(cfg.color);
         if (typeof mat.roughness === 'number') mat.roughness = cfg.roughness;
         if (typeof mat.metalness === 'number') mat.metalness = cfg.metalness;
         if (mat.emissive) mat.emissive.set(cfg.emissive);
@@ -2056,7 +2074,9 @@ export function applyMaterialConfigToObject(
           mat.transmission = isSoftwareGl ? 0 : cfg.transmission;
         }
       } else if (patch) {
-        if (patch.color !== undefined && mat.color) mat.color.set(cfg.color);
+        if (patch.color !== undefined && mat.color && !mat.userData?.preserveBaseColor) {
+          mat.color.set(cfg.color);
+        }
         if (patch.roughness !== undefined && typeof mat.roughness === 'number') {
           mat.roughness = cfg.roughness;
         }
@@ -2137,6 +2157,7 @@ export function applyAnimatedMaterialOverrides(
         allowColorOverride &&
         color &&
         mat.color &&
+        !mat.userData?.preserveBaseColor &&
         !(mat.map instanceof THREE.CanvasTexture)
       ) {
         mat.color.set(color);

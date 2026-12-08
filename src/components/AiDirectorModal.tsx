@@ -20,6 +20,10 @@ import {
   CornerDownLeft,
   Eye,
   Cpu,
+  Compass,
+  Globe,
+  ExternalLink,
+  Wrench,
 } from 'lucide-react';
 import {
   AiActionScope,
@@ -60,7 +64,13 @@ interface AiDirectorModalProps {
   selectedNodeName: string | null;
   visualQaEnabled?: boolean;
   onToggleVisualQa?: () => void;
+  planFirstEnabled?: boolean;
+  onTogglePlanFirst?: () => void;
+  searchRefEnabled?: boolean;
+  onToggleSearchRef?: () => void;
   loadingPhase?: 'generating' | 'verifying';
+  repairStatus?: string | null;
+  onManualRepair?: (messageId: string, sourcePrompt: string, priorNotes?: string[]) => Promise<void>;
 }
 
 const QUICK_PROMPTS: Array<{ label: string; badge: string; scope: AiActionScope; prompt: string }> = [
@@ -151,7 +161,13 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   selectedNodeName,
   visualQaEnabled = true,
   onToggleVisualQa,
+  planFirstEnabled = true,
+  onTogglePlanFirst,
+  searchRefEnabled = true,
+  onToggleSearchRef,
   loadingPhase = 'generating',
+  repairStatus = null,
+  onManualRepair,
 }) => {
   const [input, setInput] = useState('');
   const [terminalHistory, setTerminalHistory] = useState<AiPromptHistoryEntry[]>(() =>
@@ -440,6 +456,46 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {onToggleSearchRef && (
+            <button
+              type="button"
+              onClick={onToggleSearchRef}
+              disabled={loading}
+              title={
+                searchRefEnabled
+                  ? 'Referensi Web Aktif — AI mencari ukuran nyata, bentuk khas, warna & mekanisme objek di Google Search sebelum merancang'
+                  : 'Referensi Web Nonaktif — Klik agar AI mencari referensi objek dunia nyata di web sebelum merancang'
+              }
+              className={`px-2 py-1 rounded-md text-[10px] font-medium flex items-center gap-1 transition-colors disabled:opacity-40 ${
+                searchRefEnabled
+                  ? 'bg-violet-500/15 text-violet-300 border border-violet-400/35'
+                  : 'hover:bg-white/10 text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              <Globe className="w-3 h-3" />
+              <span>Ref Web</span>
+            </button>
+          )}
+          {onTogglePlanFirst && (
+            <button
+              type="button"
+              onClick={onTogglePlanFirst}
+              disabled={loading}
+              title={
+                planFirstEnabled
+                  ? 'Rencana 2-Tahap Aktif — AI menghitung ukuran, kesatuan objek, jarak ruang, animasi & kamera dulu sebelum menulis scene'
+                  : 'Rencana 2-Tahap Nonaktif — Klik agar AI menyusun blueprint spasial & kamera dulu sebelum membangun scene'
+              }
+              className={`px-2 py-1 rounded-md text-[10px] font-medium flex items-center gap-1 transition-colors disabled:opacity-40 ${
+                planFirstEnabled
+                  ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-400/35'
+                  : 'hover:bg-white/10 text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              <Compass className="w-3 h-3" />
+              <span>Rencana</span>
+            </button>
+          )}
           {onToggleVisualQa && (
             <button
               type="button"
@@ -632,13 +688,67 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                       {msg.summary}
                     </div>
                   )}
-                  {!msg.error && msg.role === 'assistant' && msg.modelUsed && (
-                    <div className="mt-1 flex items-center gap-1.5 text-[9.5px] font-mono text-slate-400">
-                      <Cpu className="w-2.5 h-2.5 shrink-0 text-emerald-400/80" />
-                      <span className={msg.usedFallback ? 'text-emerald-300' : 'text-slate-400'}>
-                        {formatAiModelLabel(msg.modelUsed)}
-                        {msg.usedFallback ? ' (cadangan gratis aktif)' : ''}
+                  {!msg.error && msg.role === 'assistant' && msg.referenceSources && msg.referenceSources.length > 0 && (
+                    <div className="mt-1.5 pt-1.5 border-t border-white/10 flex flex-wrap items-center gap-1">
+                      <span className="inline-flex items-center gap-1 text-[9.5px] text-violet-300/90 font-medium mr-0.5">
+                        <Globe className="w-2.5 h-2.5 shrink-0" />
+                        Referensi:
                       </span>
+                      {msg.referenceSources
+                        .filter((s) => /^https?:\/\//i.test(s.uri))
+                        .map((src, idx) => (
+                          <a
+                            key={`${src.uri}-${idx}`}
+                            href={src.uri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={src.uri}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-500/10 hover:bg-violet-500/25 border border-violet-400/25 text-[9.5px] text-violet-200 max-w-[170px] truncate transition-colors"
+                          >
+                            <span className="truncate">{src.title}</span>
+                            <ExternalLink className="w-2 h-2 shrink-0 opacity-70" />
+                          </a>
+                        ))}
+                    </div>
+                  )}
+                  {!msg.error && msg.role === 'assistant' && msg.repairNotes && msg.repairNotes.length > 0 && (
+                    <div className="mt-1.5 pt-1.5 border-t border-white/10 space-y-0.5 text-[10px] text-emerald-200/90">
+                      <div className="flex items-center gap-1 font-medium text-emerald-300">
+                        <Wrench className="w-2.5 h-2.5 shrink-0" />
+                        <span>Subagent Auto-Repair ({msg.repairNotes.length}×):</span>
+                      </div>
+                      {msg.repairNotes.map((note, idx) => (
+                        <div key={idx} className="pl-3.5 text-slate-300 leading-snug">
+                          • {note}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {!msg.error && msg.role === 'assistant' && (msg.modelUsed || (onManualRepair && msg.sourcePrompt)) && (
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[9.5px] font-mono text-slate-400">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {msg.modelUsed && (
+                          <>
+                            <Cpu className="w-2.5 h-2.5 shrink-0 text-emerald-400/80" />
+                            <span className={`truncate ${msg.usedFallback ? 'text-emerald-300' : 'text-slate-400'}`}>
+                              {formatAiModelLabel(msg.modelUsed)}
+                              {msg.usedFallback ? ' (cadangan gratis aktif)' : ''}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      {onManualRepair && msg.sourcePrompt && (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => onManualRepair(msg.id, msg.sourcePrompt!, msg.repairNotes)}
+                          title="Minta Subagent Auto-Repair memeriksa ulang render viewport & memperbaiki cacat yang tersisa"
+                          className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/35 text-[9.5px] font-sans font-medium text-emerald-200 disabled:opacity-40 transition-colors"
+                        >
+                          <Wrench className="w-2.5 h-2.5" />
+                          Perbaiki Lagi
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -653,8 +763,14 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               <span>
                 {loadingPhase === 'verifying'
-                  ? 'AI sedang memeriksa hasil render viewport secara visual...'
-                  : 'AI sedang merancang objek, pencahayaan & keyframe...'}
+                  ? repairStatus || 'Subagent sedang memeriksa & memperbaiki hasil render viewport...'
+                  : searchRefEnabled && planFirstEnabled
+                    ? 'AI mencari referensi objek di web, merencanakan ukuran & kamera, lalu membangun scene...'
+                    : searchRefEnabled
+                      ? 'AI mencari referensi objek di web lalu membangun scene...'
+                      : planFirstEnabled
+                        ? 'AI merencanakan denah ruang, ukuran, animasi & kamera lalu membangun scene...'
+                        : 'AI sedang merancang objek, pencahayaan & keyframe...'}
               </span>
             </div>
           </div>

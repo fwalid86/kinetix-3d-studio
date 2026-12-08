@@ -15,9 +15,11 @@ const round3 = (n: number): number => Number((Number.isFinite(n) ? n : 0).toFixe
 
 function traverseVisibleBoundsMeshes(
   root: THREE.Object3D,
-  visit: (mesh: THREE.Mesh) => void
+  visit: (mesh: THREE.Mesh) => void,
+  excludeSubtree?: THREE.Object3D
 ): void {
   const walk = (cur: THREE.Object3D, isRoot: boolean) => {
+    if (excludeSubtree && cur === excludeSubtree) return;
     if (!isRoot && !cur.visible) return;
     const m = cur as THREE.Mesh;
     if (m.isMesh && !m.userData?.isHelperMesh && m.geometry) {
@@ -30,7 +32,10 @@ function traverseVisibleBoundsMeshes(
   walk(root, true);
 }
 
-export function computeObjectWorldBounds(obj: THREE.Object3D): ObjectWorldBoundsResult {
+export function computeObjectWorldBounds(
+  obj: THREE.Object3D,
+  excludeSubtree?: THREE.Object3D
+): ObjectWorldBoundsResult {
   // Update both ancestors and descendants so parent group transforms are never stale
   obj.updateWorldMatrix(true, true);
   const worldPosVec = new THREE.Vector3();
@@ -45,17 +50,21 @@ export function computeObjectWorldBounds(obj: THREE.Object3D): ObjectWorldBounds
   const meshBox = new THREE.Box3();
   let hasGeometry = false;
 
-  traverseVisibleBoundsMeshes(obj, (m) => {
-    if (!m.geometry.boundingBox) {
-      m.geometry.computeBoundingBox();
-    }
-    if (!m.geometry.boundingBox) return;
-    meshBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
-    if (!meshBox.isEmpty()) {
-      box.union(meshBox);
-      hasGeometry = true;
-    }
-  });
+  traverseVisibleBoundsMeshes(
+    obj,
+    (m) => {
+      if (!m.geometry.boundingBox) {
+        m.geometry.computeBoundingBox();
+      }
+      if (!m.geometry.boundingBox) return;
+      meshBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
+      if (!meshBox.isEmpty()) {
+        box.union(meshBox);
+        hasGeometry = true;
+      }
+    },
+    excludeSubtree
+  );
 
   if (!hasGeometry || box.isEmpty()) {
     return {
@@ -131,7 +140,7 @@ export function placeObjectOnSurface(
   opts: SurfacePlacementOptions = {}
 ): Vec3Tuple {
   const objB = computeObjectWorldBounds(obj);
-  const tgtB = computeObjectWorldBounds(surfaceTarget);
+  const tgtB = computeObjectWorldBounds(surfaceTarget, obj);
   const offset = opts.offset ?? [0, 0, 0];
   const gap = typeof opts.gap === 'number' && Number.isFinite(opts.gap) ? opts.gap : 0;
 
@@ -145,9 +154,13 @@ export function placeObjectOnSurface(
       : objB.center[2] + (Number.isFinite(offset[2]) ? offset[2] : 0);
 
   const surfaceMeshes: THREE.Mesh[] = [];
-  traverseVisibleBoundsMeshes(surfaceTarget, (m) => {
-    surfaceMeshes.push(m);
-  });
+  traverseVisibleBoundsMeshes(
+    surfaceTarget,
+    (m) => {
+      surfaceMeshes.push(m);
+    },
+    obj
+  );
 
   let surfaceY = tgtB.max[1];
   if (surfaceMeshes.length > 0) {
@@ -176,7 +189,7 @@ export function alignObjectToTarget(
   mode: 'center' | 'min' | 'max' = 'center'
 ): Vec3Tuple {
   const objB = computeObjectWorldBounds(obj);
-  const tgtB = computeObjectWorldBounds(target);
+  const tgtB = computeObjectWorldBounds(target, obj);
 
   const pickDelta = (idx: 0 | 1 | 2): number => {
     if (mode === 'min') return tgtB.min[idx] - objB.min[idx];
@@ -203,7 +216,7 @@ export function placeObjectRelativeTo(
   opts: RelativePlacementOptions
 ): Vec3Tuple {
   const objB = computeObjectWorldBounds(obj);
-  const tgtB = computeObjectWorldBounds(target);
+  const tgtB = computeObjectWorldBounds(target, obj);
 
   const relation = opts.relation;
   const defaultGap =
@@ -727,7 +740,7 @@ export function connectObjectAnchors(
   offset: Vec3Tuple = [0, 0, 0]
 ): Vec3Tuple {
   const objB = computeObjectWorldBounds(obj);
-  const tgtB = computeObjectWorldBounds(target);
+  const tgtB = computeObjectWorldBounds(target, obj);
   const objPt = pickBoundsAnchorPoint(objB.min, objB.max, objB.center, String(objAnchor).toLowerCase());
   const tgtPt = pickBoundsAnchorPoint(tgtB.min, tgtB.max, tgtB.center, String(targetAnchor).toLowerCase());
   const n = getAnchorOutwardNormal(String(targetAnchor).toLowerCase());
@@ -747,14 +760,27 @@ export interface SpatialDiagnosticIssue {
   severity: 'warn' | 'info';
   code:
     | 'detached_child'
+    | 'center_pivot_hinge'
+    | 'orphan_component'
+    | 'inverted_hand_prop'
     | 'floating_root'
     | 'sunk_below_floor'
     | 'overlapping_objects'
+    | 'child_overlap'
     | 'empty_scene';
   nodeId?: string;
   nodeName?: string;
   message: string;
 }
+
+const HINGE_NAMED_PART_RE =
+  /\b(lengan|arm|bahu|shoulder|siku|elbow|kaki|leg|paha|thigh|lutut|knee|betis|shin|pintu|door|jendela|window|kap|hood|bagasi|trunk|tutup|lid|sayap|wing|ekor|tail|boom|jib|crane|rahang|jaw|flap|palang|barrier|gerbang|gate|belalai|neck|leher)\b/i;
+
+const SPIN_PART_EXEMPT_RE =
+  /roda|wheel|tire|ban|rotor|propeller|baling|blade|turbin|kipas|fan|gear|gir|cog|jarum|spinner|roller|drum|pulley|katrol/i;
+
+const ORPHAN_COMPONENT_NAME_RE =
+  /\b(mata|blade|bilah|besi|ujung|tip|gagang|handle|pegangan|grip|kepala_?(?:palu|cangkul|kapak|sekop|bor|robot)|hammer_?head|hoe_?head|axe_?head|roda|wheel|ban|tire|knop|knob|lensa|lens|sirip|fin|baling|propeller|cakar|claw|paruh|beak|tanduk|horn|tutup|lid|cap|topi|hat|caping|helm|helmet|visor|bumper|knalpot|exhaust|spion|mirror|stang|handlebar|pedal)\b/i;
 
 const FLYING_OR_ELEVATED_RE =
   /awan|cloud|sun|matahari|moon|bulan|star|bintang|drone|pesawat|helikopter|heli|burung|bird|lamp|lampu|light|cam|kamera|callout|counter|banner|title|judul|text|teks|balon|roket|rocket|planet|ufo|butterfly|kupu|sign|papan/i;
@@ -1234,12 +1260,33 @@ export function runSpatialIntegrityDiagnostics(
           }
         }
 
+        const rawMaxDim = Math.max(b.size[0], b.size[1], b.size[2]);
+        const parentB = getCachedBounds(parentNode.id);
+        const parentMaxDim = parentB?.hasGeometry
+          ? Math.max(parentB.size[0], parentB.size[1], parentB.size[2])
+          : Infinity;
+        const isCompactCompositeGroup =
+          !node.parentSocket &&
+          parentNode.kind === 'group' &&
+          Number.isFinite(minGap) &&
+          (Boolean(parentNode.parentSocket) || parentMaxDim <= 2.6);
+
         const effectiveGap = node.parentSocket
           ? gapToAnchorOrigin
-          : Math.min(minGap, gapToAnchorOrigin, gapToParentSelf);
+          : isCompactCompositeGroup
+            ? minGap
+            : Math.min(minGap, gapToAnchorOrigin, gapToParentSelf);
 
-        const maxDim = Math.max(b.size[0], b.size[1], b.size[2], 0.4);
-        const maxAllowedGap = node.parentSocket ? 0.4 : Math.max(0.16, Math.min(0.28, maxDim * 0.35));
+        const sockLower = String(node.parentSocket ?? '').toLowerCase();
+        const maxAllowedGap = node.parentSocket
+          ? sockLower === 'handr' || sockLower === 'handl'
+            ? 0.09
+            : sockLower === 'head' || sockLower === 'chest' || sockLower === 'back'
+              ? 0.16
+              : 0.28
+          : isCompactCompositeGroup
+            ? Math.max(0.032, Math.min(0.22, rawMaxDim * 0.24))
+            : Math.max(0.16, Math.min(0.28, Math.max(rawMaxDim, 0.4) * 0.35));
 
         if (Number.isFinite(effectiveGap) && effectiveGap > maxAllowedGap) {
           issues.push({
@@ -1249,7 +1296,137 @@ export function runSpatialIntegrityDiagnostics(
             nodeName: node.name,
             message: `Bagian "${node.name}" (anak dari "${parentNode.name}"${
               node.parentSocket ? `, socket "${node.parentSocket}"` : ''
-            }) berjarak ~${effectiveGap.toFixed(2)}m dari induk/bagian terdekat — kemungkinan terlepas.`,
+            }) berjarak ~${effectiveGap.toFixed(2)}m dari ${
+              isCompactCompositeGroup ? 'bagian sebelahnya' : 'induk/socket'
+            } — rapatkan dengan connectTo() atau attachToHand()/attachToSocket().`,
+          });
+        }
+      }
+
+      // 1b. Detect rotating hinge/limb/door/wing parts whose pivot is stuck at the geometric center
+      const rotKfs = node.keyframes.filter((k) => Array.isArray(k.rotation));
+      const hasMeaningfulRotAnim =
+        rotKfs.length >= 2 &&
+        rotKfs.some((k) => {
+          const r0 = rotKfs[0].rotation!;
+          const r = k.rotation!;
+          return (
+            Math.abs(r[0] - r0[0]) > 0.22 ||
+            Math.abs(r[1] - r0[1]) > 0.22 ||
+            Math.abs(r[2] - r0[2]) > 0.22
+          );
+        });
+      if (
+        hasMeaningfulRotAnim &&
+        node.kind !== 'group' &&
+        HINGE_NAMED_PART_RE.test(node.name) &&
+        !SPIN_PART_EXEMPT_RE.test(node.name)
+      ) {
+        const inv = new THREE.Matrix4().copy(obj.matrixWorld).invert();
+        const localBox = new THREE.Box3();
+        const mBox = new THREE.Box3();
+        const rel = new THREE.Matrix4();
+        let hasLocal = false;
+        traverseVisibleBoundsMeshes(obj, (m) => {
+          if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+          if (!m.geometry.boundingBox) return;
+          rel.multiplyMatrices(inv, m.matrixWorld);
+          mBox.copy(m.geometry.boundingBox).applyMatrix4(rel);
+          if (!mBox.isEmpty()) {
+            localBox.union(mBox);
+            hasLocal = true;
+          }
+        });
+        if (hasLocal && !localBox.isEmpty()) {
+          const lSize = new THREE.Vector3();
+          const lCenter = new THREE.Vector3();
+          localBox.getSize(lSize);
+          localBox.getCenter(lCenter);
+          const maxL = Math.max(lSize.x, lSize.y, lSize.z);
+          if (maxL > 0.25 && lCenter.length() < maxL * 0.12) {
+            issues.push({
+              severity: 'warn',
+              code: 'center_pivot_hinge',
+              nodeId: node.id,
+              nodeName: node.name,
+              message: `Bagian berengsel "${node.name}" berotasi di pusat tengah mesh (bukan di ujung engsel) — berisiko copot saat berputar. Gunakan shiftPivot('top'|'bottom'|'left'|'right'|'back') atau kx.addJoint().`,
+            });
+          }
+        }
+      }
+
+      // 1c. Detect any elongated prop attached to handR/handL that points mostly upward or rises past head height in 'work' pose
+      if (
+        (node.parentSocket === 'handR' || node.parentSocket === 'handL') &&
+        parentNode?.assetKey === 'realistic_human' &&
+        parentNode.characterAction === 'work'
+      ) {
+        const sockObj = parentObj ? resolveObjectSocketGroup(parentObj, node.parentSocket) : undefined;
+        const maxToolDim = Math.max(b.size[0], b.size[1], b.size[2]);
+        if (sockObj && maxToolDim >= 0.55 && b.size[1] >= maxToolDim * 0.55) {
+          const sockWorld = new THREE.Vector3();
+          sockObj.updateWorldMatrix(true, false);
+          sockObj.getWorldPosition(sockWorld);
+          const parentBounds = getCachedBounds(parentNode.id);
+          const aboveHand = Math.max(0, b.max[1] - sockWorld.y);
+          const belowHand = Math.max(0, sockWorld.y - b.min[1]);
+          const totalH = Math.max(0.01, b.size[1]);
+          const risesNearHead =
+            Boolean(parentBounds?.hasGeometry) &&
+            b.max[1] >= parentBounds!.max[1] - 0.12 &&
+            belowHand / totalH < 0.35;
+          if (aboveHand / totalH > 0.65 || risesNearHead) {
+            issues.push({
+              severity: 'warn',
+              code: 'inverted_hand_prop',
+              nodeId: node.id,
+              nodeName: node.name,
+              message: `Prop memanjang "${node.name}" di socket "${node.parentSocket}" terarah terbalik ke atas (${Math.round(
+                (aboveHand / totalH) * 100
+              )}% berada di atas tangan). Panggil ulang attachToHand(karakter, '${
+                node.parentSocket === 'handL' ? 'left' : 'right'
+              }', 'tool_down') tanpa rotasi manual agar ujung fungsional otomatis mengarah ke bawah-depan.`,
+            });
+          }
+        }
+      }
+    }
+
+    // 1d. Detect small ungrouped component meshes left as root objects near a composite group or socketed character
+    if (
+      !node.parentId &&
+      node.kind !== 'group' &&
+      node.kind !== 'shape2d' &&
+      !hasPositionKeyframes(node) &&
+      !nodes.some((ch) => ch.parentId === node.id) &&
+      ORPHAN_COMPONENT_NAME_RE.test(node.name)
+    ) {
+      const maxDim = Math.max(b.size[0], b.size[1], b.size[2]);
+      const vol = b.size[0] * b.size[1] * b.size[2];
+      if (maxDim <= 0.75 && vol <= 0.16) {
+        const nearbyAssembly = nodes.find((other) => {
+          if (other.id === node.id || !other.visible) return false;
+          if (other.kind === 'camera' || other.kind === 'light' || other.kind === 'shape2d') {
+            return false;
+          }
+          const isAssemblyLike =
+            other.kind === 'group' ||
+            other.assetKey === 'realistic_human' ||
+            Boolean(other.parentSocket) ||
+            nodes.some((c) => c.parentId === other.id);
+          if (!isAssemblyLike) return false;
+          const ob = getCachedBounds(other.id);
+          if (!ob || !ob.hasGeometry) return false;
+          const distXZ = Math.hypot(b.center[0] - ob.center[0], b.center[2] - ob.center[2]);
+          return distXZ <= 2.2;
+        });
+        if (nearbyAssembly) {
+          issues.push({
+            severity: 'warn',
+            code: 'orphan_component',
+            nodeId: node.id,
+            nodeName: node.name,
+            message: `Komponen kecil "${node.name}" berdiri sendiri di root dekat "${nearbyAssembly.name}" (tidak tergabung ke grup/induknya). Gabungkan dengan connectTo() + kx.group() atau setParent() agar tidak terlepas.`,
           });
         }
       }
@@ -1258,12 +1435,30 @@ export function runSpatialIntegrityDiagnostics(
     // 2. Check root objects floating unexpectedly above floor Y=0 or sunk below floor
     if (
       !node.parentId &&
-      !hasPositionKeyframes(node) &&
       node.kind !== 'shape2d' &&
       !GROUND_OR_TERRAIN_RE.test(node.name) &&
       !GROUND_OR_TERRAIN_RE.test(node.assetKey)
     ) {
-      if (
+      if (hasPositionKeyframes(node)) {
+        // Also catch animated non-flying root objects that sink significantly below floor Y=0
+        const posKfs = node.keyframes.filter((k) => Array.isArray(k.position));
+        if (posKfs.length > 0 && !FLYING_OR_ELEVATED_RE.test(node.name)) {
+          const baseOffsetY = b.min[1] - b.worldPosition[1];
+          let lowestMinY = Infinity;
+          for (const k of posKfs) {
+            lowestMinY = Math.min(lowestMinY, k.position![1] + baseOffsetY);
+          }
+          if (lowestMinY < -0.55) {
+            issues.push({
+              severity: 'warn',
+              code: 'sunk_below_floor',
+              nodeId: node.id,
+              nodeName: node.name,
+              message: `Objek bergerak "${node.name}" terperosok di bawah lantai saat animasi (minY terendah=${lowestMinY.toFixed(2)}m).`,
+            });
+          }
+        }
+      } else if (
         b.min[1] > 0.25 &&
         !FLYING_OR_ELEVATED_RE.test(node.name) &&
         !FLYING_OR_ELEVATED_RE.test(node.assetKey)
@@ -1386,6 +1581,73 @@ export function runSpatialIntegrityDiagnostics(
           nodeId: b.id,
           nodeName: b.name,
           message: `Objek "${a.name}" dan "${b.name}" saling tembus/berdempetan (${ox.toFixed(2)}m × ${oy.toFixed(2)}m × ${oz.toFixed(2)}m).`,
+        });
+      }
+    }
+  }
+
+  // 4. Severe internal sibling mesh penetration inside composite groups (e.g. inverted tilted panel jammed through body)
+  const childrenByParent = new Map<string, SceneNodeMeta[]>();
+  for (const node of nodes) {
+    if (!node.parentId || !node.visible) continue;
+    if (node.kind === 'camera' || node.kind === 'light' || node.kind === 'shape2d' || node.kind === 'group') {
+      continue;
+    }
+    if (GROUND_OR_TERRAIN_RE.test(node.name) || GROUND_OR_TERRAIN_RE.test(node.assetKey)) continue;
+    const parentNode = nodeById.get(node.parentId);
+    if (!parentNode || parentNode.assetKey === 'realistic_human') continue;
+    const arr = childrenByParent.get(node.parentId) ?? [];
+    arr.push(node);
+    childrenByParent.set(node.parentId, arr);
+  }
+
+  let childOverlapCount = 0;
+  for (const [parentId, siblings] of childrenByParent.entries()) {
+    if (siblings.length < 2 || siblings.length > 28 || childOverlapCount >= 3) continue;
+    const parentName = nodeById.get(parentId)?.name ?? 'grup';
+    for (let i = 0; i < siblings.length && childOverlapCount < 3; i++) {
+      const a = siblings[i];
+      const ba = getCachedBounds(a.id);
+      if (!ba || !ba.hasGeometry) continue;
+      const maxA = Math.max(ba.size[0], ba.size[1], ba.size[2]);
+      const volA = ba.size[0] * ba.size[1] * ba.size[2];
+      if (maxA < 0.16 || volA < 0.004) continue;
+
+      for (let j = i + 1; j < siblings.length && childOverlapCount < 3; j++) {
+        const b = siblings[j];
+        const bb = getCachedBounds(b.id);
+        if (!bb || !bb.hasGeometry) continue;
+        const maxB = Math.max(bb.size[0], bb.size[1], bb.size[2]);
+        const volB = bb.size[0] * bb.size[1] * bb.size[2];
+        if (maxB < 0.16 || volB < 0.004) continue;
+
+        const { ox, oy, oz } = computeBoxOverlap(ba, bb);
+        if (ox <= 0.08 || oy <= 0.08 || oz <= 0.08) continue;
+
+        const overlapVol = ox * oy * oz;
+        const minVol = Math.min(volA, volB);
+        if (overlapVol / minVol < 0.52) continue;
+
+        // Skip benign resting cases where one sits mostly above the other
+        if (ba.min[1] >= bb.max[1] - 0.09 || bb.min[1] >= ba.max[1] - 0.09) continue;
+
+        // Skip near-identical concentric shells/frames (same center within 2.5cm)
+        const cDist = Math.hypot(
+          ba.center[0] - bb.center[0],
+          ba.center[1] - bb.center[1],
+          ba.center[2] - bb.center[2]
+        );
+        if (cDist < 0.025) continue;
+
+        childOverlapCount++;
+        issues.push({
+          severity: 'warn',
+          code: 'child_overlap',
+          nodeId: volA <= volB ? a.id : b.id,
+          nodeName: volA <= volB ? a.name : b.name,
+          message: `Di dalam "${parentName}", bagian "${a.name}" dan "${b.name}" saling menembus dalam (${Math.round(
+            (overlapVol / minVol) * 100
+          )}% volume). Periksa tanda rotasi atau rapatkan dengan connectTo().`,
         });
       }
     }

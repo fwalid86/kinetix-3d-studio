@@ -18,11 +18,47 @@ export type LimbRole =
 
 export interface AnimationSanityIssue {
   severity: 'warn' | 'info';
-  code: 'animation_hyperextension' | 'animation_twist_jump';
+  code:
+    | 'animation_hyperextension'
+    | 'animation_twist_jump'
+    | 'animation_backwards_facing'
+    | 'animation_hinge_overrotate';
   nodeId: string;
   nodeName: string;
   message: string;
 }
+
+export type ForwardAxisId = '+z' | '-z' | '+x' | '-x';
+
+export function computePathFacingYaw(
+  dx: number,
+  dz: number,
+  forwardAxis: ForwardAxisId = '+z'
+): number {
+  const baseYaw = Math.atan2(dx, dz); // yaw for +Z forward
+  switch (forwardAxis) {
+    case '-z':
+      return baseYaw + Math.PI;
+    case '+x':
+      return baseYaw - Math.PI / 2;
+    case '-x':
+      return baseYaw + Math.PI / 2;
+    case '+z':
+    default:
+      return baseYaw;
+  }
+}
+
+const FORWARD_AXIS_BY_ASSET: Record<string, ForwardAxisId> = {
+  realistic_human: '+z',
+  sports_coupe: '+z',
+  cinema_camera: '+z',
+  sailboat: '+z',
+  explainer_arrow_3d: '+x',
+};
+
+const MECHANICAL_HINGE_RE =
+  /\b(pintu|door|jendela|window|kap|hood|bagasi|trunk|tutup|lid|flap|palang|barrier|gerbang|gate|rahang|jaw)\b/i;
 
 const round4 = (n: number): number => Number((Number.isFinite(n) ? n : 0).toFixed(4));
 
@@ -541,7 +577,81 @@ export function runAnimationSanityDiagnostics(
         }
       }
     }
+
+    // Check mechanical hinge parts (doors, hoods, lids, gates, jaws) for over-rotation (> 165 deg)
+    if (!flaggedHyper && MECHANICAL_HINGE_RE.test(node.name) && !node.jointLimits) {
+      const baseR = rotSamples[0].rot;
+      for (const sample of rotSamples.slice(1)) {
+        const maxSwing = Math.max(
+          Math.abs(sample.rot[0] - baseR[0]),
+          Math.abs(sample.rot[1] - baseR[1]),
+          Math.abs(sample.rot[2] - baseR[2])
+        );
+        if (maxSwing > 2.88) {
+          issues.push({
+            severity: 'warn',
+            code: 'animation_hinge_overrotate',
+            nodeId: node.id,
+            nodeName: node.name,
+            message: `Engsel "${node.name}" berputar ${((maxSwing * 180) / Math.PI).toFixed(0)}° pada ${sample.timeLabel} (melebihi batas bukaan wajar engsel).`,
+          });
+          break;
+        }
+      }
+    }
+
+    // Check forward-oriented root assets for walking/driving backwards or sideways (anti-moonwalk)
+    const fwdAxis = FORWARD_AXIS_BY_ASSET[node.assetKey];
+    if (!node.parentId && fwdAxis && !node.lookAtTargetId) {
+      const posKfs = [...node.keyframes]
+        .filter((k) => Array.isArray(k.position))
+        .sort((a, b) => a.time - b.time);
+      const rotKfs = [...node.keyframes]
+        .filter((k) => Array.isArray(k.rotation))
+        .sort((a, b) => a.time - b.time);
+
+      const getYawAt = (t: number): number => {
+        if (rotKfs.length === 0) return node.rotation[1];
+        if (t <= rotKfs[0].time) return rotKfs[0].rotation![1];
+        const last = rotKfs[rotKfs.length - 1];
+        if (t >= last.time) return last.rotation![1];
+        for (let r = 0; r < rotKfs.length - 1; r++) {
+          if (t >= rotKfs[r].time && t <= rotKfs[r + 1].time) {
+            const span = Math.max(1e-4, rotKfs[r + 1].time - rotKfs[r].time);
+            const alpha = (t - rotKfs[r].time) / span;
+            const y0 = rotKfs[r].rotation![1];
+            const y1 = wrapAngleNear(rotKfs[r + 1].rotation![1], y0);
+            return y0 + (y1 - y0) * alpha;
+          }
+        }
+        return node.rotation[1];
+      };
+
+      for (let i = 0; i < posKfs.length - 1; i++) {
+        const pA = posKfs[i].position!;
+        const pB = posKfs[i + 1].position!;
+        const dx = pB[0] - pA[0];
+        const dz = pB[2] - pA[2];
+        const horizDist = Math.hypot(dx, dz);
+        if (horizDist < 0.9) continue;
+        const expectedYaw = computePathFacingYaw(dx, dz, fwdAxis);
+        const midTime = (posKfs[i].time + posKfs[i + 1].time) * 0.5;
+        const actualYaw = getYawAt(midTime);
+        const errRad = Math.abs(wrapAngleNear(actualYaw, expectedYaw) - expectedYaw);
+        if (errRad > 1.4) {
+          const errDeg = Math.round((errRad * 180) / Math.PI);
+          issues.push({
+            severity: 'warn',
+            code: 'animation_backwards_facing',
+            nodeId: node.id,
+            nodeName: node.name,
+            message: `Objek "${node.name}" bergerak ${horizDist.toFixed(1)}m tetapi arah hadap melenceng ~${errDeg}° dari arah gerak (t=${posKfs[i].time.toFixed(1)}s–${posKfs[i + 1].time.toFixed(1)}s). Gunakan obj.autoAlignFacingToPath().`,
+          });
+          break;
+        }
+      }
+    }
   }
 
-  return issues.slice(0, 10);
+  return issues.slice(0, 12);
 }

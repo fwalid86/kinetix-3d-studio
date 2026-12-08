@@ -77,7 +77,11 @@ import { fillPaintTexture, paintStrokeAtUv } from '../engine/texturePaintEngine'
 
 export interface ViewportHandle {
   registerObject: (id: string, obj: THREE.Object3D, clips?: THREE.AnimationClip[]) => void;
-  setObjectAnimations: (id: string, clips: THREE.AnimationClip[]) => void;
+  setObjectAnimations: (
+    id: string,
+    clips: THREE.AnimationClip[],
+    options?: { clipName?: string; speed?: number; loop?: boolean }
+  ) => void;
   removeObject: (id: string) => void;
   setObjectParent: (
     childId: string,
@@ -121,6 +125,7 @@ export interface ViewportHandle {
   ) => ExportFrameDriver | null;
   takePngSnapshot: () => void;
   captureCompositedDataUrl: () => Promise<string | null>;
+  captureDiagnosticAngleDataUrl: (angle: 'top_iso' | 'side_alt') => Promise<string | null>;
   getPreviewPixelSize: () => { width: number; height: number };
 }
 
@@ -2721,15 +2726,30 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         }
         eng.requestRender();
       },
-      setObjectAnimations: (id, clips) => {
+      setObjectAnimations: (id, clips, options) => {
         const eng = engineRef.current;
         if (!eng) return;
         const obj = eng.objectMap.get(id);
         if (!obj) return;
         eng.mixerMap.delete(id);
         if (clips && clips.length > 0) {
+          const wanted = options?.clipName?.trim().toLowerCase();
+          const chosen =
+            (wanted
+              ? clips.find((c) => (c.name || '').trim().toLowerCase() === wanted) ??
+                clips.find((c) => (c.name || '').trim().toLowerCase().includes(wanted))
+              : undefined) ?? clips[0];
           const mixer = new THREE.AnimationMixer(obj);
-          const action = mixer.clipAction(clips[0]);
+          const action = mixer.clipAction(chosen);
+          if (options?.loop === false) {
+            action.setLoop(THREE.LoopOnce, 1);
+            action.clampWhenFinished = true;
+          } else {
+            action.setLoop(THREE.LoopRepeat, Infinity);
+          }
+          if (typeof options?.speed === 'number' && Number.isFinite(options.speed)) {
+            action.timeScale = Math.max(-5, Math.min(5, options.speed));
+          }
           action.play();
           eng.mixerMap.set(id, mixer);
         }
@@ -3275,6 +3295,72 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.selectionOverlayGroup.visible = prevSel;
         eng.requestRender();
         return outCanvas.toDataURL('image/png');
+      },
+      captureDiagnosticAngleDataUrl: async (angle: 'top_iso' | 'side_alt') => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const src = eng.renderer.domElement;
+        const aspect = Math.max(0.25, (src.width || 1) / Math.max(1, src.height || 1));
+
+        // Frame core non-ground scene bounds so huge terrain slabs don't push the QA camera miles away
+        const coreBox = new THREE.Box3();
+        const fallbackBox = new THREE.Box3();
+        const tmpBox = new THREE.Box3();
+        eng.userRoot.updateWorldMatrix(true, true);
+        eng.userRoot.children.forEach((child) => {
+          if (!child.visible || child.userData?.isStudioHelper) return;
+          tmpBox.setFromObject(child);
+          if (tmpBox.isEmpty()) return;
+          fallbackBox.union(tmpBox);
+          const sz = tmpBox.getSize(new THREE.Vector3());
+          const isHugeFlatGround = Math.max(sz.x, sz.z) > 16 && sz.y < 1.2;
+          if (!isHugeFlatGround) {
+            coreBox.union(tmpBox);
+          }
+        });
+        const targetBox = coreBox.isEmpty() ? fallbackBox : coreBox;
+        if (targetBox.isEmpty()) return null;
+
+        const center = targetBox.getCenter(new THREE.Vector3());
+        const size = targetBox.getSize(new THREE.Vector3());
+        const radius = Math.max(0.9, Math.min(18, size.length() * 0.55));
+        const dist = radius / Math.sin(THREE.MathUtils.degToRad(21));
+
+        const qaCam = new THREE.PerspectiveCamera(42, aspect, 0.05, Math.max(200, dist * 8));
+        if (angle === 'top_iso') {
+          qaCam.position.set(center.x + dist * 0.52, center.y + dist * 0.88, center.z + dist * 0.52);
+        } else {
+          // Place on the opposite side of the active camera horizontally so inverted/hidden faces are revealed
+          const activeOffset = eng.camera.position.clone().sub(center);
+          const sideSign = activeOffset.x >= 0 ? -1 : 1;
+          qaCam.position.set(
+            center.x + sideSign * dist * 0.88,
+            center.y + Math.max(0.6, size.y * 0.45) + dist * 0.28,
+            center.z + (activeOffset.z >= 0 ? 1 : -1) * dist * 0.42
+          );
+        }
+        qaCam.lookAt(center);
+        qaCam.updateMatrixWorld(true);
+
+        const prevTc = eng.transformControls.getHelper().visible;
+        const prevCur = eng.cursor3DGroup.visible;
+        const prevPivot = eng.orbitPivotGroup.visible;
+        const prevSel = eng.selectionOverlayGroup.visible;
+        eng.transformControls.getHelper().visible = false;
+        eng.cursor3DGroup.visible = false;
+        eng.orbitPivotGroup.visible = false;
+        eng.selectionOverlayGroup.visible = false;
+
+        eng.renderer.render(eng.scene, qaCam);
+        const dataUrl = src.toDataURL('image/png');
+
+        // Restore live view immediately with zero flicker or camera state mutation
+        eng.transformControls.getHelper().visible = prevTc;
+        eng.cursor3DGroup.visible = prevCur;
+        eng.orbitPivotGroup.visible = prevPivot;
+        eng.selectionOverlayGroup.visible = prevSel;
+        eng.renderer.render(eng.scene, eng.camera);
+        return dataUrl;
       },
       takePngSnapshot: () => {
         const eng = engineRef.current;

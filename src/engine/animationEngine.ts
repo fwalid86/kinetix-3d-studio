@@ -143,6 +143,102 @@ export interface EvaluatedTransform {
   cameraFov?: number;
 }
 
+function findChannelBracket<T>(
+  kfs: Keyframe[],
+  time: number,
+  getVal: (k: Keyframe) => T | undefined
+):
+  | { kind: 'none' }
+  | { kind: 'single'; value: T }
+  | {
+      kind: 'segment';
+      prevIdx: number;
+      prevVal: T;
+      nextVal: T;
+      alpha: number;
+      channelKfs: Array<{ kf: Keyframe; val: T }>;
+    } {
+  const channelKfs: Array<{ kf: Keyframe; val: T }> = [];
+  for (const kf of kfs) {
+    const val = getVal(kf);
+    if (val !== undefined) {
+      channelKfs.push({ kf, val });
+    }
+  }
+  if (channelKfs.length === 0) return { kind: 'none' };
+  if (channelKfs.length === 1 || time <= channelKfs[0].kf.time) {
+    return { kind: 'single', value: channelKfs[0].val };
+  }
+  const last = channelKfs[channelKfs.length - 1];
+  if (time >= last.kf.time) {
+    return { kind: 'single', value: last.val };
+  }
+  let prevIdx = 0;
+  for (let i = 0; i < channelKfs.length - 1; i++) {
+    if (time >= channelKfs[i].kf.time && time <= channelKfs[i + 1].kf.time) {
+      prevIdx = i;
+      break;
+    }
+  }
+  const prevEntry = channelKfs[prevIdx];
+  const nextEntry = channelKfs[prevIdx + 1];
+  const span = Math.max(0.0001, nextEntry.kf.time - prevEntry.kf.time);
+  const rawAlpha = (time - prevEntry.kf.time) / span;
+  const alpha = evaluateEasing(rawAlpha, nextEntry.kf.easing || 'easeInOut', nextEntry.kf.cubicBezier);
+  return {
+    kind: 'segment',
+    prevIdx,
+    prevVal: prevEntry.val,
+    nextVal: nextEntry.val,
+    alpha,
+    channelKfs,
+  };
+}
+
+function evaluateVec3Channel(
+  kfs: Keyframe[],
+  time: number,
+  fallback: Vec3Tuple,
+  getVal: (k: Keyframe) => Vec3Tuple | undefined,
+  useSmoothCurve = false
+): Vec3Tuple {
+  const br = findChannelBracket(kfs, time, getVal);
+  if (br.kind === 'none') return fallback;
+  if (br.kind === 'single') return br.value;
+  if (useSmoothCurve && br.channelKfs.length >= 3) {
+    const pA = br.prevVal;
+    const pB = br.nextVal;
+    const segSq =
+      (pB[0] - pA[0]) * (pB[0] - pA[0]) +
+      (pB[1] - pA[1]) * (pB[1] - pA[1]) +
+      (pB[2] - pA[2]) * (pB[2] - pA[2]);
+    if (segSq < 1e-8) {
+      // Hold segment: avoid Catmull-Rom overshoot loop out and back
+      return pA;
+    }
+    const u = Math.max(0, Math.min(1, (br.prevIdx + br.alpha) / (br.channelKfs.length - 1)));
+    const pts = br.channelKfs.map(
+      (entry) => new THREE.Vector3(entry.val[0], entry.val[1], entry.val[2])
+    );
+    const curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
+    const sp = curve.getPoint(u);
+    return [sp.x, sp.y, sp.z];
+  }
+  return lerpTuple(br.prevVal, br.nextVal, br.alpha);
+}
+
+function evaluateScalarChannel(
+  kfs: Keyframe[],
+  time: number,
+  fallback: number,
+  getVal: (k: Keyframe) => number | undefined
+): number {
+  const br = findChannelBracket(kfs, time, getVal);
+  if (br.kind === 'none') return fallback;
+  if (br.kind === 'single') return br.value;
+  return br.prevVal + (br.nextVal - br.prevVal) * br.alpha;
+}
+
 export function evaluateNodeAtTime(node: SceneNodeMeta, time: number): EvaluatedTransform {
   const kfs = [...node.keyframes].sort((a, b) => a.time - b.time);
   const defaultTarget = node.cameraTarget ?? [0, 0.9, 0];
@@ -153,9 +249,12 @@ export function evaluateNodeAtTime(node: SceneNodeMeta, time: number): Evaluated
   );
 
   if (kfs.length === 0) {
+    const baseRot = node.jointLimits
+      ? clampRotationToLimits(node.rotation, node.jointLimits)
+      : node.rotation;
     return {
       position: node.position,
-      rotation: node.rotation,
+      rotation: baseRot,
       scale: node.scale,
       opacity: node.material.opacity,
       emissiveIntensity: node.material.emissiveIntensity,
@@ -167,141 +266,77 @@ export function evaluateNodeAtTime(node: SceneNodeMeta, time: number): Evaluated
     };
   }
 
-  if (time <= kfs[0].time) {
-    return {
-      position: kfs[0].position ?? node.position,
-      rotation: kfs[0].rotation ?? node.rotation,
-      scale: kfs[0].scale ?? node.scale,
-      opacity: kfs[0].opacity ?? node.material.opacity,
-      emissiveIntensity: kfs[0].emissiveIntensity ?? node.material.emissiveIntensity,
-      color: kfs[0].color ?? node.material.color,
-      hasMaterialTrack,
-      visible: kfs[0].visible ?? node.visible,
-      cameraTarget: kfs[0].cameraTarget ?? defaultTarget,
-      cameraFov: kfs[0].cameraFov ?? defaultFov,
-    };
-  }
+  const useSmooth = node.kind === 'camera' || Boolean(node.smoothPath);
+  const finalPos = evaluateVec3Channel(kfs, time, node.position, (k) => k.position, useSmooth);
+  const finalScale = evaluateVec3Channel(kfs, time, node.scale, (k) => k.scale, false);
+  const finalTarget =
+    node.kind === 'camera'
+      ? evaluateVec3Channel(kfs, time, defaultTarget, (k) => k.cameraTarget, true)
+      : defaultTarget;
+  const finalFov =
+    node.kind === 'camera'
+      ? evaluateScalarChannel(kfs, time, defaultFov, (k) => k.cameraFov)
+      : defaultFov;
 
-  const last = kfs[kfs.length - 1];
-  if (time >= last.time) {
-    return {
-      position: last.position ?? node.position,
-      rotation: last.rotation ?? node.rotation,
-      scale: last.scale ?? node.scale,
-      opacity: last.opacity ?? node.material.opacity,
-      emissiveIntensity: last.emissiveIntensity ?? node.material.emissiveIntensity,
-      color: last.color ?? node.material.color,
-      hasMaterialTrack,
-      visible: last.visible ?? node.visible,
-      cameraTarget: last.cameraTarget ?? defaultTarget,
-      cameraFov: last.cameraFov ?? defaultFov,
-    };
-  }
-
-  // Find bracketing keyframes
-  let prevIdx = 0;
-  for (let i = 0; i < kfs.length - 1; i++) {
-    if (time >= kfs[i].time && time <= kfs[i + 1].time) {
-      prevIdx = i;
-      break;
-    }
-  }
-  const prev = kfs[prevIdx];
-  const next = kfs[prevIdx + 1];
-
-  const span = Math.max(0.0001, next.time - prev.time);
-  const rawAlpha = (time - prev.time) / span;
-  const alpha = evaluateEasing(rawAlpha, next.easing || 'easeInOut', next.cubicBezier);
-
-  const pA = prev.position ?? node.position;
-  const pB = next.position ?? pA;
-  const rA = prev.rotation ?? node.rotation;
-  const rB = next.rotation ?? rA;
-  const sA = prev.scale ?? node.scale;
-  const sB = next.scale ?? sA;
-
-  const opA = prev.opacity ?? node.material.opacity;
-  const opB = next.opacity ?? opA;
-  const emA = prev.emissiveIntensity ?? node.material.emissiveIntensity;
-  const emB = next.emissiveIntensity ?? emA;
-  const cA = prev.color ?? node.material.color;
-  const cB = next.color ?? cA;
-  let finalColor = cA;
-  if (cA !== cB) {
-    _colA.set(cA);
-    _colB.set(cB);
-    _colA.lerp(_colB, Math.max(0, Math.min(1, alpha)));
-    finalColor = `#${_colA.getHexString()}`;
-  }
-
-  const tA = prev.cameraTarget ?? defaultTarget;
-  const tB = next.cameraTarget ?? tA;
-  const fA = prev.cameraFov ?? defaultFov;
-  const fB = next.cameraFov ?? fA;
-
-  // Smooth Catmull-Rom spline interpolation for cameras or objects with smoothPath enabled (>= 3 keyframes)
-  let finalPos = lerpTuple(pA, pB, alpha);
-  let finalTarget = lerpTuple(tA, tB, alpha);
-
-  if ((node.kind === 'camera' || node.smoothPath) && kfs.length >= 3) {
-    // Map segment [prevIdx -> prevIdx+1] to CatmullRomCurve3's uniform index parameter i / (N - 1)
-    // so non-uniform keyframe timestamps hit exact keyframe coordinates at every keyframe time.
-    const u = Math.max(0, Math.min(1, (prevIdx + alpha) / (kfs.length - 1)));
-
-    const posSegSq =
-      (pB[0] - pA[0]) * (pB[0] - pA[0]) +
-      (pB[1] - pA[1]) * (pB[1] - pA[1]) +
-      (pB[2] - pA[2]) * (pB[2] - pA[2]);
-    if (posSegSq < 1e-8) {
-      // Hold segment: avoid Catmull-Rom overshoot loop out and back
-      finalPos = pA;
-    } else {
-      let runningPos = node.position;
-      const posPts = kfs.map((k) => {
-        if (k.position) runningPos = k.position;
-        return new THREE.Vector3(runningPos[0], runningPos[1], runningPos[2]);
-      });
-      const posCurve = new THREE.CatmullRomCurve3(posPts, false, 'catmullrom', 0.5);
-      const sp = posCurve.getPoint(u);
-      finalPos = [sp.x, sp.y, sp.z];
-    }
-
-    if (node.kind === 'camera') {
-      const tgtSegSq =
-        (tB[0] - tA[0]) * (tB[0] - tA[0]) +
-        (tB[1] - tA[1]) * (tB[1] - tA[1]) +
-        (tB[2] - tA[2]) * (tB[2] - tA[2]);
-      if (tgtSegSq < 1e-8) {
-        finalTarget = tA;
-      } else {
-        let runningTgt = defaultTarget;
-        const tgtPts = kfs.map((k) => {
-          if (k.cameraTarget) runningTgt = k.cameraTarget;
-          return new THREE.Vector3(runningTgt[0], runningTgt[1], runningTgt[2]);
-        });
-        const tgtCurve = new THREE.CatmullRomCurve3(tgtPts, false, 'catmullrom', 0.5);
-        const st = tgtCurve.getPoint(u);
-        finalTarget = [st.x, st.y, st.z];
-      }
-    }
-  }
-
-  let finalRot = interpolateRotationEuler(rA, rB, alpha);
+  const rotBr = findChannelBracket(kfs, time, (k) => k.rotation);
+  let finalRot: Vec3Tuple =
+    rotBr.kind === 'none'
+      ? node.rotation
+      : rotBr.kind === 'single'
+      ? rotBr.value
+      : interpolateRotationEuler(rotBr.prevVal, rotBr.nextVal, rotBr.alpha);
   if (node.jointLimits) {
     finalRot = clampRotationToLimits(finalRot, node.jointLimits);
   }
 
+  const finalOpacity = Math.max(
+    0,
+    Math.min(1, evaluateScalarChannel(kfs, time, node.material.opacity, (k) => k.opacity))
+  );
+  const finalEmissive = Math.max(
+    0,
+    evaluateScalarChannel(
+      kfs,
+      time,
+      node.material.emissiveIntensity,
+      (k) => k.emissiveIntensity
+    )
+  );
+
+  const colBr = findChannelBracket(kfs, time, (k) => k.color);
+  let finalColor = node.material.color;
+  if (colBr.kind === 'single') {
+    finalColor = colBr.value;
+  } else if (colBr.kind === 'segment') {
+    if (colBr.prevVal === colBr.nextVal) {
+      finalColor = colBr.prevVal;
+    } else {
+      _colA.set(colBr.prevVal);
+      _colB.set(colBr.nextVal);
+      _colA.lerp(_colB, Math.max(0, Math.min(1, colBr.alpha)));
+      finalColor = `#${_colA.getHexString()}`;
+    }
+  }
+
+  const visBr = findChannelBracket(kfs, time, (k) => k.visible);
+  const finalVisible =
+    visBr.kind === 'none'
+      ? node.visible
+      : visBr.kind === 'single'
+      ? visBr.value
+      : visBr.prevVal;
+
   return {
     position: finalPos,
     rotation: finalRot,
-    scale: lerpTuple(sA, sB, alpha),
-    opacity: opA + (opB - opA) * alpha,
-    emissiveIntensity: emA + (emB - emA) * alpha,
+    scale: finalScale,
+    opacity: finalOpacity,
+    emissiveIntensity: finalEmissive,
     color: finalColor,
     hasMaterialTrack,
-    visible: prev.visible ?? node.visible,
+    visible: finalVisible,
     cameraTarget: finalTarget,
-    cameraFov: fA + (fB - fA) * alpha,
+    cameraFov: finalFov,
   };
 }
 

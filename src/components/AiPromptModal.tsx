@@ -6,6 +6,7 @@ import {
   Download,
   FileJson,
   FileText,
+  FolderArchive,
   X,
 } from 'lucide-react';
 import {
@@ -19,6 +20,7 @@ import {
   ExternalPromptFocusPreset,
   buildExternalAiContextPrompt,
 } from '../engine/aiPromptExporter';
+import { generateFullAiDocsZipBlob } from '../engine/aiFullDocsExporter';
 
 const FOCUS_PRESETS: Array<{
   id: ExternalPromptFocusPreset;
@@ -60,9 +62,12 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
   const [focusPreset, setFocusPreset] = useState<ExternalPromptFocusPreset>('auto');
   const [includeCurrentScene, setIncludeCurrentScene] = useState(false);
   const [includeExamples, setIncludeExamples] = useState(true);
+  const [compactMode, setCompactMode] = useState(false);
+  const [planFirst, setPlanFirst] = useState(false);
   const [userIdea, setUserIdea] = useState('');
   const [editedPrompt, setEditedPrompt] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -86,6 +91,8 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
         screenPreview,
         includeCurrentScene,
         includeExamples,
+        compactMode,
+        planFirst,
         userIdea,
       }),
     [
@@ -99,6 +106,8 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
       screenPreview,
       includeCurrentScene,
       includeExamples,
+      compactMode,
+      planFirst,
       userIdea,
     ]
   );
@@ -135,6 +144,23 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleDownloadDocsZip = async () => {
+    if (downloadingZip) return;
+    setDownloadingZip(true);
+    try {
+      const snapshot = includeCurrentScene ? rawPromptText : undefined;
+      const { blob } = await generateFullAiDocsZipBlob(snapshot);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'kinetix-3d-studio-full-docs.zip';
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="w-full max-w-4xl max-h-[92vh] rounded-xl bg-[#12161f] border border-cyan-500/40 shadow-2xl flex flex-col overflow-hidden text-slate-100">
@@ -164,6 +190,31 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
           <button
             type="button"
             onClick={() => {
+              setMode('script');
+              setEditedPrompt(null);
+            }}
+            className={`px-4 py-2.5 text-left flex items-center gap-2.5 border-b-2 transition-colors ${
+              mode === 'script'
+                ? 'bg-[#171e2c] border-violet-400 text-violet-100'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Code2 className="w-4 h-4 text-violet-400 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap">
+                <span>Script Animasi (kx.* / JS)</span>
+                <span className="px-1.5 py-0.5 rounded bg-violet-500/25 border border-violet-400/40 text-[9px] font-semibold text-violet-200">
+                  Direkomendasikan · Paling Akurat
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-400 truncate">
+                Helper posisi, sendi &amp; autoHeal — jauh lebih akurat untuk ChatGPT gratis / LLM lain
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setMode('full_project');
               setEditedPrompt(null);
             }}
@@ -177,32 +228,12 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
             <div className="min-w-0 flex-1">
               <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap">
                 <span>Full Project (.kinetix3d.json)</span>
-                <span className="px-1.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/40 text-[9px] font-semibold text-cyan-200">
-                  Utama · Output JSON
+                <span className="px-1.5 py-0.5 rounded bg-slate-700/60 border border-white/15 text-[9px] font-medium text-slate-300">
+                  Alternatif · Output JSON
                 </span>
               </div>
               <div className="text-[10px] text-slate-400 truncate">
-                Geometri 3D kurva, rigging, Storyboard multi-scene, kamera &amp; subtitle
-              </div>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('script');
-              setEditedPrompt(null);
-            }}
-            className={`px-4 py-2.5 text-left flex items-center gap-2.5 border-b-2 transition-colors ${
-              mode === 'script'
-                ? 'bg-[#171e2c] border-violet-400 text-violet-100'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Code2 className="w-4 h-4 text-violet-400 shrink-0" />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold">Script Animasi (kx.* / JS)</div>
-              <div className="text-[10px] text-slate-400 truncate">
-                Opsional · Output kode JavaScript untuk Scripting Editor
+                Impor langsung file JSON (butuh hitung koordinat manual · cocok untuk model kuat)
               </div>
             </div>
           </button>
@@ -240,6 +271,36 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
                 <span>
                   Sertakan Contoh {mode === 'full_project' ? 'JSON Multi-Scene' : 'Script Rigging'}
                 </span>
+              </label>
+              <label
+                className="flex items-center gap-1.5 text-emerald-200 cursor-pointer"
+                title="Prompt lebih pendek & fokus pada 12 helper paling aman agar model standar / ChatGPT gratis lebih akurat"
+              >
+                <input
+                  type="checkbox"
+                  checked={compactMode}
+                  onChange={(e) => {
+                    setCompactMode(e.target.checked);
+                    setEditedPrompt(null);
+                  }}
+                  className="accent-emerald-400"
+                />
+                <span>Mode Ringkas (Ramah ChatGPT Gratis / Model Standar)</span>
+              </label>
+              <label
+                className="flex items-center gap-1.5 text-amber-200 cursor-pointer"
+                title="AI wajib menyusun rencana tata letak, ukuran, kesatuan objek, perhitungan animasi & arah kamera dulu sebelum menulis kode"
+              >
+                <input
+                  type="checkbox"
+                  checked={planFirst}
+                  onChange={(e) => {
+                    setPlanFirst(e.target.checked);
+                    setEditedPrompt(null);
+                  }}
+                  className="accent-amber-400"
+                />
+                <span>Mode 2-Langkah (Rencana Dulu → Kode)</span>
               </label>
               {editedPrompt !== null && (
                 <button
@@ -335,6 +396,16 @@ export const AiPromptModal: React.FC<AiPromptModalProps> = ({
                   <span>Salin Raw Prompt</span>
                 </>
               )}
+            </button>
+            <button
+              type="button"
+              disabled={downloadingZip}
+              onClick={handleDownloadDocsZip}
+              title="Unduh paket lengkap dokumentasi semua tool 3D, API kx.*, katalog assetKey, contoh script, & prompt siap upload ke ChatGPT/Claude/Gemini"
+              className="px-3 py-1.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/45 text-xs font-semibold text-violet-100 flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <FolderArchive className="w-3.5 h-3.5 text-violet-300" />
+              <span>{downloadingZip ? 'Menyiapkan ZIP...' : 'Full Docs (.zip)'}</span>
             </button>
             <button
               type="button"
