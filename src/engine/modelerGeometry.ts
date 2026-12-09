@@ -1689,3 +1689,797 @@ export function applySculptBrush(
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
 }
+
+export type MeshTopologyIssueCode =
+  | 'empty_geometry'
+  | 'non_finite_vertex'
+  | 'degenerate_triangles'
+  | 'inverted_winding'
+  | 'missing_normals'
+  | 'missing_uvs'
+  | 'high_poly_budget';
+
+export interface MeshTopologyIssue {
+  code: MeshTopologyIssueCode;
+  severity: 'warn' | 'info';
+  message: string;
+}
+
+export interface MeshTopologyReport {
+  valid: boolean;
+  vertexCount: number;
+  triangleCount: number;
+  degenerateTriangles: number;
+  nonFiniteValues: number;
+  replacedNonFinite: number;
+  signedVolume: number;
+  isClosedApprox: boolean;
+  boundaryEdgeCount: number;
+  repairedWinding: boolean;
+  repairedNormals: boolean;
+  generatedUvs: boolean;
+  boundsSize: [number, number, number];
+  issues: MeshTopologyIssue[];
+}
+
+export interface MeshTopologyOptions {
+  autoRepair?: boolean;
+  maxTriangles?: number;
+  checkWinding?: boolean;
+  ensureUvs?: boolean;
+}
+
+function generateAutoBoxUvs(geo: THREE.BufferGeometry): void {
+  const pos = geo.attributes.position as THREE.BufferAttribute | undefined;
+  if (!pos || pos.count === 0) return;
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  if (!bb) return;
+  const size = new THREE.Vector3();
+  bb.getSize(size);
+  const sx = Math.max(1e-4, size.x);
+  const sy = Math.max(1e-4, size.y);
+  const sz = Math.max(1e-4, size.z);
+  const norm = geo.attributes.normal as THREE.BufferAttribute | undefined;
+
+  const uvs = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const nx = norm ? Math.abs(norm.getX(i)) : 0;
+    const ny = norm ? Math.abs(norm.getY(i)) : 0;
+    const nz = norm ? Math.abs(norm.getZ(i)) : 1;
+
+    let u = 0;
+    let v = 0;
+    if (ny >= nx && ny >= nz) {
+      u = (x - bb.min.x) / sx;
+      v = (z - bb.min.z) / sz;
+    } else if (nx >= ny && nx >= nz) {
+      u = (z - bb.min.z) / sz;
+      v = (y - bb.min.y) / sy;
+    } else {
+      u = (x - bb.min.x) / sx;
+      v = (y - bb.min.y) / sy;
+    }
+    uvs[i * 2] = Math.max(0, Math.min(1, Number.isFinite(u) ? u : 0));
+    uvs[i * 2 + 1] = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+}
+
+/**
+ * Validates BufferGeometry topology (finite vertices, degenerate triangles, outward winding via signed volume,
+ * normals, UVs, and polygon budget) and optionally repairs winding, normals, UVs, and NaN vertices.
+ */
+export function validateAndRepairMeshTopology(
+  geo: THREE.BufferGeometry,
+  opts: MeshTopologyOptions = {}
+): MeshTopologyReport {
+  const autoRepair = opts.autoRepair !== false;
+  const maxTriangles = Math.max(100, opts.maxTriangles ?? 80000);
+  const checkWinding = opts.checkWinding !== false;
+  const ensureUvs = opts.ensureUvs !== false;
+
+  const issues: MeshTopologyIssue[] = [];
+  const posAttr = geo.attributes?.position as THREE.BufferAttribute | undefined;
+
+  if (!posAttr || posAttr.count < 3) {
+    issues.push({
+      code: 'empty_geometry',
+      severity: 'warn',
+      message: 'Geometri mesh kosong atau memiliki kurang dari 3 vertex.',
+    });
+    return {
+      valid: false,
+      vertexCount: posAttr?.count ?? 0,
+      triangleCount: 0,
+      degenerateTriangles: 0,
+      nonFiniteValues: 0,
+      replacedNonFinite: 0,
+      signedVolume: 0,
+      isClosedApprox: false,
+      boundaryEdgeCount: 0,
+      repairedWinding: false,
+      repairedNormals: false,
+      generatedUvs: false,
+      boundsSize: [0, 0, 0],
+      issues,
+    };
+  }
+
+  let nonFiniteValues = 0;
+  let replacedNonFinite = 0;
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const z = posAttr.getZ(i);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      nonFiniteValues +=
+        (Number.isFinite(x) ? 0 : 1) +
+        (Number.isFinite(y) ? 0 : 1) +
+        (Number.isFinite(z) ? 0 : 1);
+      if (autoRepair) {
+        posAttr.setXYZ(
+          i,
+          Number.isFinite(x) ? x : 0,
+          Number.isFinite(y) ? y : 0,
+          Number.isFinite(z) ? z : 0
+        );
+        replacedNonFinite++;
+      }
+    }
+  }
+  if (replacedNonFinite > 0) {
+    posAttr.needsUpdate = true;
+  }
+  if (nonFiniteValues > 0) {
+    issues.push({
+      code: 'non_finite_vertex',
+      severity: autoRepair ? 'info' : 'warn',
+      message: `${nonFiniteValues} koordinat vertex NaN/Infinity terdeteksi${
+        autoRepair ? ' dan dinormalkan ke 0' : ''
+      }.`,
+    });
+  }
+
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox ?? new THREE.Box3();
+  const center = new THREE.Vector3();
+  const size = new THREE.Vector3();
+  if (!bb.isEmpty()) {
+    bb.getCenter(center);
+    bb.getSize(size);
+  }
+
+  const indexAttr = geo.index;
+  const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(posAttr.count / 3);
+
+  if (triCount === 0) {
+    issues.push({
+      code: 'empty_geometry',
+      severity: 'warn',
+      message: 'Geometri tidak memiliki triangle yang valid.',
+    });
+    return {
+      valid: false,
+      vertexCount: posAttr.count,
+      triangleCount: 0,
+      degenerateTriangles: 0,
+      nonFiniteValues,
+      replacedNonFinite,
+      signedVolume: 0,
+      isClosedApprox: false,
+      boundaryEdgeCount: 0,
+      repairedWinding: false,
+      repairedNormals: false,
+      generatedUvs: false,
+      boundsSize: [size.x, size.y, size.z],
+      issues,
+    };
+  }
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+
+  // Compute vertex clusters quickly for manifold/closedness edge count
+  const clusterKeys = new Array<string>(posAttr.count);
+  for (let i = 0; i < posAttr.count; i++) {
+    clusterKeys[i] = posKey(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
+  }
+  const edgeUseCount = new Map<string, number>();
+
+  let degenerateTriangles = 0;
+  let signedVolume = 0;
+
+  for (let t = 0; t < triCount; t++) {
+    const ia = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+    const ib = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+    const ic = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+
+    vA.fromBufferAttribute(posAttr, ia).sub(center);
+    vB.fromBufferAttribute(posAttr, ib).sub(center);
+    vC.fromBufferAttribute(posAttr, ic).sub(center);
+
+    ab.subVectors(vB, vA);
+    ac.subVectors(vC, vA);
+    cross.crossVectors(ab, ac);
+
+    if (cross.lengthSq() < 1e-14) {
+      degenerateTriangles++;
+    } else {
+      signedVolume += vA.dot(cross.copy(vB).cross(vC)) / 6;
+    }
+
+    const ka = clusterKeys[ia];
+    const kb = clusterKeys[ib];
+    const kc = clusterKeys[ic];
+    const pairs: Array<[string, string]> = [
+      [ka, kb],
+      [kb, kc],
+      [kc, ka],
+    ];
+    for (const [k1, k2] of pairs) {
+      if (k1 === k2) continue;
+      const eKey = k1 < k2 ? `${k1}|${k2}` : `${k2}|${k1}`;
+      edgeUseCount.set(eKey, (edgeUseCount.get(eKey) ?? 0) + 1);
+    }
+  }
+
+  let boundaryEdgeCount = 0;
+  edgeUseCount.forEach((cnt) => {
+    if (cnt === 1) boundaryEdgeCount++;
+  });
+  const isClosedApprox = boundaryEdgeCount === 0 && edgeUseCount.size >= 3;
+
+  let repairedWinding = false;
+  if (isClosedApprox && checkWinding && signedVolume < -1e-6) {
+    if (autoRepair) {
+      if (indexAttr) {
+        for (let t = 0; t < triCount; t++) {
+          const i1 = indexAttr.getX(t * 3 + 1);
+          const i2 = indexAttr.getX(t * 3 + 2);
+          indexAttr.setX(t * 3 + 1, i2);
+          indexAttr.setX(t * 3 + 2, i1);
+        }
+        indexAttr.needsUpdate = true;
+      } else {
+        const swapAttrPair = (attr: THREE.BufferAttribute, idx1: number, idx2: number) => {
+          const itemSize = attr.itemSize;
+          for (let c = 0; c < itemSize; c++) {
+            const tmp = attr.array[idx1 * itemSize + c];
+            attr.array[idx1 * itemSize + c] = attr.array[idx2 * itemSize + c];
+            attr.array[idx2 * itemSize + c] = tmp;
+          }
+        };
+        const uvAttr = geo.attributes.uv as THREE.BufferAttribute | undefined;
+        const colorAttr = geo.attributes.color as THREE.BufferAttribute | undefined;
+        for (let t = 0; t < triCount; t++) {
+          const i1 = t * 3 + 1;
+          const i2 = t * 3 + 2;
+          swapAttrPair(posAttr, i1, i2);
+          if (uvAttr) swapAttrPair(uvAttr, i1, i2);
+          if (colorAttr) swapAttrPair(colorAttr, i1, i2);
+        }
+        posAttr.needsUpdate = true;
+        if (uvAttr) uvAttr.needsUpdate = true;
+        if (colorAttr) colorAttr.needsUpdate = true;
+      }
+      signedVolume = -signedVolume;
+      repairedWinding = true;
+      issues.push({
+        code: 'inverted_winding',
+        severity: 'info',
+        message: 'Orientasi face/winding terbalik terdeteksi pada mesh tertutup dan dibalik otomatis ke arah luar.',
+      });
+    } else {
+      issues.push({
+        code: 'inverted_winding',
+        severity: 'warn',
+        message: `Mesh tertutup memiliki signedVolume negatif (${signedVolume.toFixed(4)}) — normal mengarah ke dalam.`,
+      });
+    }
+  }
+
+  let repairedNormals = false;
+  if (!geo.attributes.normal || repairedWinding || replacedNonFinite > 0) {
+    if (autoRepair) {
+      geo.computeVertexNormals();
+      repairedNormals = true;
+    } else if (!geo.attributes.normal) {
+      issues.push({
+        code: 'missing_normals',
+        severity: 'warn',
+        message: 'Atribut vertex normal belum ada pada BufferGeometry.',
+      });
+    }
+  }
+
+  let generatedUvs = false;
+  const existingUv = geo.attributes.uv as THREE.BufferAttribute | undefined;
+  let hasInvalidUv = !existingUv || existingUv.count !== posAttr.count;
+  if (!hasInvalidUv && existingUv) {
+    for (let i = 0; i < existingUv.count; i++) {
+      if (!Number.isFinite(existingUv.getX(i)) || !Number.isFinite(existingUv.getY(i))) {
+        hasInvalidUv = true;
+        break;
+      }
+    }
+  }
+  if (ensureUvs && hasInvalidUv) {
+    if (autoRepair) {
+      generateAutoBoxUvs(geo);
+      generatedUvs = true;
+    } else {
+      issues.push({
+        code: 'missing_uvs',
+        severity: 'warn',
+        message: 'Atribut UV belum lengkap atau mengandung nilai tidak valid.',
+      });
+    }
+  }
+
+  if (degenerateTriangles > Math.max(4, triCount * 0.25)) {
+    issues.push({
+      code: 'degenerate_triangles',
+      severity: 'warn',
+      message: `${degenerateTriangles} dari ${triCount} segitiga memiliki luas mendekati nol (degenerate).`,
+    });
+  }
+
+  if (triCount > maxTriangles) {
+    issues.push({
+      code: 'high_poly_budget',
+      severity: 'warn',
+      message: `Mesh memiliki ${triCount.toLocaleString()} segitiga (melebihi batas sehat ${maxTriangles.toLocaleString()}).`,
+    });
+  }
+
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  const finalSize = new THREE.Vector3();
+  geo.boundingBox?.getSize(finalSize);
+
+  const hasWarn = issues.some((it) => it.severity === 'warn');
+  return {
+    valid: !hasWarn,
+    vertexCount: posAttr.count,
+    triangleCount: triCount,
+    degenerateTriangles,
+    nonFiniteValues,
+    replacedNonFinite,
+    signedVolume,
+    isClosedApprox,
+    boundaryEdgeCount,
+    repairedWinding,
+    repairedNormals,
+    generatedUvs,
+    boundsSize: [finalSize.x, finalSize.y, finalSize.z],
+    issues,
+  };
+}
+
+export type LoftRingPoint = Point2D | [number, number] | [number, number, number] | THREE.Vector3;
+
+export interface LoftProfileSpec {
+  y?: number;
+  center?: [number, number, number];
+  offsetX?: number;
+  offsetZ?: number;
+  radius?: number;
+  rx?: number;
+  rz?: number;
+  radiusX?: number;
+  radiusZ?: number;
+  tiltX?: number;
+  tiltZ?: number;
+  twistDeg?: number;
+  points?: LoftRingPoint[];
+}
+
+export type LoftProfileInput = LoftProfileSpec | LoftRingPoint[];
+
+export interface LoftBuildOptions {
+  radialSegments?: number;
+  longitudinalSteps?: number;
+  closedCaps?: boolean;
+  smoothSpline?: boolean;
+  center?: boolean;
+  groundToFloor?: boolean;
+}
+
+function sampleClosedPointLoop3D(pts: THREE.Vector3[], count: number): THREE.Vector3[] {
+  if (pts.length === 0) {
+    return Array.from({ length: count }, (_, k) => {
+      const a = (k / count) * Math.PI * 2;
+      return new THREE.Vector3(Math.cos(a) * 0.5, 0, -Math.sin(a) * 0.5);
+    });
+  }
+  if (pts.length === 1) {
+    return Array.from({ length: count }, () => pts[0].clone());
+  }
+
+  // Ensure consistent CCW orientation around ring centroid when projected onto ring plane
+  const centroid = new THREE.Vector3();
+  pts.forEach((p) => centroid.add(p));
+  centroid.divideScalar(pts.length);
+
+  // Measure signed area in XZ projection to unify winding direction
+  let signedXzArea = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    signedXzArea += (a.x - centroid.x) * (b.z - centroid.z) - (b.x - centroid.x) * (a.z - centroid.z);
+  }
+  // Standard ring angle θ goes +X -> -Z (signedXzArea < 0 in screen XZ)
+  const ordered = signedXzArea > 1e-6 ? [...pts].reverse() : [...pts];
+
+  // Rotate starting point so index 0 aligns closest to +X from centroid (prevents seam twist between rings)
+  let bestStartIdx = 0;
+  let bestAngleScore = -Infinity;
+  for (let i = 0; i < ordered.length; i++) {
+    const dx = ordered[i].x - centroid.x;
+    const dz = ordered[i].z - centroid.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-6) continue;
+    const score = dx / len - Math.abs(dz / len) * 0.15;
+    if (score > bestAngleScore) {
+      bestAngleScore = score;
+      bestStartIdx = i;
+    }
+  }
+  const rotated = [...ordered.slice(bestStartIdx), ...ordered.slice(0, bestStartIdx)];
+
+  const n = rotated.length;
+  const cumLen = new Array<number>(n + 1).fill(0);
+  for (let i = 0; i < n; i++) {
+    cumLen[i + 1] = cumLen[i] + rotated[i].distanceTo(rotated[(i + 1) % n]);
+  }
+  const totalLen = cumLen[n];
+  if (totalLen < 1e-6) {
+    return Array.from({ length: count }, () => centroid.clone());
+  }
+
+  const out: THREE.Vector3[] = [];
+  let segIdx = 0;
+  for (let k = 0; k < count; k++) {
+    const targetD = (k / count) * totalLen;
+    while (segIdx < n - 1 && cumLen[segIdx + 1] < targetD) {
+      segIdx++;
+    }
+    const segStart = cumLen[segIdx];
+    const segEnd = cumLen[segIdx + 1];
+    const t = segEnd > segStart ? (targetD - segStart) / (segEnd - segStart) : 0;
+    const p0 = rotated[segIdx];
+    const p1 = rotated[(segIdx + 1) % n];
+    out.push(new THREE.Vector3().lerpVectors(p0, p1, Math.max(0, Math.min(1, t))));
+  }
+  return out;
+}
+
+function normalizeLoftProfileRing(
+  input: LoftProfileInput,
+  fallbackY: number,
+  radialSegments: number
+): THREE.Vector3[] {
+  if (Array.isArray(input)) {
+    const rawPts = input
+      .map((item) => {
+        if (item instanceof THREE.Vector3) {
+          return item.clone();
+        }
+        if (Array.isArray(item)) {
+          const x = Number(item[0]) || 0;
+          if (item.length >= 3) {
+            return new THREE.Vector3(x, Number(item[1]) || 0, Number(item[2]) || 0);
+          }
+          return new THREE.Vector3(x, fallbackY, Number(item[1]) || 0);
+        }
+        if (item && typeof item === 'object') {
+          const p = item as { x?: number; y?: number; z?: number };
+          if (typeof p.z === 'number') {
+            return new THREE.Vector3(Number(p.x) || 0, Number(p.y) || 0, Number(p.z) || 0);
+          }
+          return new THREE.Vector3(Number(p.x) || 0, fallbackY, Number(p.y) || 0);
+        }
+        return null;
+      })
+      .filter((p): p is THREE.Vector3 => Boolean(p));
+
+    return sampleClosedPointLoop3D(rawPts, radialSegments);
+  }
+
+  const spec = input ?? {};
+  const cx = Array.isArray(spec.center) ? Number(spec.center[0]) || 0 : Number(spec.offsetX) || 0;
+  const cy = Array.isArray(spec.center)
+    ? Number(spec.center[1]) || 0
+    : typeof spec.y === 'number' && Number.isFinite(spec.y)
+      ? spec.y
+      : fallbackY;
+  const cz = Array.isArray(spec.center) ? Number(spec.center[2]) || 0 : Number(spec.offsetZ) || 0;
+
+  if (Array.isArray(spec.points) && spec.points.length > 0) {
+    const rawPts = spec.points
+      .map((item) => {
+        if (item instanceof THREE.Vector3) return item.clone();
+        if (Array.isArray(item)) {
+          if (item.length >= 3) {
+            return new THREE.Vector3(
+              cx + (Number(item[0]) || 0),
+              cy + (Number(item[1]) || 0),
+              cz + (Number(item[2]) || 0)
+            );
+          }
+          return new THREE.Vector3(cx + (Number(item[0]) || 0), cy, cz + (Number(item[1]) || 0));
+        }
+        const p = item as { x?: number; y?: number; z?: number };
+        if (typeof p.z === 'number') {
+          return new THREE.Vector3(
+            cx + (Number(p.x) || 0),
+            cy + (Number(p.y) || 0),
+            cz + (Number(p.z) || 0)
+          );
+        }
+        return new THREE.Vector3(cx + (Number(p.x) || 0), cy, cz + (Number(p.y) || 0));
+      })
+      .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z));
+    return sampleClosedPointLoop3D(rawPts, radialSegments);
+  }
+
+  const baseR =
+    typeof spec.radius === 'number' && Number.isFinite(spec.radius) ? Math.max(0.002, spec.radius) : 0.5;
+  const rx = Math.max(0.002, Number(spec.rx ?? spec.radiusX ?? baseR) || baseR);
+  const rz = Math.max(0.002, Number(spec.rz ?? spec.radiusZ ?? baseR) || baseR);
+  const twistRad = ((Number(spec.twistDeg) || 0) * Math.PI) / 180;
+  const tiltX = Number(spec.tiltX) || 0;
+  const tiltZ = Number(spec.tiltZ) || 0;
+  const euler = new THREE.Euler(tiltX, 0, tiltZ, 'XYZ');
+
+  const ring: THREE.Vector3[] = [];
+  const offset = new THREE.Vector3();
+  for (let k = 0; k < radialSegments; k++) {
+    const theta = (k / radialSegments) * Math.PI * 2 + twistRad;
+    offset.set(Math.cos(theta) * rx, 0, -Math.sin(theta) * rz);
+    if (tiltX !== 0 || tiltZ !== 0) offset.applyEuler(euler);
+    ring.push(new THREE.Vector3(cx + offset.x, cy + offset.y, cz + offset.z));
+  }
+  return ring;
+}
+
+/**
+ * Builds a smooth watertight BufferGeometry by lofting across 2+ cross-section profiles.
+ * Automatically interpolates longitudinal spline rings, closes end caps, assigns clean UVs,
+ * computes smooth vertex normals, and enforces outward manifold winding.
+ */
+export function buildLoftBufferGeometry(
+  profiles: LoftProfileInput[],
+  opts: LoftBuildOptions = {}
+): THREE.BufferGeometry {
+  const radialSegments = Math.max(6, Math.min(96, Math.round(opts.radialSegments ?? 24)));
+  const closedCaps = opts.closedCaps !== false;
+  const smoothSpline = opts.smoothSpline !== false;
+
+  const safeProfiles: LoftProfileInput[] =
+    Array.isArray(profiles) && profiles.length >= 2
+      ? profiles
+      : [
+          { y: 0, rx: 0.45, rz: 0.45 },
+          { y: 0.65, rx: 0.6, rz: 0.5 },
+          { y: 1.3, rx: 0.28, rz: 0.28 },
+        ];
+
+  const baseRings = safeProfiles.map((prof, idx) =>
+    normalizeLoftProfileRing(prof, idx * (1.2 / Math.max(1, safeProfiles.length - 1)), radialSegments)
+  );
+
+  // Longitudinal Catmull-Rom interpolation across rings when >= 3 profiles are supplied
+  let rings = baseRings;
+  const defaultSteps =
+    baseRings.length >= 3 && smoothSpline ? Math.min(64, Math.max(baseRings.length * 3, 12)) : baseRings.length - 1;
+  const segV = Math.max(
+    baseRings.length - 1,
+    Math.min(72, Math.round(opts.longitudinalSteps ?? defaultSteps))
+  );
+
+  if (smoothSpline && baseRings.length >= 3 && segV > baseRings.length - 1) {
+    const curves: THREE.CatmullRomCurve3[] = [];
+    for (let k = 0; k < radialSegments; k++) {
+      const colPts = baseRings.map((ring) => ring[k]);
+      curves.push(new THREE.CatmullRomCurve3(colPts, false, 'centripetal', 0.45));
+    }
+    rings = [];
+    for (let j = 0; j <= segV; j++) {
+      const t = j / segV;
+      const ring: THREE.Vector3[] = [];
+      for (let k = 0; k < radialSegments; k++) {
+        ring.push(curves[k].getPoint(t));
+      }
+      rings.push(ring);
+    }
+  }
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const ringCount = rings.length;
+  const stride = radialSegments + 1;
+
+  for (let j = 0; j < ringCount; j++) {
+    const v = ringCount > 1 ? j / (ringCount - 1) : 0;
+    const ring = rings[j];
+    for (let k = 0; k <= radialSegments; k++) {
+      const pt = ring[k % radialSegments];
+      positions.push(pt.x, pt.y, pt.z);
+      uvs.push(k / radialSegments, v);
+    }
+  }
+
+  for (let j = 0; j < ringCount - 1; j++) {
+    for (let k = 0; k < radialSegments; k++) {
+      const a = j * stride + k;
+      const b = j * stride + (k + 1);
+      const c = (j + 1) * stride + k;
+      const d = (j + 1) * stride + (k + 1);
+      indices.push(a, b, c);
+      indices.push(b, d, c);
+    }
+  }
+
+  const addCap = (ring: THREE.Vector3[], isTop: boolean) => {
+    const center = new THREE.Vector3();
+    ring.forEach((p) => center.add(p));
+    center.divideScalar(ring.length);
+
+    // Check max radius before emitting zero-area fan
+    let maxR = 0;
+    for (const p of ring) {
+      maxR = Math.max(maxR, p.distanceTo(center));
+    }
+    if (maxR < 1e-4) return;
+
+    const baseIdx = positions.length / 3;
+    positions.push(center.x, center.y, center.z);
+    uvs.push(0.5, 0.5);
+
+    const xs = ring.map((p) => p.x - center.x);
+    const zs = ring.map((p) => p.z - center.z);
+    const invR = 0.48 / maxR;
+    for (let k = 0; k < radialSegments; k++) {
+      const p = ring[k];
+      positions.push(p.x, p.y, p.z);
+      uvs.push(0.5 + xs[k] * invR, 0.5 + zs[k] * invR);
+    }
+
+    for (let k = 0; k < radialSegments; k++) {
+      const cur = baseIdx + 1 + k;
+      const nxt = baseIdx + 1 + ((k + 1) % radialSegments);
+      if (isTop) {
+        indices.push(baseIdx, cur, nxt);
+      } else {
+        indices.push(baseIdx, nxt, cur);
+      }
+    }
+  };
+
+  if (closedCaps) {
+    addCap(rings[0], false);
+    addCap(rings[ringCount - 1], true);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+
+  if (opts.groundToFloor) {
+    centerAndGroundGeometry(geo);
+  } else if (opts.center) {
+    geo.center();
+  }
+
+  validateAndRepairMeshTopology(geo, { autoRepair: true, checkWinding: closedCaps });
+  return geo;
+}
+
+export type ParametricSurfaceFn = (
+  u: number,
+  v: number
+) => [number, number, number] | { x: number; y: number; z: number } | THREE.Vector3;
+
+export interface ParametricSurfaceOptions {
+  checkWinding?: boolean;
+  center?: boolean;
+  groundToFloor?: boolean;
+}
+
+/**
+ * Generates an indexed BufferGeometry from any mathematical parametric surface f(u, v) -> [x, y, z]
+ * for u in [0, 1], v in [0, 1], with automatic UV mapping, normals, and topology validation.
+ */
+export function buildParametricSurfaceGeometry(
+  fnUV: ParametricSurfaceFn,
+  segU = 32,
+  segV = 24,
+  opts: ParametricSurfaceOptions = {}
+): THREE.BufferGeometry {
+  const uSteps = Math.max(4, Math.min(128, Math.round(Number(segU) || 32)));
+  const vSteps = Math.max(4, Math.min(128, Math.round(Number(segV) || 24)));
+
+  const positions = new Float32Array((uSteps + 1) * (vSteps + 1) * 3);
+  const uvs = new Float32Array((uSteps + 1) * (vSteps + 1) * 2);
+  const indices: number[] = [];
+
+  let pOff = 0;
+  let uOff = 0;
+
+  for (let iv = 0; iv <= vSteps; iv++) {
+    const v = iv / vSteps;
+    for (let iu = 0; iu <= uSteps; iu++) {
+      const u = iu / uSteps;
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      try {
+        const res = fnUV(u, v);
+        if (res instanceof THREE.Vector3) {
+          x = res.x;
+          y = res.y;
+          z = res.z;
+        } else if (Array.isArray(res)) {
+          x = Number(res[0]);
+          y = Number(res[1]);
+          z = Number(res[2]);
+        } else if (res && typeof res === 'object') {
+          x = Number(res.x);
+          y = Number(res.y);
+          z = Number(res.z);
+        }
+      } catch {
+        x = 0;
+        y = 0;
+        z = 0;
+      }
+
+      positions[pOff++] = Number.isFinite(x) ? x : 0;
+      positions[pOff++] = Number.isFinite(y) ? y : 0;
+      positions[pOff++] = Number.isFinite(z) ? z : 0;
+      uvs[uOff++] = u;
+      uvs[uOff++] = v;
+    }
+  }
+
+  const stride = uSteps + 1;
+  for (let iv = 0; iv < vSteps; iv++) {
+    for (let iu = 0; iu < uSteps; iu++) {
+      const a = iv * stride + iu;
+      const b = iv * stride + (iu + 1);
+      const c = (iv + 1) * stride + iu;
+      const d = (iv + 1) * stride + (iu + 1);
+      indices.push(a, b, d);
+      indices.push(a, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+
+  if (opts.groundToFloor) {
+    centerAndGroundGeometry(geo);
+  } else if (opts.center) {
+    geo.center();
+  }
+
+  validateAndRepairMeshTopology(geo, {
+    autoRepair: true,
+    checkWinding: opts.checkWinding !== false,
+  });
+  return geo;
+}
+

@@ -27,6 +27,7 @@ import {
   sanitizeLightingConfig,
 } from '../types/studio';
 import { evaluateNodeAtTime, buildMotionPathLine } from '../engine/animationEngine';
+import { areFrameDimsEqual, isVec3Close } from '../engine/reactStateGuards';
 import { applyCharacterRigAnimation } from '../engine/characterAnimation';
 import { resolveObjectSocketGroup } from '../engine/spatialPlacement';
 import {
@@ -74,6 +75,12 @@ import { ExportFrameDriver } from '../engine/videoExporter';
 import { createContactShadowTexture, createSkyDomeTexture } from '../engine/proceduralTextures';
 import { collectOwnMeshes, ensureUvAttribute } from '../engine/uvEditorEngine';
 import { fillPaintTexture, paintStrokeAtUv } from '../engine/texturePaintEngine';
+import {
+  createWebGLRendererWithFallback,
+  disposeThreeSceneSubtree,
+  isWebGLContextLost,
+  probeWebGLCapabilities,
+} from '../engine/webglContext';
 
 export interface ViewportHandle {
   registerObject: (id: string, obj: THREE.Object3D, clips?: THREE.AnimationClip[]) => void;
@@ -130,7 +137,7 @@ export interface ViewportHandle {
   ) => ExportFrameDriver | null;
   takePngSnapshot: () => void;
   captureCompositedDataUrl: () => Promise<string | null>;
-  captureDiagnosticAngleDataUrl: (angle: 'top_iso' | 'side_alt') => Promise<string | null>;
+  captureDiagnosticAngleDataUrl: (angle: 'top_iso' | 'side_alt' | 'front_34') => Promise<string | null>;
   getPreviewPixelSize: () => { width: number; height: number };
 }
 
@@ -198,6 +205,7 @@ interface ViewportCanvasProps {
   onTexturePaintMutated?: () => void;
   compositingConfig?: CompositingConfig;
   onWebGLInfo?: (isSoftwareGl: boolean, maxAniso: number) => void;
+  onWebGLReinitialized?: () => void;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -277,6 +285,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onTexturePaintMutated,
       compositingConfig,
       onWebGLInfo,
+      onWebGLReinitialized,
     },
     ref
   ) => {
@@ -286,6 +295,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
     const [isDragOver, setIsDragOver] = useState(false);
     const [contextLost, setContextLost] = useState(false);
+    const [webglInitError, setWebglInitError] = useState<string | null>(null);
+    const [initRetryTick, setInitRetryTick] = useState(0);
     const [frameDims, setFrameDims] = useState<{ w: number; h: number }>({ w: 960, h: 600 });
 
     const engineRef = useRef<{
@@ -399,6 +410,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       texturePaintBrush,
       onTexturePaintMutated,
       compositingConfig,
+      onWebGLReinitialized,
     });
     propsRef.current = {
       nodes,
@@ -451,6 +463,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       texturePaintBrush,
       onTexturePaintMutated,
       compositingConfig,
+      onWebGLReinitialized,
     };
 
     const isUserMovingDirectorRef = useRef(false);
@@ -786,26 +799,43 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       syncSubObjGizmo();
     };
 
-    // Initialize WebGL once
+    // Initialize WebGL once (or on explicit user retry)
     useEffect(() => {
       const mount = canvasMountRef.current;
       if (!mount) return;
 
-      const isSoftwareGl = (() => {
-        const gl = document.createElement('canvas').getContext('webgl2');
-        if (!gl) return true;
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = String(gl.getParameter(param));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      })();
+      const caps = probeWebGLCapabilities(document);
+      if (!caps.available) {
+        setWebglInitError(
+          caps.reason ??
+            'WebGL context could not be created because the browser blocked or lost WebGL access.'
+        );
+        setContextLost(true);
+        mount.innerHTML = '';
+        return;
+      }
 
-      const renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
-        powerPreference: 'high-performance',
-        preserveDrawingBuffer: true,
-      });
+      const isSoftwareGl = caps.isSoftwareGl;
+
+      const rendererResult = createWebGLRendererWithFallback(
+        (opts) => new THREE.WebGLRenderer(opts),
+        isSoftwareGl
+      );
+
+      if (!rendererResult.renderer) {
+        setWebglInitError(
+          rendererResult.errorMessage ??
+            'WebGL context could not be created because the browser blocked or lost WebGL access.'
+        );
+        setContextLost(true);
+        mount.innerHTML = '';
+        return;
+      }
+
+      const renderer = rendererResult.renderer;
+      setWebglInitError(null);
+      setContextLost(false);
+
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.08;
@@ -818,16 +848,20 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       mount.innerHTML = '';
       mount.appendChild(renderer.domElement);
 
-      const maxAniso = renderer.capabilities.getMaxAnisotropy();
+      const maxAniso = Math.max(1, renderer.capabilities.getMaxAnisotropy());
       onWebGLInfo?.(isSoftwareGl, maxAniso);
 
       const scene = new THREE.Scene();
       scene.background = new THREE.Color('#0f1218');
       scene.fog = new THREE.FogExp2('#0f1218', 0.018);
 
-      const pmremGenerator = new THREE.PMREMGenerator(renderer);
-      scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-      pmremGenerator.dispose();
+      try {
+        const pmremGenerator = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmremGenerator.dispose();
+      } catch {
+        // Ignore if WebGL context drops during PMREM bake
+      }
 
       const hemi = new THREE.HemisphereLight('#bae6fd', '#1e293b', 0.65);
       scene.add(hemi);
@@ -1067,17 +1101,34 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       let frameId = 0;
       let renderBusy = false;
       let renderDirty = false;
+      let disposed = false;
 
       const afterDraw = (cb: () => void) => {
-        const gl = renderer.getContext() as WebGL2RenderingContext;
-        if (!gl || typeof gl.fenceSync !== 'function') {
-          frameId = window.setTimeout(cb, 80);
+        if (disposed) return;
+        const gl = renderer.getContext() as WebGL2RenderingContext | null;
+        if (isWebGLContextLost(gl) || !gl || typeof gl.fenceSync !== 'function') {
+          if (!isWebGLContextLost(gl) && !disposed) {
+            frameId = window.setTimeout(cb, 80);
+          } else {
+            renderBusy = false;
+          }
           return;
         }
         const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
         gl.flush();
         const poll = () => {
-          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+          if (disposed || isWebGLContextLost(gl)) {
+            if (sync) {
+              try {
+                gl.deleteSync(sync);
+              } catch {
+                // ignore
+              }
+            }
+            renderBusy = false;
+            return;
+          }
+          const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
           if (state === gl.UNSIGNALED) {
             frameId = window.setTimeout(poll, 5);
           } else {
@@ -1089,13 +1140,19 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       };
 
       const requestRender = () => {
-        if (engineRef.current?.isExporting) return;
+        if (disposed || engineRef.current?.isExporting) return;
+        const gl = renderer.getContext();
+        if (isWebGLContextLost(gl)) return;
         if (renderBusy) {
           renderDirty = true;
           return;
         }
         renderBusy = true;
         frameId = requestAnimationFrame(() => {
+          if (disposed || isWebGLContextLost(renderer.getContext())) {
+            renderBusy = false;
+            return;
+          }
           renderDirty = false;
           controls.update();
           // Orient billboard explainer widgets smoothly toward active camera
@@ -1143,10 +1200,15 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               }
             }
           }
-          renderer.render(scene, camera);
+          try {
+            renderer.render(scene, camera);
+          } catch {
+            renderBusy = false;
+            return;
+          }
           const done = () => {
             renderBusy = false;
-            if (renderDirty) requestRender();
+            if (renderDirty && !disposed) requestRender();
           };
           if (isSoftwareGl) afterDraw(done);
           else done();
@@ -1154,7 +1216,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       };
 
       if (!isSoftwareGl) {
-        renderer.compile(scene, camera);
+        try {
+          renderer.compile(scene, camera);
+        } catch {
+          // Non-fatal if pre-compile is interrupted
+        }
       }
 
       const commitDirectorCameraNow = () => {
@@ -1878,10 +1944,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
       const onContextLost = (e: Event) => {
         e.preventDefault();
+        renderBusy = false;
         setContextLost(true);
       };
       const onContextRestored = () => {
         setContextLost(false);
+        setWebglInitError(null);
         requestRender();
       };
       renderer.domElement.addEventListener('webglcontextlost', onContextLost);
@@ -1935,9 +2003,13 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         isExporting: false,
       };
 
+      if (initRetryTick > 0) {
+        propsRef.current.onWebGLReinitialized?.();
+      }
       requestRender();
 
       return () => {
+        disposed = true;
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
@@ -1957,13 +2029,20 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           window.clearTimeout(pivotFlashTimerRef.current);
           pivotFlashTimerRef.current = null;
         }
+        engineRef.current = null;
+        if (scene.environment) {
+          scene.environment.dispose();
+          scene.environment = null;
+        }
+        disposeThreeSceneSubtree(scene);
         stageContactShadow.dispose();
         particles.dispose();
         controls.dispose();
         transformControls.dispose();
         renderer.dispose();
+        mount.innerHTML = '';
       };
-    }, []);
+    }, [initRetryTick]);
 
     // Environment / Sky / Lighting / Exposure / Fog switching in real time
     useEffect(() => {
@@ -2087,6 +2166,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       const eng = engineRef.current;
       if (!wrapper || !eng) return;
 
+      let lastTargetW = -1;
+      let lastTargetH = -1;
+
       const updateSize = () => {
         const rect = wrapper.getBoundingClientRect();
         const availW = Math.max(240, rect.width - (screenPreview === 'full' ? 0 : 48));
@@ -2107,7 +2189,16 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           }
         }
 
-        setFrameDims({ w: targetW, h: targetH });
+        if (targetW === lastTargetW && targetH === lastTargetH) {
+          return;
+        }
+        lastTargetW = targetW;
+        lastTargetH = targetH;
+
+        setFrameDims((prev) => {
+          const next = { w: targetW, h: targetH };
+          return areFrameDimsEqual(prev, next) ? prev : next;
+        });
         if (!eng.isExporting) {
           eng.camera.aspect = targetW / Math.max(1, targetH);
           eng.camera.updateProjectionMatrix();
@@ -2450,23 +2541,37 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         return;
       }
 
+      const curTarget: Vec3Tuple = [
+        eng.controls.target.x,
+        eng.controls.target.y,
+        eng.controls.target.z,
+      ];
+
       if (orbitPivotMode === 'cursor') {
-        eng.controls.target.set(cursor3D[0], cursor3D[1], cursor3D[2]);
-        eng.controls.update();
-        notifyOrbitTarget([cursor3D[0], cursor3D[1], cursor3D[2]]);
-        eng.requestRender();
+        if (!isVec3Close(curTarget, cursor3D)) {
+          eng.controls.target.set(cursor3D[0], cursor3D[1], cursor3D[2]);
+          eng.controls.update();
+          notifyOrbitTarget([cursor3D[0], cursor3D[1], cursor3D[2]]);
+          eng.requestRender();
+        }
       } else if (orbitPivotMode === 'origin') {
-        eng.controls.target.set(0, 0, 0);
-        eng.controls.update();
-        notifyOrbitTarget([0, 0, 0]);
-        eng.requestRender();
+        const origin: Vec3Tuple = [0, 0, 0];
+        if (!isVec3Close(curTarget, origin)) {
+          eng.controls.target.set(0, 0, 0);
+          eng.controls.update();
+          notifyOrbitTarget(origin);
+          eng.requestRender();
+        }
       } else if (orbitPivotMode === 'selected') {
         const c = computeSelectionCenterVec();
         if (c) {
-          eng.controls.target.copy(c);
-          eng.controls.update();
-          notifyOrbitTarget();
-          eng.requestRender();
+          const desired: Vec3Tuple = [c.x, c.y, c.z];
+          if (!isVec3Close(curTarget, desired)) {
+            eng.controls.target.copy(c);
+            eng.controls.update();
+            notifyOrbitTarget();
+            eng.requestRender();
+          }
         }
       } else {
         eng.requestRender();
@@ -2690,16 +2795,31 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         propsRef.current.onTimeUpdate(simTime);
 
         if (eng.isSoftwareGl) {
-          const gl = eng.renderer.getContext() as WebGL2RenderingContext;
+          const gl = eng.renderer.getContext() as WebGL2RenderingContext | null;
+          if (isWebGLContextLost(gl)) {
+            timerId = window.setTimeout(step, 120);
+            return;
+          }
           const sync = gl && typeof gl.fenceSync === 'function' ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
-          if (sync) gl.flush();
+          if (sync && gl) gl.flush();
           const poll = () => {
             if (!active) return;
-            const st = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
-            if (sync && st === gl.UNSIGNALED) {
+            if (isWebGLContextLost(gl)) {
+              if (sync && gl) {
+                try {
+                  gl.deleteSync(sync);
+                } catch {
+                  // ignore
+                }
+              }
+              timerId = window.setTimeout(step, 120);
+              return;
+            }
+            const st = sync && gl ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl?.SIGNALED;
+            if (sync && gl && st === gl.UNSIGNALED) {
               timerId = window.setTimeout(poll, 5);
             } else {
-              if (sync) gl.deleteSync(sync);
+              if (sync && gl) gl.deleteSync(sync);
               timerId = window.setTimeout(step, 80);
             }
           };
@@ -3290,7 +3410,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       getPreviewPixelSize: () => ({ width: frameDims.w, height: frameDims.h }),
       captureCompositedDataUrl: async () => {
         const eng = engineRef.current;
-        if (!eng) return null;
+        if (!eng || isWebGLContextLost(eng.renderer.getContext())) return null;
         const prevTc = eng.transformControls.getHelper().visible;
         const prevCur = eng.cursor3DGroup.visible;
         const prevPivot = eng.orbitPivotGroup.visible;
@@ -3351,9 +3471,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.requestRender();
         return outCanvas.toDataURL('image/png');
       },
-      captureDiagnosticAngleDataUrl: async (angle: 'top_iso' | 'side_alt') => {
+      captureDiagnosticAngleDataUrl: async (angle: 'top_iso' | 'side_alt' | 'front_34') => {
         const eng = engineRef.current;
-        if (!eng) return null;
+        if (!eng || isWebGLContextLost(eng.renderer.getContext())) return null;
         const src = eng.renderer.domElement;
         const aspect = Math.max(0.25, (src.width || 1) / Math.max(1, src.height || 1));
 
@@ -3384,6 +3504,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         const qaCam = new THREE.PerspectiveCamera(42, aspect, 0.05, Math.max(200, dist * 8));
         if (angle === 'top_iso') {
           qaCam.position.set(center.x + dist * 0.52, center.y + dist * 0.88, center.z + dist * 0.52);
+        } else if (angle === 'front_34') {
+          qaCam.position.set(
+            center.x + dist * 0.62,
+            center.y + Math.max(0.5, size.y * 0.35) + dist * 0.32,
+            center.z + dist * 0.72
+          );
         } else {
           // Place on the opposite side of the active camera horizontally so inverted/hidden faces are revealed
           const activeOffset = eng.camera.position.clone().sub(center);
@@ -3419,7 +3545,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       },
       takePngSnapshot: () => {
         const eng = engineRef.current;
-        if (!eng) return;
+        if (!eng || isWebGLContextLost(eng.renderer.getContext())) return;
         const prevTc = eng.transformControls.getHelper().visible;
         const prevCur = eng.cursor3DGroup.visible;
         const prevPivot = eng.orbitPivotGroup.visible;
@@ -3823,6 +3949,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
     return (
       <div
         ref={stageWrapperRef}
+        data-testid="viewport-canvas-stage"
+        data-webgl-status={webglInitError ? 'error' : contextLost ? 'lost' : 'ready'}
         className={`relative flex-1 h-full flex items-center justify-center bg-[#0b0d12] overflow-hidden ${
           placeCursorMode || placeOrbitPivotMode || texturePaintActive ? 'cursor-crosshair' : ''
         }`}
@@ -4016,10 +4144,41 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             </div>
           )}
 
-          {contextLost && (
-            <div className="absolute inset-0 bg-[#0d0f14] flex flex-col items-center justify-center gap-2 z-30 text-center p-6">
-              <p className="text-sm font-semibold text-slate-200">Konteks WebGL Terputus</p>
-              <p className="text-xs text-slate-400">Menunggu pemulihan akselerasi grafis...</p>
+          {(contextLost || webglInitError) && (
+            <div
+              role="alert"
+              className="absolute inset-0 bg-[#0d0f14] flex flex-col items-center justify-center gap-3 z-30 text-center p-6"
+            >
+              <p className="text-sm font-semibold text-slate-200">
+                {webglInitError
+                  ? 'Viewport 3D WebGL Tidak Dapat Dimuat'
+                  : 'Konteks WebGL Terputus'}
+              </p>
+              <p className="text-xs text-slate-400 max-w-md leading-relaxed">
+                {webglInitError
+                  ? 'Browser sempat memblokir atau gagal membuat konteks WebGL (umumnya setelah context loss berulang). Coba pulihkan viewport atau muat ulang tab browser.'
+                  : 'Menunggu pemulihan akselerasi grafis... Jika tidak pulih otomatis, klik pulihkan di bawah.'}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWebglInitError(null);
+                    setContextLost(false);
+                    setInitRetryTick((n) => n + 1);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#0d0f14] text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Coba Pulihkan WebGL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Muat Ulang Halaman
+                </button>
+              </div>
             </div>
           )}
         </div>

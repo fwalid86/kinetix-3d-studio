@@ -37,17 +37,18 @@ export const STUDIO_DOC_CHUNKS: StudioDocTopicChunk[] = [
   },
   {
     id: 'modeling_custom',
-    title: 'Modeling Kustom: Sketch, PolyPen, MeshOp, Sculpt & GeoNodes',
+    title: 'Modeling Kustom: Loft, Parametric Surface, Sketch, PolyPen, Sculpt & GeoNodes',
     keywords:
-      /\b(vas|botol|cangkir|gelas|mangkuk|lampu|kap|lengkung|kurva|pipa|kabel|selang|spiral|pilar|kristal|batu|asteroid|sculpt|pahat|extrude|lathe|tube|bevel|twist|taper|bend|subdivide|modifier|sketch|polypen|geometri|geometry|node|produk|logo|kubah|roket|gitar|biola|sepeda|mobil|pesawat|helikopter|kapal|vase|bottle|cup|curve|pipe|car|plane|rocket|product|organic)\b/gi,
-    weight: 2,
-    content: `[DOC: MODELING KUSTOM & MODIFIER]
-- 2D Sketch: kx.addSketch('shape2d'|'extrude3d'|'lathe3d'|'tube3d', [[x,y],...], { smoothSpline, extrudeDepth, bevelSize, bevelThickness, latheSegments, tubeRadius, color, roughness }). Ideal untuk vas, botol, cangkir, kap lampu, bodi lengkung, kubah, roket.
+      /\b(vas|botol|cangkir|gelas|mangkuk|lampu|kap|lengkung|kurva|pipa|kabel|selang|spiral|pilar|kristal|batu|asteroid|sculpt|pahat|extrude|lathe|tube|loft|parametric|organik|anatomi|hewan|burung|ikan|sayap|tubuh|daun|bunga|kelopak|bevel|twist|taper|bend|subdivide|modifier|sketch|polypen|geometri|geometry|node|produk|logo|kubah|roket|gitar|biola|sepeda|mobil|pesawat|helikopter|kapal|vase|bottle|cup|curve|pipe|car|plane|rocket|product|organic|anatomy|creature)\b/gi,
+    weight: 2.2,
+    content: `[DOC: MODELING KUSTOM, LOFT, PARAMETRIC & TOPOLOGI]
+- Dekomposisi Anatomi/Mekanis: Untuk objek kompleks/organik (hewan, anatomi, bodi aerodinamis, produk ergonomis, tumbuhan, mesin detail), pecah menjadi komponen & landmark struktural presisi—JANGAN menumpuk kubus/bola kasar!
+- Organic Loft: kx.addLoft(profiles, { radialSegments:24, longitudinalSteps:18, smoothSpline:true, closedCaps:true, name, groundToFloor, color, roughness, metalness }). Tiap profil bisa { y, rx, rz, offsetX, offsetZ, tiltX, twistDeg } atau array titik 3D [[x,y,z],...]. Ideal untuk tubuh hewan, badan pesawat/perahu, vas asimetris, tanduk, botol ergonomis, dan cabang.
+- Parametric Surface: kx.addParametricSurface((u,v)=>[x,y,z], segU, segV, { name, doubleSided, groundToFloor, color, ... }) untuk kelopak bunga, sayap melengkung, cangkang kerang, permukaan gelombang/matematis u,v dalam [0..1].
+- 2D Sketch: kx.addSketch('shape2d'|'extrude3d'|'lathe3d'|'tube3d', [[x,y],...], { smoothSpline, extrudeDepth, bevelSize, bevelThickness, latheSegments, tubeRadius, color, roughness }).
 - 3D PolyPen: kx.addPolyPen([[x,y,z],...], 'tube'|'wall'|'polygon'|'lathe', opts) untuk kabel, pipa, pegangan, dahan, lengkungan 3D.
-- Custom Three.js: kx.addCustomMesh(new THREE.LatheGeometry / ExtrudeGeometry / TubeGeometry(...), { groundToFloor:true, pivotAnchor, ... }). Jangan gabung groundToFloor:true dengan position.y = tinggi/2.
-- 21 Modifier obj.meshOp(op, opts?): subdivide, smooth, noise, twist, taper, bend, solidify, mirror_x, bevel, extrude_face, inset_face, poke_face, subdivide_faces, delete_face, delete_vertices, dissolve_vertices, merge_vertices, delete_edges, collapse_edges, flip_normals, center_pivot.
-- Sculpt: obj.sculpt('inflate'|'carve'|'flatten'|'smooth', [x,y,z], { radius, strength, mirrorX }).
-- Geometry Nodes: kx.addGeometryNodes('twisted_pillar'|'radial_crystal_crown'|'organic_asteroid'|'wave_ribbon_shell', opts).`,
+- Custom Three.js: kx.addCustomMesh(new THREE.LatheGeometry / ExtrudeGeometry / TubeGeometry(...), { groundToFloor:true, pivotAnchor, ... }). Mesin otomatis memvalidasi & memperbaiki winding normal, vertex normal, UV, serta mendeteksi triangle degeneratif.
+- 21 Modifier obj.meshOp(op, opts?) & Sculpt: obj.sculpt('inflate'|'carve'|'flatten'|'smooth', [x,y,z], { radius, strength, mirrorX }).`,
   },
   {
     id: 'materials_uv_paint',

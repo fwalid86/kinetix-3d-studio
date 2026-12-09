@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Keyframe, SceneNodeMeta, Vec3Tuple } from '../types/studio';
 import { AiRelativeRelation } from '../types/aiDirector';
+import { validateAndRepairMeshTopology } from './modelerGeometry';
 
 export interface ObjectWorldBoundsResult {
   min: Vec3Tuple;
@@ -767,6 +768,8 @@ export interface SpatialDiagnosticIssue {
     | 'sunk_below_floor'
     | 'overlapping_objects'
     | 'child_overlap'
+    | 'mesh_topology_error'
+    | 'mesh_topology_warning'
     | 'empty_scene';
   nodeId?: string;
   nodeName?: string;
@@ -1649,6 +1652,50 @@ export function runSpatialIntegrityDiagnostics(
             (overlapVol / minVol) * 100
           )}% volume). Periksa tanda rotasi atau rapatkan dengan connectTo().`,
         });
+      }
+    }
+  }
+
+  // 5. Mesh topology sanity check on custom / sculpted / procedural meshes
+  let topoCheckCount = 0;
+  for (const node of nodes) {
+    if (topoCheckCount >= 16 || issues.length >= 14) break;
+    if (!node.visible || node.kind === 'camera' || node.kind === 'light') continue;
+    if (node.kind !== 'custom_mesh' && node.kind !== 'shape2d' && !node.hasCustomGeometry) continue;
+    const obj = getObject(node.id);
+    if (!obj) continue;
+    topoCheckCount++;
+
+    const meshes: THREE.Mesh[] = [];
+    const collectOwn = (cur: THREE.Object3D, isRoot: boolean) => {
+      if (!isRoot && (!cur.visible || cur.userData?.nodeId)) return;
+      const m = cur as THREE.Mesh;
+      if (m.isMesh && !m.userData?.isHelperMesh && m.geometry) {
+        meshes.push(m);
+      }
+      for (const ch of cur.children) collectOwn(ch, false);
+    };
+    collectOwn(obj, true);
+
+    for (const m of meshes.slice(0, 4)) {
+      const report = validateAndRepairMeshTopology(m.geometry, {
+        autoRepair: false,
+        checkWinding: node.material?.doubleSided !== true && node.kind !== 'shape2d',
+        ensureUvs: false,
+      });
+      const firstWarn = report.issues.find((it) => it.severity === 'warn');
+      if (firstWarn) {
+        issues.push({
+          severity: 'warn',
+          code:
+            firstWarn.code === 'empty_geometry' || firstWarn.code === 'non_finite_vertex'
+              ? 'mesh_topology_error'
+              : 'mesh_topology_warning',
+          nodeId: node.id,
+          nodeName: node.name,
+          message: `Topologi mesh "${node.name}": ${firstWarn.message}`,
+        });
+        break;
       }
     }
   }

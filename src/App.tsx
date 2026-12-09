@@ -63,6 +63,7 @@ import {
   normalizeEnvironmentPreset,
   sanitizeLightingConfig,
 } from './types/studio';
+import { areWebglCapsEqual } from './engine/reactStateGuards';
 import {
   BUILTIN_ASSET_CATALOG,
   DEFAULT_MATERIAL_CONFIG,
@@ -2758,7 +2759,13 @@ export default function App() {
           const parts: string[] = [];
           parts.push(isReplace ? 'Scene baru (Rigging 3D)' : 'Rigging 3D');
           if (totalRemovedInScript > 0) parts.push(`-${totalRemovedInScript} dihapus`);
-          parts.push(`${scriptNodes.length} objek`);
+          parts.push(`${scriptNodes.length} objek terkonfirmasi`);
+          if (scriptRes.topologySummary && scriptRes.topologySummary.totalTriangles > 0) {
+            parts.push(`${scriptRes.topologySummary.totalTriangles.toLocaleString()} Δ`);
+            if (scriptRes.topologySummary.repairedCount > 0) {
+              parts.push(`${scriptRes.topologySummary.repairedCount} winding diperbaiki`);
+            }
+          }
           if (scriptOverlapFixed > 0) parts.push(`${scriptOverlapFixed} tumpang-tindih dirapikan`);
           if (autoSaved) parts.push('tersimpan otomatis');
           return parts.join(' · ');
@@ -4363,12 +4370,14 @@ export default function App() {
                   );
               const extraViewportImages: AiViewportImagePayload[] = [];
               if (!isFreeTierRun) {
-                const altRaw = await viewportRef.current
-                  .captureDiagnosticAngleDataUrl('side_alt')
-                  .catch(() => null);
-                if (altRaw) {
-                  const altImg = await compressViewportSnapshotDataUrl(altRaw, 720, 0.68);
-                  if (altImg) extraViewportImages.push(altImg);
+                for (const diagAngle of ['side_alt', 'top_iso'] as const) {
+                  const angleRaw = await viewportRef.current
+                    .captureDiagnosticAngleDataUrl(diagAngle)
+                    .catch(() => null);
+                  if (angleRaw) {
+                    const angleImg = await compressViewportSnapshotDataUrl(angleRaw, 720, 0.68);
+                    if (angleImg) extraViewportImages.push(angleImg);
+                  }
                 }
               }
               const postCtx = buildAiProjectSceneContext({
@@ -4456,12 +4465,38 @@ export default function App() {
           }
         }
 
+        let finalReplyText = plan.reply || 'Selesai diterapkan ke studio.';
+        if (plan.mode !== 'chat_only' && viewportRef.current) {
+          const finalChecks = [
+            ...runSpatialIntegrityDiagnostics(nodesRef.current, (id) =>
+              viewportRef.current?.getObject(id)
+            ),
+            ...runAnimationSanityDiagnostics(nodesRef.current, duration, (id) =>
+              viewportRef.current?.getObject(id)
+            ),
+          ].filter((d) => d.severity === 'warn');
+          const confirmedCount = nodesRef.current.length;
+          if (plan.mode === 'replace_scene' && confirmedCount === 0) {
+            finalReplyText = `${finalReplyText}\n\nCatatan mesin: Belum ada objek 3D yang berhasil terkonfirmasi di scene (0 objek).`;
+            summary = [summary, '0 objek terkonfirmasi'].filter(Boolean).join(' · ');
+          } else if (finalChecks.length > 0) {
+            const topIssues = finalChecks
+              .slice(0, 2)
+              .map((d) => d.message)
+              .join(' ');
+            finalReplyText = `${finalReplyText}\n\nStatus verifikasi mesin (${confirmedCount} objek aktif, ${finalChecks.length} catatan tersisa): ${topIssues}`;
+            summary = [summary, `${finalChecks.length} catatan spasial/topologi`]
+              .filter(Boolean)
+              .join(' · ');
+          }
+        }
+
         setAiMessages((prev) => [
           ...prev,
           {
             id: makeId('msg'),
             role: 'assistant',
-            text: plan.reply || 'Selesai diterapkan ke studio.',
+            text: finalReplyText,
             summary: summary || undefined,
             modelUsed: planRes.modelUsed,
             usedFallback: planRes.usedFallback,
@@ -4569,12 +4604,14 @@ export default function App() {
             );
         const extraViewportImages: AiViewportImagePayload[] = [];
         if (!isFreePref) {
-          const altRaw = await viewportRef.current
-            .captureDiagnosticAngleDataUrl('side_alt')
-            .catch(() => null);
-          if (altRaw) {
-            const altImg = await compressViewportSnapshotDataUrl(altRaw, 720, 0.68);
-            if (altImg) extraViewportImages.push(altImg);
+          for (const diagAngle of ['side_alt', 'top_iso'] as const) {
+            const angleRaw = await viewportRef.current
+              .captureDiagnosticAngleDataUrl(diagAngle)
+              .catch(() => null);
+            if (angleRaw) {
+              const angleImg = await compressViewportSnapshotDataUrl(angleRaw, 720, 0.68);
+              if (angleImg) extraViewportImages.push(angleImg);
+            }
           }
         }
         const postCtx = buildAiProjectSceneContext({
@@ -5383,6 +5420,11 @@ export default function App() {
   useEffect(() => {
     void handleRefreshGlbLibrary();
   }, [handleRefreshGlbLibrary]);
+
+  const getViewportObject = useCallback(
+    (id: string) => viewportRef.current?.getObject(id),
+    []
+  );
 
   const handleSpawnLibraryGlb = useCallback(
     (item: UserGlbAssetRecord, clipName?: string) => {
@@ -7676,6 +7718,10 @@ export default function App() {
           setPluginOpen(false);
           return;
         }
+        if (glbLibraryOpen) {
+          setGlbLibraryOpen(false);
+          return;
+        }
         if (aiOpen) {
           setAiOpen(false);
           return;
@@ -7873,6 +7919,7 @@ export default function App() {
     exportOpen,
     projectModalOpen,
     pluginOpen,
+    glbLibraryOpen,
     aiOpen,
     audioPanelOpen,
     storyboardOpen,
@@ -9787,9 +9834,9 @@ export default function App() {
       {/* Structured Two-Tier Studio Topbar */}
       <header className="shrink-0 bg-[#12161f] border-b border-white/10 z-20 flex flex-col">
         {/* Row 1: Brand, Active Project, File/History Actions, AI/Production Tools, Primary Export CTA */}
-        <div className="h-11 px-3.5 flex items-center justify-between gap-3 border-b border-white/5">
+        <div className="h-11 px-2.5 flex items-center justify-between gap-2 border-b border-white/5 overflow-x-auto [scrollbar-width:none]">
           {/* Left: Brand + Active Project + File & Undo/Redo */}
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -9830,7 +9877,7 @@ export default function App() {
                 }
               }}
               title="Pilih Project Tersimpan (AI & Kustom) atau Contoh Proyek Studio"
-              className="px-2.5 py-1 rounded-md bg-[#0d1017] border border-sky-500/35 hover:border-sky-400/60 text-xs font-medium text-sky-100 focus:outline-none focus:border-amber-500 min-w-[140px] max-w-[180px] xl:max-w-[230px] truncate transition-colors"
+              className="px-2 py-1 rounded-md bg-[#0d1017] border border-sky-500/35 hover:border-sky-400/60 text-xs font-medium text-sky-100 focus:outline-none focus:border-amber-500 min-w-[110px] max-w-[140px] 2xl:max-w-[210px] truncate transition-colors"
             >
               {activeSampleId === 'custom_project' &&
                 !savedProjects.some((p) => p.id === currentProjectId) && (
@@ -9919,7 +9966,7 @@ export default function App() {
           </div>
 
           {/* Right: Creative Tools Group + AI Studio + Shortcuts + Export CTA */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0c0f15] border border-white/10">
               <button
                 type="button"
@@ -9928,7 +9975,7 @@ export default function App() {
                   setGlbLibraryOpen(true);
                 }}
                 title="Pustaka Model 3D & Pencarian GLB Gratis Online (CC0) + Upload GLB/FBX/OBJ/STL/PLY"
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   glbLibraryOpen
                     ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
                     : 'text-emerald-300 hover:bg-white/5 border border-transparent'
@@ -9949,7 +9996,7 @@ export default function App() {
                   setAiPromptOpen(true);
                 }}
                 title="Preview & Download Raw Prompt untuk AI Eksternal (Full Project & Script)"
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   aiPromptOpen
                     ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
                     : 'text-cyan-300 hover:bg-white/5 border border-transparent'
@@ -9972,7 +10019,7 @@ export default function App() {
                   setScriptOpen((o) => !o);
                 }}
                 title="Scripting Editor (JavaScript / bpy + THREE) seperti di Blender"
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   scriptOpen || activeWorkspace === 'scripting'
                     ? 'bg-violet-500/20 text-violet-200 border border-violet-400/50'
                     : 'text-violet-300 hover:bg-white/5 border border-transparent'
@@ -9995,7 +10042,7 @@ export default function App() {
                   setUvEditorOpen((o) => !o);
                 }}
                 title="UV Editor — Atur mapping tekstur, proyeksi Box/Planar/Silinder & layout UV"
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   uvEditorOpen || activeWorkspace === 'uv_editing'
                     ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
                     : 'text-amber-300 hover:bg-white/5 border border-transparent'
@@ -10014,7 +10061,7 @@ export default function App() {
                   setStoryboardOpen((o) => !o);
                 }}
                 title="Multi-Scene Storyboard & AI Script-to-Storyboard untuk Reels/Shorts"
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   storyboardOpen
                     ? 'bg-sky-500/20 text-sky-200 border border-sky-400/50'
                     : 'text-sky-300 hover:bg-white/5 border border-transparent'
@@ -10038,7 +10085,7 @@ export default function App() {
                   setAudioPanelOpen((o) => !o);
                 }}
                 title="Voiceover TTS (Gratis & Premium), Audio BGM/SFX, dan Subtitle Animasi"
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   audioPanelOpen
                     ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
                     : 'text-emerald-300 hover:bg-white/5 border border-transparent'
@@ -10088,7 +10135,7 @@ export default function App() {
               type="button"
               onClick={() => setExportOpen(true)}
               title="Export Video Animasi (WebM / MP4)"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs whitespace-nowrap transition-colors shadow-sm"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs whitespace-nowrap transition-colors shadow-sm"
             >
               <Film className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">Export WebM / MP4</span>
@@ -10453,7 +10500,41 @@ export default function App() {
                 texturePaintBrush={texturePaintBrush}
                 onTexturePaintMutated={() => setTexturePaintEpoch((e) => e + 1)}
                 compositingConfig={compositingConfig}
-                onWebGLInfo={(isSw, maxAniso) => setWebglCaps({ isSoftwareGl: isSw, maxAniso })}
+                onWebGLInfo={(isSw, maxAniso) =>
+                  setWebglCaps((prev) => {
+                    const next = { isSoftwareGl: isSw, maxAniso };
+                    return areWebglCapsEqual(prev, next) ? prev : next;
+                  })
+                }
+                onWebGLReinitialized={() => {
+                  const vp = viewportRef.current;
+                  if (!vp) return;
+                  for (const n of nodesRef.current) {
+                    if (!vp.getObject(n.id)) {
+                      if (n.kind === 'group') {
+                        const g = new THREE.Group();
+                        g.name = n.name || 'Grup';
+                        vp.registerObject(n.id, g);
+                      } else {
+                        const rebuilt = rebuildObjectFromProjectNode(
+                          { meta: n },
+                          plugins,
+                          webglCaps.isSoftwareGl,
+                          webglCaps.maxAniso
+                        );
+                        vp.registerObject(n.id, rebuilt);
+                      }
+                    }
+                  }
+                  for (const n of nodesRef.current) {
+                    vp.setObjectParent(n.id, n.parentId ?? null, false, n.parentSocket);
+                  }
+                  vp.applyLightingImmediate(
+                    environmentPresetRef.current,
+                    lightingConfigHistoryRef.current
+                  );
+                  vp.requestRender();
+                }}
               />
             </div>
           </div>
@@ -10467,7 +10548,7 @@ export default function App() {
             externalRefreshEpoch={uvToolbarEpoch}
             onClose={() => switchWorkspace('layout')}
             selectedNode={selectedNode}
-            getObject={(id) => viewportRef.current?.getObject(id)}
+            getObject={getViewportObject}
             selectedFaceIndices={selectedFaceIndices}
             onUvMutated={(nodeId, label) => {
               markNodeCustomGeometry(nodeId);
@@ -10481,7 +10562,7 @@ export default function App() {
             open={true}
             onClose={() => switchWorkspace('layout')}
             selectedNode={selectedNode}
-            getObject={(id) => viewportRef.current?.getObject(id)}
+            getObject={getViewportObject}
             brush={texturePaintBrush}
             onChangeBrush={(patch) =>
               setTexturePaintBrush((prev) => ({ ...prev, ...patch }))
@@ -11188,7 +11269,7 @@ export default function App() {
           externalRefreshEpoch={uvToolbarEpoch}
           onClose={() => setUvEditorOpen(false)}
           selectedNode={selectedNode}
-          getObject={(id) => viewportRef.current?.getObject(id)}
+          getObject={getViewportObject}
           selectedFaceIndices={selectedFaceIndices}
           onUvMutated={(nodeId, label) => {
             markNodeCustomGeometry(nodeId);

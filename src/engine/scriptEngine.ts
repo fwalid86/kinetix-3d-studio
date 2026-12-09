@@ -103,13 +103,20 @@ import {
   wrapAngleNear,
 } from './jointConstraints';
 import {
+  LoftBuildOptions,
+  LoftProfileInput,
+  ParametricSurfaceFn,
+  ParametricSurfaceOptions,
   Point2D,
   SketchBuildMode,
   SketchBuildOptions,
   buildGeometryFrom2DSketch,
   buildGeometryFrom3DPoints,
+  buildLoftBufferGeometry,
+  buildParametricSurfaceGeometry,
   findEditableMesh,
   mergeObjectsToGeometry,
+  validateAndRepairMeshTopology,
 } from './modelerGeometry';
 import { UvProjectionMode, ensureUvAttribute } from './uvEditorEngine';
 import { evaluateGeometryNodesGraph } from './geometryNodesEngine';
@@ -472,6 +479,12 @@ export interface ScriptExecutionResult {
   totalNodes: number;
   calledResolveOverlaps?: boolean;
   protectedNodeIds?: string[];
+  topologySummary?: {
+    customMeshCount: number;
+    repairedCount: number;
+    totalTriangles: number;
+    warningCount: number;
+  };
   diagnostics?: ScriptDiagnosticSummary[];
   errorMessage?: string;
   errorLine?: number;
@@ -966,7 +979,9 @@ print('Daftar aset tersedia:', kx.assets().slice(0, 8).join(', '), '...');
 export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'kx.clear()', desc: 'Hapus semua objek di scene aktif' },
   { sig: "kx.add('box', { name, position, rotation, size: [w,h,d], scale, color, texturePreset, materialPreset, ... })", desc: 'Tambah aset bawaan (pakai size dalam meter eksak agar tidak terpengaruh ukuran dasar primitif)' },
-  { sig: 'kx.addCustomMesh(THREE.BufferGeometry, opts?)', desc: 'Buat objek dari geometri Three.js prosedural' },
+  { sig: 'kx.addCustomMesh(THREE.BufferGeometry, opts?)', desc: 'Buat objek dari geometri Three.js prosedural (dengan validasi & perbaikan topologi otomatis)' },
+  { sig: 'kx.addLoft(profiles, opts?)', desc: 'Bangun mesh organik mulus dari 2+ penampang profil ([{ y, rx, rz, offsetX, offsetZ }] atau loop titik 3D)' },
+  { sig: 'kx.addParametricSurface((u,v)=>[x,y,z], segU?, segV?, opts?)', desc: 'Bangun mesh permukaan matematis parametrik f(u,v)->[x,y,z] lengkap dengan UV & normal' },
   { sig: "kx.addSketch('extrude3d'|'lathe3d'|'tube3d'|'shape2d', [{x,y}], opts?)", desc: 'Buat mesh dari profil sketsa 2D ke 3D' },
   { sig: "kx.addPolyPen([[x,y,z], ...], 'tube'|'wall'|'polygon'|'lathe', param?, opts?)", desc: 'Bangun mesh langsung dari titik garis 3D' },
   { sig: "kx.addGeometryNodes('twisted_pillar'|'radial_crystal_crown'|'organic_asteroid'|'wave_ribbon_shell'|cfg, opts?)", desc: 'Buat objek prosedural via Geometry Nodes' },
@@ -1018,6 +1033,10 @@ export function executeStudioScript(
   const logs: ScriptLogEntry[] = [];
   let createdCount = 0;
   let removedCount = 0;
+  let topologyCustomMeshCount = 0;
+  let topologyRepairedCount = 0;
+  let topologyTotalTriangles = 0;
+  let topologyWarningCount = 0;
 
   const pushLog = (level: ScriptLogEntry['level'], args: unknown[]) => {
     if (logs.length >= 200) return;
@@ -2993,8 +3012,25 @@ export function executeStudioScript(
     if (!geometry || !(geometry instanceof THREE.BufferGeometry)) {
       throw new Error('addCustomMesh membutuhkan THREE.BufferGeometry yang valid.');
     }
-    if (!geometry.attributes.normal) {
-      geometry.computeVertexNormals();
+    const topoReport = validateAndRepairMeshTopology(geometry, {
+      autoRepair: true,
+      checkWinding: opts.doubleSided !== true,
+      ensureUvs: true,
+    });
+    if (topoReport.triangleCount === 0) {
+      throw new Error('Geometri mesh kustom kosong atau tidak memiliki triangle yang valid.');
+    }
+    topologyCustomMeshCount += 1;
+    topologyTotalTriangles += topoReport.triangleCount;
+    if (topoReport.repairedWinding || topoReport.replacedNonFinite > 0) {
+      topologyRepairedCount += 1;
+    }
+    if (!topoReport.valid) {
+      topologyWarningCount += 1;
+      const warnMsg = topoReport.issues.find((i) => i.severity === 'warn')?.message;
+      if (warnMsg) {
+        pushLog('warn', [`Topologi "${opts.name || 'Custom Mesh'}": ${warnMsg}`]);
+      }
     }
     ensureUvAttribute(geometry);
     geometry.computeBoundingBox();
@@ -3358,6 +3394,54 @@ export function executeStudioScript(
         name: opts.name || `PolyPen_${outputMode}`,
         doubleSided: outputMode === 'wall',
         ...opts,
+      });
+    },
+    addLoft(
+      profiles: LoftProfileInput[] = [],
+      opts: ScriptAddOptions & LoftBuildOptions = {}
+    ) {
+      const {
+        radialSegments,
+        longitudinalSteps,
+        closedCaps,
+        smoothSpline,
+        center,
+        groundToFloor,
+        ...baseOpts
+      } = opts;
+      const geo = buildLoftBufferGeometry(profiles, {
+        radialSegments,
+        longitudinalSteps,
+        closedCaps,
+        smoothSpline,
+        center,
+        groundToFloor,
+      });
+      return addCustomMesh(geo, {
+        name: opts.name || 'Loft_Mesh',
+        doubleSided: closedCaps === false ? (opts.doubleSided ?? true) : opts.doubleSided,
+        ...baseOpts,
+      });
+    },
+    addParametricSurface(
+      fnUV: ParametricSurfaceFn,
+      segU = 32,
+      segV = 24,
+      opts: ScriptAddOptions & ParametricSurfaceOptions = {}
+    ) {
+      if (typeof fnUV !== 'function') {
+        throw new Error('addParametricSurface membutuhkan fungsi (u, v) => [x, y, z].');
+      }
+      const { checkWinding, center, groundToFloor, ...baseOpts } = opts;
+      const geo = buildParametricSurfaceGeometry(fnUV, segU, segV, {
+        checkWinding,
+        center,
+        groundToFloor,
+      });
+      return addCustomMesh(geo, {
+        name: opts.name || 'Parametric_Mesh',
+        doubleSided: opts.doubleSided ?? true,
+        ...baseOpts,
       });
     },
     addGeometryNodes(
@@ -4806,6 +4890,16 @@ export function executeStudioScript(
       totalNodes: workingNodes.length,
       calledResolveOverlaps,
       protectedNodeIds: Array.from(explicitlyPositionedIds),
+      ...(topologyCustomMeshCount > 0
+        ? {
+            topologySummary: {
+              customMeshCount: topologyCustomMeshCount,
+              repairedCount: topologyRepairedCount,
+              totalTriangles: topologyTotalTriangles,
+              warningCount: topologyWarningCount,
+            },
+          }
+        : {}),
       diagnostics,
     };
   } catch (err: unknown) {

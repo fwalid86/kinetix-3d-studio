@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { ProceduralTextureId, SceneNodeMeta } from '../types/studio';
 import { getProceduralTexture } from '../engine/proceduralTextures';
+import { areNumberSetsEqual, areUvCoordsClose } from '../engine/reactStateGuards';
 import {
   UvMeshSnapshot,
   UvProjectionMode,
@@ -128,7 +129,7 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
 
   // Pan & Zoom camera in 2D UV space (u, v center & pixels per UV unit)
   const viewRef = useRef({ centerU: 0.5, centerV: 0.5, scalePx: 270 });
-  const [, setViewTick] = useState(0);
+  const [viewTick, setViewTick] = useState(0);
 
   // Per-mesh UV undo/redo stacks
   const undoStackRef = useRef<Map<THREE.BufferGeometry, Float32Array[]>>(new Map());
@@ -192,7 +193,7 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
       }
     }
     if (next.size > 0) {
-      setSelectedHandles(next);
+      setSelectedHandles((prev) => (areNumberSetsEqual(prev, next) ? prev : next));
     }
   }, [open, uvSnapshot, selectedFaceIndices]);
 
@@ -441,7 +442,18 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
     }
 
     ctx.restore();
-  });
+  }, [
+    open,
+    activeGeo,
+    uvSnapshot,
+    bgMode,
+    selectedHandles,
+    selectedNode,
+    uvEpoch,
+    externalRefreshEpoch,
+    viewTick,
+    uvToScreen,
+  ]);
 
   const runProjection = (mode: UvProjectionMode, label: string) => {
     if (!activeGeo || !selectedNode) return;
@@ -906,7 +918,7 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
                   const sx = e.clientX - rect.left;
                   const sy = e.clientY - rect.top;
                   const curUv = screenToUv(sx, sy, rect.width, rect.height);
-                  setHoverCoord(curUv);
+                  setHoverCoord((prev) => (areUvCoordsClose(prev, curUv) ? prev : curUv));
 
                   const ds = dragStateRef.current;
                   if (ds.kind === 'pan') {
