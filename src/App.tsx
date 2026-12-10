@@ -4357,14 +4357,15 @@ export default function App() {
           void enqueueAiTtsVoiceovers(plan.ttsVoiceovers);
         }
 
+        const isVisionCapableExternal = Boolean(planRes.modelUsed?.startsWith('openai:'));
         const isExternalFreeUsed =
           Boolean(planRes.modelUsed) &&
-          (planRes.modelUsed!.startsWith('pollinations:') ||
-            planRes.modelUsed!.startsWith('groq:') ||
+          (planRes.modelUsed!.startsWith('groq:') ||
             planRes.modelUsed!.startsWith('cerebras:') ||
             planRes.modelUsed!.startsWith('openrouter:'));
 
-        const isFreeTierRun = effectiveModelPref === 'free_alt' || isExternalFreeUsed;
+        const isFreeTierRun =
+          (effectiveModelPref === 'free_alt' && !isVisionCapableExternal) || isExternalFreeUsed;
 
         const repairNotes: string[] = [];
         if (aiVisualQaEnabled && plan.mode !== 'chat_only' && viewportRef.current) {
@@ -4495,11 +4496,15 @@ export default function App() {
                   'Posisi/proporsi dirapikan otomatis';
                 repairNotes.push(`Putaran ${round}: ${noteText}`);
               } else {
+                const stillHasWarnings = hasDiagnosticWarn || Boolean(verifyRes.hasRemainingDiagnostics);
+                const okBadge = stillHasWarnings ? null : `${qaLabel} OK`;
                 summary = [
                   summary,
                   appliedFixCount > 0
-                    ? `${qaLabel} diperbaiki ${appliedFixCount}× · OK`
-                    : `${qaLabel} OK`,
+                    ? okBadge
+                      ? `${qaLabel} diperbaiki ${appliedFixCount}× · OK`
+                      : `${qaLabel} diperbaiki ${appliedFixCount}×`
+                    : okBadge,
                 ]
                   .filter(Boolean)
                   .join(' · ');

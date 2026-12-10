@@ -377,7 +377,7 @@ function retrieveRelevantUserGlbPromptBlock(
 }
 
 const AI_MODEL = 'gemini-4-hydrogen';
-const AI_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const AI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const AI_MODEL_CHAIN = [AI_MODEL, AI_FALLBACK_MODEL] as const;
 
 type AiModelPreference = 'auto' | 'gemini_lite' | 'free_alt';
@@ -401,11 +401,19 @@ function collectEnvApiKeys(baseName: string): string[] {
     keys.push(cleaned);
   };
 
-  // 1. Primary single key (e.g. GEMINI_API_KEY)
-  pushKey(process.env[baseName]);
+  // 1. Primary key (also supports comma/semicolon-separated list in GEMINI_API_KEY)
+  const primaryRaw =
+    process.env[baseName] || (baseName === 'GROQ_API_KEY' ? process.env.QROK_API_KEY : undefined);
+  if (primaryRaw) {
+    for (const part of primaryRaw.split(/[\s,;]+/)) {
+      pushKey(part);
+    }
+  }
 
   // 2. Multi-key list (e.g. GEMINI_API_KEYS="k1,k2,k3")
-  const listRaw = process.env[`${baseName}S`];
+  const listRaw =
+    process.env[`${baseName}S`] ||
+    (baseName === 'GROQ_API_KEY' ? process.env.QROK_API_KEYS : undefined);
   if (listRaw) {
     for (const part of listRaw.split(/[\s,;]+/)) {
       pushKey(part);
@@ -656,8 +664,9 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
      - Kap mesin/bagasi/tutup kotak/ekor/boom crane berengsel belakang/depan: **\`pivotAnchor: 'back'\`** atau **\`'front'\`**, dengan \`{ axis: 'x', minDeg: -65, maxDeg: 0 }\`.
    - **Perhitungan Koordinat Gabungan Tanpa Celah & Shared Anchor**: Jika beberapa objek/bagian harus sejajar pada satu sumbu (misal operator + tempat duduk + panel kontrol, tiang + lampu, roda + as, jendela + dinding), **WAJIB** definisikan variabel konstanta bersama (misal \`const axisX = ...\`) dan/atau gunakan \`alignWith\` + \`connectTo\` — **JANGAN** mengetik angka \`[x,y,z]\` terpisah yang mudah meleset! Untuk batang, pipa, kolom, kabel, jari-jari, palang, atau penyangga miring yang menghubungkan 2 titik/objek, **WAJIB** gunakan **\`kx.addConnector(titikAtauObjA, titikAtauObjB, { radius?, shape?: 'cylinder'|'box', parent?, color? })\`** (otomatis menghitung panjang, titik tengah, dan rotasi quaternion presisi tanpa menebak sudut!). Ingat orientasi default Three.js: \`TorusGeometry\` berdiri di bidang **XY** (menghadap \`±Z\`), \`CylinderGeometry\`/\`ConeGeometry\` tegak di sumbu **Y**, \`PlaneGeometry\` menghadap **+Z**.
    - Untuk grup rakitan dengan engsel khusus setelah dibuat: \`kx.group('Nama', [parts...], { pivot: 'left' | 'top' | 'bottom' | 'center' | [wx,wy,wz] })\` atau \`obj.shiftPivot('top'|'bottom'|'left'|'right'|'front'|'back'|[wx,wy,wz])\`.
-   - **Pola Rantai Sendi Manusia/Robot Kustom**:
-     \`const root = kx.addJoint('Root_Karakter', null, [0, 0, 0]); const pelvis = kx.addJoint('Pinggul', root, [0, 0.9, 0]); const torso = kx.addCustomMesh(new THREE.BoxGeometry(0.42, 0.52, 0.24), { parent: pelvis, position: [0, 0, 0], pivotAnchor: 'bottom' }); const neck = kx.addJoint('Leher', pelvis, [0, 0.54, 0]); kx.addCustomMesh(new THREE.SphereGeometry(0.13, 20, 16), { parent: neck, position: [0, 0.04, 0], pivotAnchor: 'bottom' }); const shR = kx.addJoint('Bahu_Kanan', pelvis, [0.27, 0.46, 0]); kx.addCustomMesh(new THREE.CylinderGeometry(0.06, 0.05, 0.30, 16), { parent: shR, position: [0, 0, 0], pivotAnchor: 'top' }); const elbR = kx.addJoint('Siku_Kanan', shR, [0, -0.30, 0]); kx.addCustomMesh(new THREE.CylinderGeometry(0.048, 0.038, 0.28, 16), { parent: elbR, position: [0, 0, 0], pivotAnchor: 'top' }); const handR = kx.addJoint('Tangan_Kanan', elbR, [0, -0.28, 0]);\` (lalu pakai \`kx.solveIK(shR, elbR, handR, targetWorld, poleHint, { keyframeTime })\`!).
+   - **Pola Rantai Sendi Manusia/Robot Kustom (WAJIB LENGKAP 4 ANGGOTA TUBUH + KAKI MENAPAK Y=0!)**:
+     \`const root = kx.addJoint('Root_Karakter', null, [0, 0, 0]); const pelvis = kx.addJoint('Pinggul', root, [0, 0.90, 0]); kx.addCustomMesh(new THREE.BoxGeometry(0.42, 0.52, 0.24), { name: 'Torso', parent: pelvis, position: [0, 0, 0], pivotAnchor: 'bottom' }); const neck = kx.addJoint('Leher', pelvis, [0, 0.54, 0]); kx.addCustomMesh(new THREE.SphereGeometry(0.13, 20, 16), { name: 'Kepala', parent: neck, position: [0, 0.03, 0], pivotAnchor: 'bottom' }); const shR = kx.addJoint('Bahu_Kanan', pelvis, [-0.26, 0.48, 0]); kx.addCustomMesh(new THREE.CylinderGeometry(0.055, 0.045, 0.28, 16), { name: 'Lengan_Atas_Kanan', parent: shR, position: [0, 0, 0], pivotAnchor: 'top' }); const elbR = kx.addJoint('Siku_Kanan', shR, [0, -0.28, 0]); kx.addCustomMesh(new THREE.CylinderGeometry(0.045, 0.036, 0.26, 16), { name: 'Lengan_Bawah_Kanan', parent: elbR, position: [0, 0, 0], pivotAnchor: 'top' }); const handR = kx.addJoint('Tangan_Kanan', elbR, [0, -0.26, 0]); /* WAJIB buat sisi KIRI (Bahu_Kiri -> Siku_Kiri -> Tangan_Kiri di x=+0.26) SERTA KEDUA KAKI agar TIDAK melayang: hipL/R di pelvis [±0.11, 0, 0] -> Paha 0.44m (pivotAnchor:'top') -> kneeL/R di [0,-0.44,0] -> Betis 0.42m (pivotAnchor:'top') -> ankleL/R di [0,-0.42,0] -> Telapak tinggi 0.04m (pivotAnchor:'top') sehingga kaki menapak Y=0! */\`
+     Untuk memegang alat panjang (cangkul, sekop, sapu): rakit \`alat = kx.group('Cangkul', [gagang, mata])\` dengan \`mata.connectTo(gagang, 'top', 'bottom')\` lebih dulu, lalu \`alat.setParent(handR, false); alat.setPosition(0, 0, 0);\` dan pakai \`kx.solveIK\` untuk mengarahkan \`handR\` & \`handL\` ke titik genggam gagang!
 
 ### Kontrak API \`scriptCode\` (Sandbox JavaScript — TANPA \`import\`/\`window\`/\`document\`):
 - \`kx.clear()\` (panggil HANYA saat \`mode: "replace_scene"\`; **DILARANG** memanggil \`kx.clear()\` saat \`mode: "modify_scene"\`!)
@@ -838,7 +847,7 @@ function isTransientOrUnavailableError(err: unknown): boolean {
   if (status === 503 || status === 502 || status === 504 || status === 500 || status === 408 || status === 404) {
     return true;
   }
-  return /UNAVAILABLE|high demand|overloaded|capacity|temporarily|try again later|NOT_FOUND|timed?\s*out|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+  return /UNAVAILABLE|high demand|overloaded|capacity|temporarily|try again later|NOT_FOUND|timed?\s*out|abort|aborted|ECONNRESET|ETIMEDOUT|fetch failed|respons kosong/i.test(
     msg
   );
 }
@@ -864,6 +873,12 @@ function extractReadableErrorMessage(rawMsg: string): string {
   return trimmed;
 }
 
+function safeClientErrorStatus(code: number): number {
+  if (!Number.isFinite(code) || code < 400 || code >= 600) return 500;
+  if (code === 502 || code === 503 || code === 504) return 500;
+  return code;
+}
+
 function formatFriendlyGeminiError(err: unknown): { status: number; message: string } {
   const e = err as { status?: number; statusCode?: number; message?: string };
   const status = e?.status ?? e?.statusCode ?? 500;
@@ -872,6 +887,13 @@ function formatFriendlyGeminiError(err: unknown): { status: number; message: str
   );
   const totalKeys = getGeminiApiKeys().length;
 
+  if (/belum dikonfigurasi|belum tersedia di server|Belum ada provider AI/i.test(rawMsg)) {
+    return {
+      status: 400,
+      message:
+        'API key AI belum dikonfigurasi di server. Tambahkan GEMINI_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, CEREBRAS_API_KEY, atau OPENROUTER_API_KEY di Settings > Secrets.',
+    };
+  }
   if (status === 400 && /API_KEY_INVALID|API key/i.test(rawMsg)) {
     return {
       status: 400,
@@ -905,12 +927,9 @@ function formatFriendlyGeminiError(err: unknown): { status: number; message: str
   if (isTransientOrUnavailableError(err)) {
     const waitMatch = rawMsg.match(/retry after\s+(\d+)\s*s/i);
     const waitHint = waitMatch ? ` (~${waitMatch[1]} detik)` : '';
-    const isPollinationsLimit = /Pollinations|Classic API is at its limit/i.test(rawMsg);
     return {
-      status: status >= 500 && status < 600 ? status : 503,
-      message: isPollinationsLimit
-        ? `Server AI gratis publik (Pollinations) sedang penuh sementara${waitHint}. Coba lagi sebentar lagi, pindah ke "Auto + Cadangan" / "Flash Lite", atau tambahkan GROQ_API_KEY / CEREBRAS_API_KEY / OPENROUTER_API_KEY gratis di Secrets.`
-        : `Server model AI utama & cadangan gratis sedang sibuk sementara (503)${waitHint}. Silakan klik Coba Lagi beberapa saat lagi.`,
+      status: 500,
+      message: `Server model AI sedang sibuk sementara${waitHint}. Silakan klik Coba Lagi beberapa saat lagi.`,
     };
   }
   if (
@@ -919,13 +938,13 @@ function formatFriendlyGeminiError(err: unknown): { status: number; message: str
     )
   ) {
     return {
-      status: 502,
+      status: 422,
       message:
         'Respons JSON dari model AI terpotong atau tidak lengkap. Silakan klik Coba Lagi atau pilih mode "Cepat JSON".',
     };
   }
   return {
-    status: status >= 400 && status < 600 ? status : 500,
+    status: safeClientErrorStatus(status),
     message: rawMsg.length > 260 ? `${rawMsg.slice(0, 260)}...` : rawMsg,
   };
 }
@@ -959,7 +978,8 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxRetries = 1): Pro
 async function generateWithModelFallback<T>(
   runner: (ai: GoogleGenAI, model: string) => Promise<T>,
   label: string,
-  preferredOrder: 'auto' | 'gemini_lite' = 'auto'
+  preferredOrder: 'auto' | 'gemini_lite' = 'auto',
+  modelsOverride?: readonly string[]
 ): Promise<{ result: T; modelUsed: string; keySlot: number }> {
   const keys = getGeminiApiKeys();
   if (keys.length === 0) {
@@ -970,9 +990,11 @@ async function generateWithModelFallback<T>(
   }
 
   const orderedModels =
-    preferredOrder === 'gemini_lite'
-      ? [AI_FALLBACK_MODEL, AI_MODEL]
-      : [...AI_MODEL_CHAIN];
+    modelsOverride && modelsOverride.length > 0
+      ? [...modelsOverride]
+      : preferredOrder === 'gemini_lite'
+        ? [AI_FALLBACK_MODEL, AI_MODEL]
+        : [...AI_MODEL_CHAIN];
 
   const now = Date.now();
   // Build ordered (keyIndex, model) attempts: prefer primary model across all ready keys first,
@@ -1070,37 +1092,177 @@ interface FreeChatCompletionCandidate {
   model: string;
   apiKeys: string[];
   requiresKey: boolean;
+  supportsVision?: boolean;
+  isPaid?: boolean;
   extraHeaders?: Record<string, string>;
 }
 
-function getFreeExternalAiCandidates(): FreeChatCompletionCandidate[] {
-  const candidates: FreeChatCompletionCandidate[] = [];
+function hasKeyedFreeExternalAi(): boolean {
+  return (
+    collectEnvApiKeys('OPENAI_API_KEY').length > 0 ||
+    collectEnvApiKeys('GROQ_API_KEY').length > 0 ||
+    collectEnvApiKeys('CEREBRAS_API_KEY').length > 0 ||
+    collectEnvApiKeys('OPENROUTER_API_KEY').length > 0
+  );
+}
 
-  const groqKeys = collectEnvApiKeys('GROQ_API_KEY');
-  if (groqKeys.length > 0) {
-    candidates.push(
+const EXTERNAL_MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
+let cachedGroqModels: { models: string[]; fetchedAt: number; probeError?: string } | null = null;
+let cachedOpenRouterModels: { models: string[]; fetchedAt: number; probeError?: string } | null = null;
+
+function rankGroqChatModel(id: string): number {
+  const lower = id.toLowerCase();
+  if (/whisper|tts|orpheus|guard|safeguard|embed|playai|distil-whisper|prompt-guard|allam/.test(lower)) {
+    return -1;
+  }
+  if (/llama-3\.3-70b|llama-4-maverick|qwen/.test(lower)) return 100;
+  if (/kimi|deepseek|llama-4-scout/.test(lower)) return 90;
+  if (/llama-3\.1-8b|llama3-/.test(lower)) return 75;
+  if (/gpt-oss-120b/.test(lower)) return 65;
+  if (/gpt-oss-20b|70b|32b|20b|120b/.test(lower)) return 60;
+  return 50;
+}
+
+async function discoverGroqChatModels(apiKeys: string[]): Promise<{ models: string[]; probeError?: string }> {
+  const now = Date.now();
+  if (cachedGroqModels && now - cachedGroqModels.fetchedAt < EXTERNAL_MODEL_CACHE_TTL_MS) {
+    return cachedGroqModels;
+  }
+  for (const key of apiKeys) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) {
+        const errTxt = (await res.text().catch(() => '')).slice(0, 140);
+        cachedGroqModels = {
+          models: [],
+          fetchedAt: now - EXTERNAL_MODEL_CACHE_TTL_MS + 30_000,
+          probeError: `HTTP ${res.status}: ${errTxt}`,
+        };
+        continue;
+      }
+      const data = (await res.json()) as { data?: Array<{ id?: string }> };
+      const ranked = (data.data ?? [])
+        .map((m) => String(m.id ?? '').trim())
+        .filter((id) => id.length > 0 && rankGroqChatModel(id) >= 0)
+        .sort((a, b) => rankGroqChatModel(b) - rankGroqChatModel(a));
+      cachedGroqModels = { models: ranked.slice(0, 4), fetchedAt: now };
+      return cachedGroqModels;
+    } catch (err) {
+      cachedGroqModels = {
+        models: [],
+        fetchedAt: now - EXTERNAL_MODEL_CACHE_TTL_MS + 30_000,
+        probeError: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+  return cachedGroqModels ?? { models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'] };
+}
+
+function rankOpenRouterFreeModel(id: string): number {
+  if (id === 'google/gemma-4-31b-it:free') return 100;
+  if (id === 'google/gemma-4-26b-a4b-it:free') return 95;
+  if (id === 'nvidia/nemotron-3.5-lightning:free') return 90;
+  if (id === 'nvidia/nemotron-3.5-super-vl:free') return 85;
+  if (id === 'meta/muse-ember-1.1:free') return 80;
+  if (id === 'openrouter/free') return 40;
+  if (/1\.7b|nano|recursive\/flint/.test(id)) return 20;
+  return 60;
+}
+
+async function discoverOpenRouterFreeModels(): Promise<{ models: string[]; probeError?: string }> {
+  const now = Date.now();
+  if (cachedOpenRouterModels && now - cachedOpenRouterModels.fetchedAt < EXTERNAL_MODEL_CACHE_TTL_MS) {
+    return cachedOpenRouterModels;
+  }
+  const fallback = [
+    'google/gemma-4-31b-it:free',
+    'google/gemma-4-26b-a4b-it:free',
+    'nvidia/nemotron-3.5-lightning:free',
+    'openrouter/free',
+  ];
+  try {
+    const res = await fetch('https://openrouter.ai/api/v1/models', {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) {
+      return { models: fallback, probeError: `HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as { data?: Array<{ id?: string }> };
+    const freeIds = (data.data ?? [])
+      .map((m) => String(m.id ?? '').trim())
+      .filter((id) => id === 'openrouter/free' || id.endsWith(':free'))
+      .sort((a, b) => rankOpenRouterFreeModel(b) - rankOpenRouterFreeModel(a));
+    const ranked = Array.from(new Set(freeIds.length > 0 ? freeIds : fallback));
+    const topDirect = ranked.filter((id) => id !== 'openrouter/free').slice(0, 4);
+    const unique = ranked.includes('openrouter/free')
+      ? [...topDirect, 'openrouter/free']
+      : topDirect.length > 0
+        ? topDirect
+        : fallback;
+    cachedOpenRouterModels = { models: unique, fetchedAt: now };
+    return cachedOpenRouterModels;
+  } catch (err) {
+    return { models: fallback, probeError: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function getFreeExternalAiCandidates(
+  preferQualityOrder = false
+): Promise<FreeChatCompletionCandidate[]> {
+  const openAiCandidates: FreeChatCompletionCandidate[] = [];
+  const openAiKeys = collectEnvApiKeys('OPENAI_API_KEY');
+  if (openAiKeys.length > 0) {
+    openAiCandidates.push(
       {
-        providerId: 'groq',
-        label: 'Groq Free (Llama 3.3 70B)',
-        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-        model: 'llama-3.3-70b-versatile',
-        apiKeys: groqKeys,
+        providerId: 'openai',
+        label: 'OpenAI (GPT-4.1 Mini)',
+        endpoint: 'https://api.openai.com/v1/chat/completions',
+        model: 'gpt-4.1-mini',
+        apiKeys: openAiKeys,
         requiresKey: true,
+        supportsVision: true,
+        isPaid: true,
       },
       {
-        providerId: 'groq',
-        label: 'Groq Free (Llama 3.1 8B)',
-        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-        model: 'llama-3.1-8b-instant',
-        apiKeys: groqKeys,
+        providerId: 'openai',
+        label: 'OpenAI (GPT-4o Mini)',
+        endpoint: 'https://api.openai.com/v1/chat/completions',
+        model: 'gpt-4o-mini',
+        apiKeys: openAiKeys,
         requiresKey: true,
+        supportsVision: true,
+        isPaid: true,
       }
     );
   }
 
+  const freeKeyedCandidates: FreeChatCompletionCandidate[] = [];
+
+  const groqKeys = collectEnvApiKeys('GROQ_API_KEY');
+  if (groqKeys.length > 0) {
+    const discoveredGroq = await discoverGroqChatModels(groqKeys);
+    const groqModels =
+      discoveredGroq.models.length > 0
+        ? discoveredGroq.models
+        : ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+    for (const modelId of groqModels) {
+      freeKeyedCandidates.push({
+        providerId: 'groq',
+        label: `Groq Free (${modelId})`,
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        model: modelId,
+        apiKeys: groqKeys,
+        requiresKey: true,
+      });
+    }
+  }
+
   const cerebrasKeys = collectEnvApiKeys('CEREBRAS_API_KEY');
   if (cerebrasKeys.length > 0) {
-    candidates.push({
+    freeKeyedCandidates.push({
       providerId: 'cerebras',
       label: 'Cerebras Free (Llama 3.3 70B)',
       endpoint: 'https://api.cerebras.ai/v1/chat/completions',
@@ -1112,39 +1274,24 @@ function getFreeExternalAiCandidates(): FreeChatCompletionCandidate[] {
 
   const openRouterKeys = collectEnvApiKeys('OPENROUTER_API_KEY');
   if (openRouterKeys.length > 0) {
-    candidates.push(
-      {
+    const discoveredOr = await discoverOpenRouterFreeModels();
+    for (const modelId of discoveredOr.models) {
+      freeKeyedCandidates.push({
         providerId: 'openrouter',
-        label: 'OpenRouter Free (Llama 3.3 70B)',
+        label: `OpenRouter Free (${modelId})`,
         endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-        model: 'meta-llama/llama-3.3-70b-instruct:free',
+        model: modelId,
         apiKeys: openRouterKeys,
         requiresKey: true,
+        supportsVision: /gemma-4|super-vl/.test(modelId),
         extraHeaders: { 'X-Title': 'Kinetix 3D Studio' },
-      },
-      {
-        providerId: 'openrouter',
-        label: 'OpenRouter Free (Qwen 2.5 Coder 32B)',
-        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-        model: 'qwen/qwen-2.5-coder-32b-instruct:free',
-        apiKeys: openRouterKeys,
-        requiresKey: true,
-        extraHeaders: { 'X-Title': 'Kinetix 3D Studio' },
-      }
-    );
+      });
+    }
   }
 
-  // Zero-key public free fallback (Pollinations OpenAI-compatible free tier)
-  candidates.push({
-    providerId: 'pollinations',
-    label: 'Pollinations Free AI',
-    endpoint: 'https://text.pollinations.ai/openai',
-    model: 'openai-fast',
-    apiKeys: [],
-    requiresKey: false,
-  });
-
-  return candidates;
+  return preferQualityOrder
+    ? [...openAiCandidates, ...freeKeyedCandidates]
+    : [...freeKeyedCandidates, ...openAiCandidates];
 }
 
 const COMPACT_EXTERNAL_SYSTEM_INSTRUCTION = `Kamu adalah AI Director & 3D Technical Artist senior di Kinetix 3D Studio (Three.js).
@@ -1161,8 +1308,8 @@ ATURAN SPASIAL & ANIMASI WAJIB:
 - JALUR B: JANGAN gabungkan snapToFloor: true dengan relativePlacement.relation vertikal (on_top, on_surface, above, under) atau parentName. Untuk objek di permukaan medan tidak rata, pakai relation: "on_surface".
 - JARAK AMAN Box3: Beri jarak antar objek solid >= (wA/2 + wB/2 + 0.5)m atau gunakan placeNextTo / placeOnTopOf / connectTo / relativePlacement agar tidak saling tembus.
 - HINDARI ROTASI PATAH: Untuk lengan menggantung (-Y) menghadap +Z, Rx < 0 mengayun ke depan (+Z); jika mengangkat ke samping |Rz| > 1.5 rad, pertahankan Rx >= 0 atau angkat lewat depan [-1.35, 0, 0.25]. Siku Rx <= 0, lutut Rx >= 0. Gunakan sudut [-Math.PI, Math.PI] kecuali roda/baling-baling.
-- ENGSEL & RAKITAN MULTI-PART: Gunakan kx.addJoint(nama, induk, [x,y,z], { axis: 'x'|'y'|'z', minDeg, maxDeg }) + mesh anak dengan pivotAnchor ('top' untuk lengan/kaki menggantung, 'bottom' untuk torso/leher/tiang, 'left'/'right'/'front'/'back' untuk pintu/sayap/kap/boom) atau kx.solveIK(pangkal, tengah, ujung, targetWorld, poleHint, { keyframeTime }). Roda/rotor wajib memakai hub group di titik poros dan berputar sebanding jarak tempuh. Untuk karakter/mobil bergerak, panggil obj.autoAlignFacingToPath() agar tidak berjalan mundur/menyamping.
-- GRUP ALAT & TANGAN KARAKTER (WAJIB): Setiap alat/prop/aksesori dari >=2 mesh (gagang + bilah/kepala, tiang + lampu, dsb.) WAJIB dirakit dengan partB.connectTo(partA, ...) lalu dibungkus kx.group('Nama_Alat', [partA, partB]) SEBELUM dipasang ke sendi tangan karakter kustom via setParent(tanganJoint) / kx.solveIK (JANGAN tinggalkan kepala/bilah tercecer di tanah!). Gunakan attachToHand hanya jika user eksplisit meminta aset realistic_human.
+- ENGSEL & RAKITAN KARAKTER LENGKAP: Gunakan kx.addJoint(nama, induk, [x,y,z], { axis: 'x'|'y'|'z', minDeg, maxDeg }) + mesh anak dengan pivotAnchor ('top' untuk lengan/paha/betis/telapak menggantung, 'bottom' untuk torso/leher). Untuk manusia/petani kustom, WAJIB bangun KEEMPAT anggota tubuh secara lengkap (Bahu_Kiri & Bahu_Kanan -> Siku -> Tangan, SERTA Paha_Kiri & Paha_Kanan -> Lutut -> Betis -> Kaki) sehingga dasar kedua kaki menapak lantai Y=0 (jangan pernah hanya membangun torso + 1 tangan atau membiarkan badan melayang!). Gunakan kx.solveIK(pangkal, tengah, ujung, targetWorld, poleHint, { keyframeTime }) untuk pose & ayunan alami. Roda/rotor wajib memakai hub group di titik poros dan berputar sebanding jarak tempuh. Untuk karakter/mobil bergerak, panggil obj.autoAlignFacingToPath() agar tidak berjalan mundur/menyamping.
+- GRUP ALAT & TANGAN KARAKTER (WAJIB): Setiap alat/prop/aksesori dari >=2 mesh (mis. Gagang_Cangkul + Mata_Cangkul) WAJIB dirapatkan dengan mata.connectTo(gagang, 'top', 'bottom') lalu dibungkus const cangkul = kx.group('Cangkul', [gagang, mata]) SEBELUM dipasang ke sendi tangan kanan via cangkul.setParent(handR, false); cangkul.setPosition(0, 0, 0) + kx.solveIK untuk kedua tangan (JANGAN tinggalkan kepala/bilah melayang terpisah di luar grup!). Gunakan attachToHand hanya jika user eksplisit meminta aset realistic_human.
 - SHARED ANCHOR & PENGHUBUNG 2 TITIK: Bagian yang harus sejajar (misal kursi+operator+kontrol, tiang+lampu) WAJIB berbagi variabel konstanta posisi yang sama (atau pakai alignWith/connectTo), jangan tebak angka terpisah. Untuk batang/kolom/pipa/kabel/palang miring antar 2 titik atau 2 objek, pakai kx.addConnector(ptAtauObjA, ptAtauObjB, { radius, shape, parent, color }) agar panjang & rotasinya tepat otomatis. Default Three.js: Torus di bidang XY (menghadap ±Z), Cylinder/Cone di sumbu Y, Plane menghadap +Z.
 - VISUAL, TEKSTUR & JANGKAUAN: Untuk scene diorama/outdoor/sinematik, panggil kx.setShowGrid(false) (atau "showGrid": false). Gunakan warna PBR & roughness yang membumi (serta texturePreset: 'wood_grain'|'brushed_metal'|'marble'|'carbon_fiber'|'grid_tech'|'checker' bila sesuai), hindari alas datar pucat pudar atau primitif tunggal polos (bangun gugusan multi-mesh kustom). Jika karakter berinteraksi dengan objek target, taruh target dalam jarak jangkauan alami (~0.8–1.3m di depan karakter).
 - Baca KONTEKS SCENE SAAT INI (nodes[].worldPosition, worldBounds, id) sebelum mengubah/menempatkan objek.
@@ -1199,7 +1346,7 @@ KONTRAK scriptCode (kx.* + THREE.*):
 - KESATUAN OBJEK: Semua sub-bagian milik 1 benda WAJIB dirapatkan (connectTo/buildStack/attachHinge) & masuk 1 kx.group() — jangan ada bagian nyasar di luar induknya.
 - ANIMASI LOGIS: Hitung kecepatan wajar (jarak/durasi, jalan manusia ~1.0-1.5 m/s), arah hadap ikut jalur (autoAlignFacingToPath), roda berputar sesuai jarak (animateRoll), sudut ayunan/engsel tidak menembus badan (animateSwing), jalur bebas halangan.
 - KAMERA LOGIS: Arahkan cameraTarget tepat ke pusat/aksi subjek utama (bukan [0,0,0] asal atau objek latar), jarak ~2.2-3.0x ukuran subjek (FOV 38-48), garis pandang bebas halangan, gerak halus mengikuti aksi tanpa memutar 180 deg mendadak atau menembus lantai.
-- Jaga agar JSON tetap valid & lengkap (scriptCode ringkas ~60-130 baris agar seluruh bagian objek & sendi selesai dibangun, pakai petik tunggal '...' di dalam JS, escape baris baru sebagai \\n, tanpa komentar panjang).`;
+- Jaga agar JSON tetap valid & lengkap (scriptCode ringkas ~60-140 baris agar seluruh bagian objek, kedua lengan, kedua kaki hingga Y=0, alat, dan sendi selesai dibangun, pakai petik tunggal '...' di dalam JS, escape baris baru sebagai \\n, tanpa komentar panjang).`;
 
 const SPATIAL_PLANNER_SYSTEM_INSTRUCTION = `Anda adalah Arsitek Spasial, Pemodel Anatomi/Mekanis, Animator & Sinematografer 3D (TAHAP 1: PERENCANAAN).
 Tugas Anda BUKAN menulis kode JavaScript, melainkan menyusun BLUEPRINT JSON RINGKAS & PRESISI agar tahap eksekusi berikutnya memodelkan struktur objek dunia nyata secara akurat, menjaga topologi mulus, tidak memecah kesatuan objek, tidak membuat animasi aneh, dan mengarahkan kamera tepat.
@@ -1258,27 +1405,100 @@ ATURAN KERAS:
 5. Rancang animasi berjiwa (12 Prinsip Animasi): gunakan \`animateSquashBounce\` untuk pantulan elastis bervolume tetap, \`animateSpring\` / \`kx.stagger\` untuk follow-through & overlapping action, \`animateFollowPath\` untuk busur (Arcs) + autoAlignFacingToPath, roda pakai \`animateRoll\`, engsel pakai \`animateSwing\` dalam batas wajar.
 6. Hitung kamera yang logis: cameraTarget WAJIB tepat di pusat/mata/titik aksi "focusSubject" (DILARANG asal [0,0,0] atau menghadap objek latar/samping). Tinggi kamera di atas lantai (cy >= 0.8m), jarak proporsional (~2.2-3.0x ukuran subjek pada FOV 38-48), garis pandang terbuka, gerak halus tanpa putaran 180 derajat mendadak.`;
 
+const GROQ_SLIM_SYSTEM_INSTRUCTION = `Kamu adalah AI Director & 3D Technical Artist Kinetix 3D Studio (Three.js).
+Balas HANYA 1 objek JSON valid tanpa markdown/komentar di luar JSON:
+{"designBlueprint":"ringkasan singkat","reply":"1-2 kalimat Indonesia","mode":"replace_scene"|"modify_scene"|"chat_only","projectTitle":"Judul","duration":8,"environment":"daylight_world"|"studio_dark"|"studio_light"|"sunset_world"|"night_world","scriptCode":"/* JS kx.* & THREE.* */","sfx":[{"id":"whoosh","startTime":0.2,"volume":0.8}]}
+
+ATURAN WAJIB scriptCode:
+- Y-UP (1 unit = 1m, lantai Y=0, +X kanan, +Y atas, +Z depan).
+- Jika mode replace_scene, mulai dengan kx.clear(); kx.useStandardUnits(); kx.setDuration(8); kx.setEnvironment(...); kx.setShowGrid(false); kx.setCameraMode('director');
+- Gunakan kx.add('box'|'sphere'|'cylinder'|'cone'|'capsule'|'torus', { name, parent, position, rotation, size:[w,h,d], color, roughness, metalness, pivotAnchor }), kx.addTerrain({ width, depth, amplitude, frequency, octaves, seed, vertexColors }), kx.addLoft(profiles, opts), kx.addJoint(name, parent, [x,y,z], { axis, minDeg, maxDeg }), kx.group(name, items), kx.solveIK(sh, elb, hand, targetWorld, poleHint, { keyframeTime }), kx.addCamera({ name, position, cameraTarget, cameraFov }).
+- KARAKTER MANUSIA/PETANI: WAJIB bangun ke-4 anggota tubuh lengkap (Bahu_Kiri & Bahu_Kanan -> Siku -> Tangan, SERTA Paha_Kiri & Paha_Kanan -> Lutut -> Betis -> Kaki) menapak lantai Y=0 (jangan melayang atau hanya 1 lengan).
+- ALAT >=2 BAGIAN (mis. Cangkul): rapatkan mata.connectTo(gagang, 'top', 'bottom'), bungkus const cangkul = kx.group('Cangkul', [gagang, mata]), lalu cangkul.setParent(handR, false); cangkul.setPosition(0,0,0);.
+- Akhiri dengan kx.autoHeal(); kx.setTime(0); kx.play(); dan pakai petik tunggal '...' + \\n di dalam scriptCode JSON (ringkas 35-85 baris).`;
+
+const externalCandidateCooldownUntil = new Map<string, number>();
+
+function summarizeHttpErrorBody(errBody: string): string {
+  const flat = errBody.replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  try {
+    const parsed = JSON.parse(flat) as {
+      error?: { message?: string; metadata?: { raw?: string } };
+      message?: string;
+    };
+    const rawDetail =
+      parsed?.error?.metadata?.raw || parsed?.error?.message || parsed?.message || '';
+    if (typeof rawDetail === 'string' && rawDetail.trim()) {
+      return rawDetail.replace(/\s+/g, ' ').trim().slice(0, 200);
+    }
+  } catch {
+    // ignore partial JSON
+  }
+  return flat.slice(0, 200);
+}
+
 async function callFreeExternalJsonModel(
   systemPrompt: string,
   userPrompt: string,
-  logLabel: string
+  logLabel: string,
+  options?: {
+    quietOnFailure?: boolean;
+    preferQualityOrder?: boolean;
+    images?: Array<{ mimeType: string; data: string }>;
+  }
 ): Promise<{ json: Record<string, unknown>; modelUsed: string }> {
-  const candidates = getFreeExternalAiCandidates();
+  const allCandidates = await getFreeExternalAiCandidates(Boolean(options?.preferQualityOrder));
+  if (allCandidates.length === 0) {
+    throw Object.assign(
+      new Error(
+        'Belum ada provider AI alternatif (OPENAI_API_KEY, GROQ_API_KEY, CEREBRAS_API_KEY, atau OPENROUTER_API_KEY) yang dikonfigurasi di Settings > Secrets.'
+      ),
+      { statusCode: 503 }
+    );
+  }
+
+  const now = Date.now();
+  const readyCandidates = allCandidates.filter((cand) => {
+    const provUntil = externalCandidateCooldownUntil.get(`provider:${cand.providerId}`) ?? 0;
+    const modelUntil = externalCandidateCooldownUntil.get(`model:${cand.providerId}:${cand.model}`) ?? 0;
+    return Math.max(provUntil, modelUntil) <= now;
+  });
+  const candidates =
+    readyCandidates.length > 0
+      ? readyCandidates
+      : allCandidates
+          .filter((cand) => (externalCandidateCooldownUntil.get(`billing:${cand.providerId}`) ?? 0) <= now)
+          .slice(0, 3);
+  if (candidates.length === 0) {
+    throw Object.assign(
+      new Error('Semua provider AI eksternal sedang dalam jeda kuota/kredit sementara.'),
+      { statusCode: 429 }
+    );
+  }
+
   let lastErr: unknown;
+  const candidateErrors: string[] = [];
+  const attachedImages = (options?.images ?? []).filter(
+    (img) => img && typeof img.data === 'string' && img.data.length > 0
+  );
 
   for (const cand of candidates) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 55000);
+    const timer = setTimeout(() => controller.abort(), 35000);
     try {
-      const needsCompact = cand.providerId === 'pollinations' || systemPrompt.length + userPrompt.length > 14500;
+      const isRichContextModel = cand.providerId === 'openai';
+      const isGroq = cand.providerId === 'groq';
+      const compactThreshold = isRichContextModel ? 42000 : isGroq ? 4500 : 14500;
+      const needsCompact = systemPrompt.length + userPrompt.length > compactThreshold;
       const effectiveSystem = needsCompact
         ? systemPrompt.length <= 4500
           ? systemPrompt
-          : COMPACT_EXTERNAL_SYSTEM_INSTRUCTION
+          : isGroq
+            ? GROQ_SLIM_SYSTEM_INSTRUCTION
+            : COMPACT_EXTERNAL_SYSTEM_INSTRUCTION
         : systemPrompt;
-      const maxUserBudget = cand.providerId === 'pollinations'
-        ? Math.max(3200, 14600 - effectiveSystem.length)
-        : 24000;
+      const maxUserBudget = isRichContextModel ? 36000 : isGroq ? 3600 : 16000;
       let effectiveUser = userPrompt;
       if (userPrompt.length > maxUserBudget) {
         const headLen = Math.floor(maxUserBudget * 0.72);
@@ -1286,16 +1506,36 @@ async function callFreeExternalJsonModel(
         effectiveUser = `${userPrompt.slice(0, headLen)}\n\n[...bagian tengah konteks diringkas agar sesuai batas token...]\n\n${userPrompt.slice(-tailLen)}`;
       }
 
-      const maxTokens = cand.providerId === 'pollinations' ? 4096 : 6144;
-      const runAttempt = async (userContent: string, preferJsonFormat: boolean) => {
+      const maxTokens = isRichContextModel ? 8192 : isGroq ? 1800 : 6144;
+      const useVision = Boolean(cand.supportsVision && attachedImages.length > 0);
+      const runAttempt = async (
+        userContent: string,
+        preferJsonFormat: boolean,
+        sysOverride?: string,
+        maxTokOverride?: number
+      ) => {
+        const formattedUserContent: unknown = useVision
+          ? [
+              { type: 'text', text: userContent },
+              ...attachedImages.map((img) => ({
+                type: 'image_url',
+                image_url: {
+                  url: `data:${img.mimeType};base64,${img.data}`,
+                },
+              })),
+            ]
+          : userContent;
+
+        const sysMsg = sysOverride ?? effectiveSystem;
+        const tokLimit = maxTokOverride ?? maxTokens;
         const buildPayload = (withJsonFormat: boolean, withMaxTokens: boolean) => ({
           model: cand.model,
           ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
-          ...(withMaxTokens ? { max_tokens: maxTokens } : {}),
-          temperature: 0.35,
+          ...(withMaxTokens ? { max_tokens: tokLimit } : {}),
+          temperature: cand.providerId === 'openai' ? 0.25 : 0.35,
           messages: [
-            ...(effectiveSystem ? [{ role: 'system', content: effectiveSystem }] : []),
-            { role: 'user', content: userContent },
+            ...(sysMsg ? [{ role: 'system', content: sysMsg }] : []),
+            { role: 'user', content: formattedUserContent },
           ],
         });
 
@@ -1328,49 +1568,18 @@ async function callFreeExternalJsonModel(
           return r;
         };
 
-        let res: Response;
-        let lastErrBody = '';
-        if (cand.requiresKey && cand.apiKeys.length > 0) {
-          res = await fetchWithKeyRotation(cand.providerId, cand.apiKeys, (key) =>
-            sendWithFallbackFlags(key)
-          );
-        } else {
-          res = await sendWithFallbackFlags(undefined);
-          // Public zero-key endpoints (e.g. Pollinations Classic API) frequently burst-limit with 503/429 "Retry after 10s"
-          if ((res.status === 503 || res.status === 429) && !controller.signal.aborted) {
-            const retryHeader = Number(res.headers.get('retry-after') || '');
-            lastErrBody = await res.text().catch(() => '');
-            const bodyMatch = lastErrBody.match(/retry after\s+(\d+)\s*s/i);
-            const parsedSec =
-              Number.isFinite(retryHeader) && retryHeader > 0
-                ? retryHeader
-                : bodyMatch
-                ? Number(bodyMatch[1])
-                : 4;
-            const waitMs = Math.min(Math.max(parsedSec * 1000 + 400, 2500), 11500);
-            console.log(
-              `[${logLabel}] ${cand.label} HTTP ${res.status} (penuh sementara), menunggu ${Math.round(waitMs / 1000)}d lalu mencoba ulang...`
-            );
-            await new Promise<void>((resolve, reject) => {
-              const onAbort = () => {
-                clearTimeout(t);
-                reject(controller.signal.reason ?? new Error('Request aborted'));
-              };
-              const t = setTimeout(() => {
-                controller.signal.removeEventListener('abort', onAbort);
-                resolve();
-              }, waitMs);
-              controller.signal.addEventListener('abort', onAbort, { once: true });
-            });
-            lastErrBody = '';
-            res = await sendWithFallbackFlags(undefined);
-          }
-        }
+        const res =
+          cand.requiresKey && cand.apiKeys.length > 0
+            ? await fetchWithKeyRotation(cand.providerId, cand.apiKeys, (key) =>
+                sendWithFallbackFlags(key)
+              )
+            : await sendWithFallbackFlags(undefined);
 
         if (!res.ok) {
-          const errBody = lastErrBody || (await res.text().catch(() => ''));
+          const errBody = await res.text().catch(() => '');
+          const cleanDetail = summarizeHttpErrorBody(errBody);
           throw Object.assign(
-            new Error(`${cand.label} HTTP ${res.status}: ${errBody.slice(0, 180)}`),
+            new Error(`${cand.label} HTTP ${res.status}: ${cleanDetail}`),
             { statusCode: res.status }
           );
         }
@@ -1387,15 +1596,33 @@ async function callFreeExternalJsonModel(
         return { data, rawText, finishReason };
       };
 
-      const first = await runAttempt(effectiveUser, true);
+      let first: Awaited<ReturnType<typeof runAttempt>>;
+      try {
+        first = await runAttempt(effectiveUser, true);
+      } catch (firstErr: unknown) {
+        const fStatus = (firstErr as { statusCode?: number })?.statusCode;
+        const fMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const isSizeOrOtpmLimit =
+          fStatus === 413 ||
+          /Request too large|context_length_exceeded|output tokens per minute|OTPM/i.test(fMsg);
+        if (isSizeOrOtpmLimit && !/Remaining:\s*0\b/i.test(fMsg)) {
+          const slimUser =
+            effectiveUser.length > 2600
+              ? `${effectiveUser.slice(0, 1700)}\n[...]\n${effectiveUser.slice(-800)}`
+              : effectiveUser;
+          first = await runAttempt(slimUser, true, GROQ_SLIM_SYSTEM_INSTRUCTION, 1100);
+        } else {
+          throw firstErr;
+        }
+      }
       let finalData = first.data;
       let parsed: Record<string, unknown>;
       try {
         parsed = extractJsonObject(first.rawText);
       } catch (parseErr: unknown) {
         const parseMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
-        console.warn(
-          `[${logLabel}] ${cand.label} JSON terpotong/tidak valid (finish=${first.finishReason ?? 'unknown'}, len=${first.rawText.length}): ${parseMsg}. Mencoba ulang mode ringkas...`
+        console.log(
+          `[${logLabel}] ${cand.label} JSON terpotong (finish=${first.finishReason ?? 'unknown'}, len=${first.rawText.length}): ${parseMsg}. Mencoba ulang mode ringkas...`
         );
         const retryTailNote =
           '\n\n[PENTING: Respons JSON sebelumnya terpotong! Balas 1 objek JSON LENGKAP dan RINGKAS: ikuti PERMINTAAN PENGGUNA di atas, scriptCode maks 45 baris memakai petik tunggal \'...\' dan \\n tanpa komentar, ATAU spawnObjects maks 10 item.]';
@@ -1419,13 +1646,36 @@ async function callFreeExternalJsonModel(
       return { json: parsed, modelUsed: actualModel };
     } catch (err: unknown) {
       lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn(`[${logLabel}] Fallback gratis ${cand.label} gagal: ${msg}`);
+      const errStatus = (err as { statusCode?: number })?.statusCode;
+      const msg = (err instanceof Error ? err.message : String(err)).replace(/\s+/g, ' ').trim();
+      const hitAt = Date.now();
+      if (/no credits remaining|insufficient_quota|billing/i.test(msg)) {
+        externalCandidateCooldownUntil.set(`provider:${cand.providerId}`, hitAt + 30 * 60 * 1000);
+        externalCandidateCooldownUntil.set(`billing:${cand.providerId}`, hitAt + 30 * 60 * 1000);
+      } else if (errStatus === 429 || errStatus === 404 || errStatus === 413) {
+        const cooldownMs = cand.providerId === 'openrouter' ? 2 * 60 * 1000 : 60 * 1000;
+        externalCandidateCooldownUntil.set(
+          `model:${cand.providerId}:${cand.model}`,
+          hitAt + cooldownMs
+        );
+      }
+      candidateErrors.push(msg.slice(0, 160));
+      if (!options?.quietOnFailure) {
+        console.log(`[${logLabel}] Kandidat ${cand.label} dilewati: ${msg.slice(0, 180)}`);
+      }
     } finally {
       clearTimeout(timer);
     }
   }
 
+  if (candidateErrors.length > 0) {
+    const combinedMsg = candidateErrors.join(' | ');
+    if (!options?.quietOnFailure) {
+      console.warn(`[${logLabel}] Semua provider cadangan eksternal gagal: ${combinedMsg.slice(0, 320)}`);
+    }
+    const statusCode = (lastErr as { statusCode?: number })?.statusCode ?? 429;
+    throw Object.assign(new Error(combinedMsg), { statusCode });
+  }
   throw lastErr ?? new Error('Semua model AI gratis cadangan sedang tidak tersedia.');
 }
 
@@ -1791,6 +2041,18 @@ function isPlainJsonObject(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
+function normalizeExtractedPlanObject(val: unknown): Record<string, unknown> | null {
+  if (Array.isArray(val)) {
+    const firstObj = val.find((item) => isPlainJsonObject(item));
+    return firstObj ? normalizeExtractedPlanObject(firstObj) : null;
+  }
+  if (!isPlainJsonObject(val)) return null;
+  if (isPlainJsonObject(val.plan) && typeof val.mode !== 'string') {
+    return val.plan;
+  }
+  return val;
+}
+
 function extractJsonObject(rawText: string): Record<string, unknown> {
   const fencedMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const cleaned = (fencedMatch ? fencedMatch[1] : rawText)
@@ -1800,16 +2062,16 @@ function extractJsonObject(rawText: string): Record<string, unknown> {
     .trim();
 
   try {
-    const parsed = JSON.parse(cleaned);
-    if (isPlainJsonObject(parsed)) return parsed;
+    const parsed = normalizeExtractedPlanObject(JSON.parse(cleaned));
+    if (parsed) return parsed;
   } catch {
     // continue to sanitize
   }
 
   const sanitized = sanitizeJsonStringLiterals(cleaned);
   try {
-    const parsed = JSON.parse(sanitized);
-    if (isPlainJsonObject(parsed)) return parsed;
+    const parsed = normalizeExtractedPlanObject(JSON.parse(sanitized));
+    if (parsed) return parsed;
   } catch {
     // continue to balanced/salvage
   }
@@ -1817,8 +2079,8 @@ function extractJsonObject(rawText: string): Record<string, unknown> {
   const balanced = extractFirstBalancedJsonObject(sanitized);
   if (balanced) {
     try {
-      const parsed = JSON.parse(balanced);
-      if (isPlainJsonObject(parsed)) return parsed;
+      const parsed = normalizeExtractedPlanObject(JSON.parse(balanced));
+      if (parsed) return parsed;
     } catch {
       // continue to salvage
     }
@@ -1826,8 +2088,11 @@ function extractJsonObject(rawText: string): Record<string, unknown> {
 
   const salvaged = trySalvageTruncatedJson(sanitized);
   if (salvaged) {
-    console.warn('[AI Director] Berhasil memulihkan respons JSON yang terpotong.');
-    return salvaged;
+    const normalized = normalizeExtractedPlanObject(salvaged);
+    if (normalized) {
+      console.warn('[AI Director] Berhasil memulihkan respons JSON yang terpotong.');
+      return normalized;
+    }
   }
   throw new Error('Respons AI tidak berupa JSON yang valid atau terpotong.');
 }
@@ -2985,7 +3250,7 @@ async function startServer() {
         planFirst !== 'off' &&
         (planFirst === true ||
           planFirst === 'always' ||
-          ((isFreshScene || existingNodeCount === 0) && wordCount <= 35));
+          (prefModel !== 'free_alt' && (isFreshScene || existingNodeCount === 0) && wordCount <= 35));
 
       const shouldSearchReferences =
         !looksLikePureQuestion &&
@@ -3100,7 +3365,10 @@ JANGAN menulis kode atau JSON. Langsung fakta referensi ringkas.`;
       // isFreshScene was computed earlier using isNewChat, history, and intent heuristics.
 
       let spatialBlueprintJson: Record<string, unknown> | null = null;
-      if (shouldRunTwoPassPlanner && prefModel !== 'free_alt' && getGeminiApiKeys().length > 0) {
+      if (
+        shouldRunTwoPassPlanner &&
+        (getGeminiApiKeys().length > 0 || hasKeyedFreeExternalAi())
+      ) {
         const plannerInput = [
           actionScope === 'current_project'
             ? 'MODE: MODIFIKASI / TAMBAH KE SCENE AKTIF (pertahankan objek yang sudah ada, cek ruang kosong di sekitarnya).'
@@ -3116,22 +3384,55 @@ JANGAN menulis kode atau JSON. Langsung fakta referensi ringkas.`;
           .join('\n\n');
 
         try {
-          const { result: bpRes } = await generateWithModelFallback(
-            (ai, model) =>
-              ai.models.generateContent({
-                model,
-                contents: plannerInput,
-                config: {
-                  systemInstruction: SPATIAL_PLANNER_SYSTEM_INSTRUCTION,
-                  responseMimeType: 'application/json',
-                },
-              }),
-            'AI Director Blueprint',
-            'gemini_lite'
-          );
-          const rawBp = (bpRes.text ?? '').trim();
-          if (rawBp) {
-            spatialBlueprintJson = extractJsonObject(rawBp);
+          if (prefModel === 'free_alt' && hasKeyedFreeExternalAi()) {
+            const extBp = await callFreeExternalJsonModel(
+              SPATIAL_PLANNER_SYSTEM_INSTRUCTION,
+              plannerInput,
+              'AI Director Blueprint (External)',
+              { quietOnFailure: true, preferQualityOrder: false }
+            );
+            spatialBlueprintJson = extBp.json;
+          } else if (getGeminiApiKeys().length > 0) {
+            try {
+              const { result: bpRes } = await generateWithModelFallback(
+                (ai, model) =>
+                  ai.models.generateContent({
+                    model,
+                    contents: plannerInput,
+                    config: {
+                      systemInstruction: SPATIAL_PLANNER_SYSTEM_INSTRUCTION,
+                      responseMimeType: 'application/json',
+                    },
+                  }),
+                'AI Director Blueprint',
+                prefModel === 'gemini_lite' ? 'gemini_lite' : 'auto',
+                prefModel === 'auto' && hasKeyedFreeExternalAi() ? [AI_MODEL] : undefined
+              );
+              const rawBp = (bpRes.text ?? '').trim();
+              if (rawBp) {
+                spatialBlueprintJson = extractJsonObject(rawBp);
+              }
+            } catch (primaryBpErr) {
+              if (hasKeyedFreeExternalAi()) {
+                const extBp = await callFreeExternalJsonModel(
+                  SPATIAL_PLANNER_SYSTEM_INSTRUCTION,
+                  plannerInput,
+                  'AI Director Blueprint (Fallback)',
+                  { quietOnFailure: true, preferQualityOrder: true }
+                );
+                spatialBlueprintJson = extBp.json;
+              } else {
+                throw primaryBpErr;
+              }
+            }
+          } else if (hasKeyedFreeExternalAi()) {
+            const extBp = await callFreeExternalJsonModel(
+              SPATIAL_PLANNER_SYSTEM_INSTRUCTION,
+              plannerInput,
+              'AI Director Blueprint (External)',
+              { quietOnFailure: true, preferQualityOrder: true }
+            );
+            spatialBlueprintJson = extBp.json;
           }
           if (spatialBlueprintJson) {
             console.log(
@@ -3232,6 +3533,8 @@ ATURAN EKSEKUSI BLUEPRINT:
 
       const generatePlan = async (textPrompt: string, compactTextPrompt?: string) => {
         let usedFallback = false;
+        const hasExternal = hasKeyedFreeExternalAi();
+        const preferExternalOverLite = prefModel === 'auto' && hasExternal;
 
         if (prefModel !== 'free_alt' && getGeminiApiKeys().length > 0) {
           const contents = effectiveViewportImage
@@ -3263,7 +3566,8 @@ ATURAN EKSEKUSI BLUEPRINT:
                   },
                 }),
               'AI Director',
-              prefModel === 'gemini_lite' ? 'gemini_lite' : 'auto'
+              prefModel === 'gemini_lite' ? 'gemini_lite' : 'auto',
+              preferExternalOverLite ? [AI_MODEL] : undefined
             );
             const rawText = (response.text ?? '').trim();
             if (!rawText) {
@@ -3276,14 +3580,15 @@ ATURAN EKSEKUSI BLUEPRINT:
             };
           } catch (geminiErr: unknown) {
             const shouldTryExternalFree =
-              isQuotaOrRateLimitError(geminiErr) ||
-              isTransientOrUnavailableError(geminiErr) ||
-              isInvalidKeyOrAuthError(geminiErr);
+              hasExternal &&
+              (isQuotaOrRateLimitError(geminiErr) ||
+                isTransientOrUnavailableError(geminiErr) ||
+                isInvalidKeyOrAuthError(geminiErr));
             if (!shouldTryExternalFree) {
               throw geminiErr;
             }
             console.warn(
-              `[AI Director] Semua model Gemini tidak tersedia (${extractReadableErrorMessage((geminiErr as Error)?.message || '').slice(0, 120)}), beralih ke AI cadangan gratis...`
+              `[AI Director] Gemini utama tidak tersedia (${extractReadableErrorMessage((geminiErr as Error)?.message || '').slice(0, 120)}), beralih ke OpenAI/Groq...`
             );
             usedFallback = true;
           }
@@ -3291,28 +3596,30 @@ ATURAN EKSEKUSI BLUEPRINT:
           usedFallback = prefModel !== 'free_alt';
         }
 
-        const extPrompt = compactTextPrompt ?? buildDirectorPrompt(22000, false, true);
+        const extPrompt = compactTextPrompt ?? buildDirectorPrompt(32000, Boolean(effectiveViewportImage), false);
         try {
           const extRes = await callFreeExternalJsonModel(
             SYSTEM_INSTRUCTION,
             extPrompt,
-            'AI Director'
+            'AI Director',
+            {
+              preferQualityOrder: prefModel !== 'free_alt',
+              images: effectiveViewportImage ? [effectiveViewportImage] : undefined,
+            }
           );
           return {
             plan: extRes.json,
             modelUsed: extRes.modelUsed,
-            usedFallback: true,
+            usedFallback: prefModel !== 'free_alt' ? true : extRes.modelUsed.startsWith('openai:'),
           };
         } catch (extErr: unknown) {
-          // If the user picked free_alt explicitly and public free providers are congested (503/429),
-          // gracefully fall back to Gemini Flash Lite whenever a Gemini key is configured.
-          if (
-            prefModel === 'free_alt' &&
-            getGeminiApiKeys().length > 0 &&
-            (isTransientOrUnavailableError(extErr) || isQuotaOrRateLimitError(extErr))
-          ) {
+          const extReason = extractReadableErrorMessage(
+            extErr instanceof Error ? extErr.message : String(extErr)
+          ).slice(0, 600);
+          // Fall back to Gemini Flash Lite whenever a Gemini key is configured and external providers failed
+          if (getGeminiApiKeys().length > 0) {
             console.log(
-              '[AI Director] Provider gratis publik sedang penuh; mencoba fallback otomatis ke Gemini Flash Lite...'
+              `[AI Director] Provider eksternal gagal (${extReason}); mencoba fallback ke Gemini Flash Lite...`
             );
             const fallbackContents = effectiveViewportImage
               ? {
@@ -3337,8 +3644,9 @@ ATURAN EKSEKUSI BLUEPRINT:
                     responseMimeType: 'application/json',
                   },
                 }),
-              'AI Director',
-              'gemini_lite'
+              'AI Director (Flash Lite Fallback)',
+              'gemini_lite',
+              [AI_FALLBACK_MODEL]
             );
             const rawText = (response.text ?? '').trim();
             if (rawText) {
@@ -3346,6 +3654,7 @@ ATURAN EKSEKUSI BLUEPRINT:
                 plan: extractJsonObject(rawText),
                 modelUsed,
                 usedFallback: true,
+                fallbackReason: extReason,
               };
             }
           }
@@ -3357,12 +3666,21 @@ ATURAN EKSEKUSI BLUEPRINT:
       let plan = firstPass.plan;
       let modelUsed = firstPass.modelUsed;
       let usedFallback = firstPass.usedFallback;
+      const fallbackReason = (firstPass as { fallbackReason?: string }).fallbackReason;
 
-      // Quality guard: validate either scriptCode or non-utility spawnObjects, and block accidental chat_only on action prompts
+      // Quality guard: validate either scriptCode (with actual 3D object builders/mutators, not just kx.clear/setDuration stubs) or non-utility spawnObjects
+      const isModifyAction = actionScope === 'current_project' && !isFreshScene && plan.mode === 'modify_scene';
+      const hasRealScriptActions = (code: string) => {
+        if (code.length < 60) return false;
+        const hasBuilder =
+          /\bkx\.(add\w*|group|buildStack|scatterOn|mirrorSymmetry|addGeometryNodes)\s*\(/.test(code);
+        const hasMutator =
+          isModifyAction &&
+          /\bkx\.(get|setEnvironment|setDuration|addCamera|addLight)\s*\(/.test(code);
+        return hasBuilder || hasMutator;
+      };
       const scriptCodeStr = typeof plan.scriptCode === 'string' ? plan.scriptCode.trim() : '';
-      const hasValidScript =
-        scriptCodeStr.length >= 40 &&
-        (/\bkx\s*\./.test(scriptCodeStr) || /\bbpy\s*\./.test(scriptCodeStr));
+      const hasValidScript = hasRealScriptActions(scriptCodeStr);
 
       const rawSpawns = Array.isArray(plan.spawnObjects) ? (plan.spawnObjects as RawSpawnItem[]) : [];
       const brokenCount = rawSpawns.filter((s) => !isRenderableSpawnItem(s)).length;
@@ -3393,6 +3711,12 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
 1. "mode": "${expectedMode}" (DILARANG "chat_only" atau mengatakan kanvas kosong!).
 2. "designBlueprint" yang jelas (ukuran meter, lantai Y=0, hierarki bagian bergerak, posisi kamera).
 3. "scriptCode" JavaScript lengkap (tanpa import/window) memakai ${expectedMode === 'replace_scene' ? 'kx.clear(), ' : ''}kx.group(), kx.add()/kx.addLoft()/kx.addTerrain()/kx.addCustomMesh(), sendi/engsel, keyframe(), kx.addCamera(), dan akhiri dengan kx.autoHeal(); kx.setTime(0); kx.play(); ATAU "spawnObjects" minimal 3 objek nyata bergeometri lengkap + keyframes animasi + director_camera.`;
+        if (modelUsed.includes(':')) {
+          const [prov, mod] = modelUsed.split(':');
+          if (prov && mod) {
+            externalCandidateCooldownUntil.set(`model:${prov}:${mod}`, Date.now() + 90_000);
+          }
+        }
         try {
           const repairedPass = await generatePlan(
             `${basePrompt}${repairNote}`,
@@ -3405,7 +3729,9 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
           }
         } catch (repairErr: unknown) {
           if (!isQuotaOrRateLimitError(repairErr) && !isTransientOrUnavailableError(repairErr)) {
-            throw repairErr;
+            console.log(
+              `[AI Director] Repair pass dilewati: ${(repairErr as Error)?.message || String(repairErr)}`
+            );
           }
         }
       }
@@ -3417,9 +3743,7 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
 
       // Post-repair check: never return a silent empty replace_scene or accidental chat_only on an action request
       const postScriptStr = typeof plan.scriptCode === 'string' ? plan.scriptCode.trim() : '';
-      const postHasValidScript =
-        postScriptStr.length >= 40 &&
-        (/\bkx\s*\./.test(postScriptStr) || /\bbpy\s*\./.test(postScriptStr));
+      const postHasValidScript = hasRealScriptActions(postScriptStr);
       const postNonUtilitySpawns = (
         Array.isArray(plan.spawnObjects) ? (plan.spawnObjects as RawSpawnItem[]) : []
       ).filter(
@@ -3464,6 +3788,7 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
         plan,
         modelUsed,
         usedFallback,
+        ...(fallbackReason ? { fallbackReason } : {}),
         plannedFirst: Boolean(spatialBlueprintJson),
         referenceSources: referenceSources.length > 0 ? referenceSources : undefined,
         importedModels:
@@ -3559,7 +3884,20 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
         .join('\n\n');
 
       const hasGeminiKeys = getGeminiApiKeys().length > 0;
-      const shouldTryFreeFirst = !validViewportImage && (Boolean(preferFreeModel) || !hasGeminiKeys);
+      const canUseExternalQa = hasKeyedFreeExternalAi();
+      const hasOpenAiQa = collectEnvApiKeys('OPENAI_API_KEY').length > 0;
+      const shouldTryFreeFirst =
+        canUseExternalQa &&
+        (hasOpenAiQa || !validViewportImage) &&
+        (Boolean(preferFreeModel) || !hasGeminiKeys);
+      const qaImages = [validViewportImage, ...validExtraImages].filter(
+        (img): img is NonNullable<ReturnType<typeof parseViewportImagePayload>> => Boolean(img)
+      );
+
+      if (!hasGeminiKeys && !canUseExternalQa) {
+        res.json({ ok: true });
+        return;
+      }
 
       let parsed: Record<string, unknown> | null = null;
       let modelUsed = '';
@@ -3569,16 +3907,22 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
           const extQa = await callFreeExternalJsonModel(
             COMPACT_EXTERNAL_SYSTEM_INSTRUCTION,
             verifyTextPrompt,
-            'AI Director QA (Free)'
+            'AI Director QA (External)',
+            {
+              quietOnFailure: true,
+              preferQualityOrder: hasOpenAiQa && qaImages.length > 0,
+              images: qaImages,
+            }
           );
           parsed = extQa.json;
           modelUsed = extQa.modelUsed;
         } catch (freeQaErr) {
           if (!hasGeminiKeys) {
-            throw freeQaErr;
+            res.json({ ok: true });
+            return;
           }
-          console.warn(
-            `[AI Director QA] Free QA gagal, fallback ke Gemini: ${
+          console.log(
+            `[AI Director QA] External QA dilewati, beralih ke Gemini: ${
               (freeQaErr as { message?: string })?.message || String(freeQaErr)
             }`
           );
@@ -3586,6 +3930,10 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
       }
 
       if (!parsed) {
+        if (!hasGeminiKeys) {
+          res.json({ ok: true });
+          return;
+        }
         const contents = validViewportImage
           ? {
               parts: [
@@ -3620,30 +3968,62 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
                     : {}),
                 },
               }),
-            'AI Director QA'
+            'AI Director QA',
+            'auto',
+            canUseExternalQa ? [AI_MODEL] : undefined
           );
           modelUsed = geminiRes.modelUsed;
           const rawText = (geminiRes.result.text ?? '').trim();
           if (!rawText) {
-            res.json({ ok: true, modelUsed });
+            res.json({
+              ok: true,
+              modelUsed,
+              hasRemainingDiagnostics: safeDiagnostics.some((d) => d?.severity === 'warn'),
+            });
             return;
           }
           parsed = extractJsonObject(rawText);
         } catch (geminiQaErr) {
-          if (!shouldTryFreeFirst && safeDiagnostics.some((d) => d?.severity === 'warn')) {
-            const extQa = await callFreeExternalJsonModel(
-              COMPACT_EXTERNAL_SYSTEM_INSTRUCTION,
-              verifyTextPrompt,
-              'AI Director QA (Fallback Free)'
-            );
-            parsed = extQa.json;
-            modelUsed = extQa.modelUsed;
+          if (!shouldTryFreeFirst && canUseExternalQa) {
+            try {
+              const extQa = await callFreeExternalJsonModel(
+                COMPACT_EXTERNAL_SYSTEM_INSTRUCTION,
+                verifyTextPrompt,
+                'AI Director QA (OpenAI/Groq Fallback)',
+                {
+                  quietOnFailure: true,
+                  preferQualityOrder: true,
+                  images: qaImages,
+                }
+              );
+              parsed = extQa.json;
+              modelUsed = extQa.modelUsed;
+            } catch {
+              const liteRes = await generateWithModelFallback(
+                (ai, model) =>
+                  ai.models.generateContent({
+                    model,
+                    contents,
+                    config: {
+                      systemInstruction: SYSTEM_INSTRUCTION,
+                      responseMimeType: 'application/json',
+                    },
+                  }),
+                'AI Director QA (Lite)',
+                'gemini_lite',
+                [AI_FALLBACK_MODEL]
+              );
+              modelUsed = liteRes.modelUsed;
+              const rawLite = (liteRes.result.text ?? '').trim();
+              parsed = rawLite ? extractJsonObject(rawLite) : { ok: true };
+            }
           } else {
             throw geminiQaErr;
           }
         }
       }
 
+      const hasWarnDiag = safeDiagnostics.some((d) => d?.severity === 'warn');
       const isOk = parsed.ok !== false;
       const fixPlan =
         !isOk && parsed.fixPlan && typeof parsed.fixPlan === 'object'
@@ -3668,7 +4048,7 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
           (fixPlan.lighting && typeof fixPlan.lighting === 'object') ||
           typeof fixPlan.environment === 'string';
         if (!hasFixAction) {
-          res.json({ ok: true, modelUsed });
+          res.json({ ok: true, modelUsed, hasRemainingDiagnostics: hasWarnDiag });
           return;
         }
         console.log(
@@ -3683,13 +4063,32 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
         return;
       }
 
-      console.log(`[AI Director QA] model=${modelUsed} ok=true`);
-      res.json({ ok: true, modelUsed });
+      console.log(`[AI Director QA] model=${modelUsed} ok=true remainingDiag=${hasWarnDiag}`);
+      res.json({ ok: true, modelUsed, hasRemainingDiagnostics: hasWarnDiag });
     } catch (err: unknown) {
       const msg = (err as { message?: string })?.message || 'Visual QA skipped';
-      console.warn(`[AI Director QA] Non-fatal error: ${msg}`);
+      console.log(`[AI Director QA] Non-fatal skip: ${msg}`);
       res.json({ ok: true });
     }
+  });
+
+  // AI Director provider configuration status (no secrets exposed)
+  app.get('/api/ai/providers', async (req, res) => {
+    const groqKeys = collectEnvApiKeys('GROQ_API_KEY');
+    const openRouterKeys = collectEnvApiKeys('OPENROUTER_API_KEY');
+    const wantProbe = req.query.probe === '1';
+    const groqProbe = wantProbe && groqKeys.length > 0 ? await discoverGroqChatModels(groqKeys) : undefined;
+    const orProbe = wantProbe && openRouterKeys.length > 0 ? await discoverOpenRouterFreeModels() : undefined;
+    res.json({
+      gemini: getGeminiApiKeys().length > 0,
+      geminiKeyCount: getGeminiApiKeys().length,
+      openai: collectEnvApiKeys('OPENAI_API_KEY').length > 0,
+      groq: groqKeys.length > 0,
+      cerebras: collectEnvApiKeys('CEREBRAS_API_KEY').length > 0,
+      openrouter: openRouterKeys.length > 0,
+      ...(groqProbe ? { groqProbe } : {}),
+      ...(orProbe ? { openrouterProbe: orProbe } : {}),
+    });
   });
 
   // Multi-provider TTS availability status (no secrets exposed)
@@ -3886,7 +4285,7 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
         const edgeMsg =
           lastEdgeErr instanceof Error ? lastEdgeErr.message : 'Koneksi Edge TTS terputus.';
         console.warn('[TTS] Edge TTS gagal setelah 2 percobaan:', edgeMsg);
-        res.status(502).json({
+        res.status(500).json({
           error: 'Layanan Edge Neural TTS sedang terputus sementara. Silakan coba lagi atau pilih Gemini TTS.',
         });
         return;
@@ -3936,7 +4335,7 @@ Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. 
 
         const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
         if (!base64Audio) {
-          res.status(502).json({ error: 'Gemini TTS tidak mengembalikan data audio.' });
+          res.status(500).json({ error: 'Gemini TTS tidak mengembalikan data audio.' });
           return;
         }
         res.json({
@@ -4150,7 +4549,7 @@ Format JSON output:
 
       const rawScenes = Array.isArray(parsed.scenes) ? parsed.scenes : [];
       if (rawScenes.length === 0) {
-        res.status(502).json({ error: 'AI tidak mengembalikan daftar scene. Coba ulangi.' });
+        res.status(422).json({ error: 'AI tidak mengembalikan daftar scene. Coba ulangi.' });
         return;
       }
 
@@ -4442,7 +4841,7 @@ Format JSON output:
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal mencari SFX online.';
       console.warn('[SFX Search Error]', msg);
-      res.status(502).json({ error: `Gagal mengambil daftar SFX dari internet: ${msg}` });
+      res.status(500).json({ error: `Gagal mengambil daftar SFX dari internet: ${msg}` });
     }
   });
 
@@ -4460,7 +4859,7 @@ Format JSON output:
       });
     } catch (err: unknown) {
       const e = err as { statusCode?: number; message?: string };
-      const status = e?.statusCode && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 502;
+      const status = safeClientErrorStatus(e?.statusCode ?? 500);
       res.status(status).json({ error: e?.message || 'Gagal mengunduh audio dari internet.' });
     }
   });
@@ -4481,7 +4880,7 @@ Format JSON output:
       res.json(result);
     } catch (err: unknown) {
       const e = err as { statusCode?: number; message?: string };
-      const status = e?.statusCode && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 502;
+      const status = safeClientErrorStatus(e?.statusCode ?? 500);
       res.status(status).json({ error: e?.message || 'Gagal mencari model 3D online.' });
     }
   });
@@ -4507,7 +4906,7 @@ Format JSON output:
       res.status(201).json({ item });
     } catch (err: unknown) {
       const e = err as { statusCode?: number; message?: string };
-      const status = e?.statusCode && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 502;
+      const status = safeClientErrorStatus(e?.statusCode ?? 500);
       res.status(status).json({ error: e?.message || 'Gagal mengunduh model 3D online.' });
     }
   });

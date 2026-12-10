@@ -1044,17 +1044,17 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                 {
                   id: 'auto',
                   label: 'Auto + Cadangan',
-                  title: 'Gemini utama, otomatis pindah ke Flash Lite / AI gratis jika 503 atau penuh',
+                  title: 'Gemini utama, otomatis pindah ke OpenAI / Groq / Flash Lite jika 503 atau limit',
                 },
                 {
                   id: 'gemini_lite',
                   label: 'Flash Lite',
-                  title: 'Utamakan Gemini 3.1 Flash Lite cepat + cadangan AI gratis',
+                  title: 'Utamakan Gemini 3.5 Flash Lite cepat + cadangan OpenAI / Groq',
                 },
                 {
                   id: 'free_alt',
-                  label: 'AI Gratis Alt',
-                  title: 'Langsung pakai model AI gratis alternatif (Pollinations / Groq / Cerebras / OpenRouter)',
+                  label: 'Groq / OpenAI Alt',
+                  title: 'Prioritaskan Groq / OpenAI / Cerebras / OpenRouter untuk AI Director',
                 },
               ] as const
             ).map((mp) => {

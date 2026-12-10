@@ -650,7 +650,7 @@ export function saveAiModelPreference(pref: AiModelPreference): void {
 
 export function formatAiModelLabel(modelUsed?: string): string {
   if (!modelUsed) return '';
-  if (modelUsed.startsWith('pollinations:')) return 'Pollinations Free AI';
+  if (modelUsed.startsWith('openai:')) return `OpenAI (${modelUsed.slice('openai:'.length)})`;
   if (modelUsed.startsWith('groq:')) return `Groq (${modelUsed.slice('groq:'.length)})`;
   if (modelUsed.startsWith('cerebras:')) return `Cerebras (${modelUsed.slice('cerebras:'.length)})`;
   if (modelUsed.startsWith('openrouter:')) return `OpenRouter Free`;
@@ -719,6 +719,7 @@ export interface AiVisualVerifyResult {
   ok: boolean;
   issueSummary?: string;
   fixPlan?: AiScenePlan;
+  hasRemainingDiagnostics?: boolean;
 }
 
 /**
@@ -810,14 +811,57 @@ export async function requestAiScenePlanWithMeta(
       }),
     });
 
-    const data = await res.json().catch(() => ({}));
+    const rawBody = await res.text().catch(() => '');
+    let data: Record<string, unknown> | null = null;
+    if (rawBody.trim()) {
+      try {
+        const parsed = JSON.parse(rawBody);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          data = parsed as Record<string, unknown>;
+        }
+      } catch {
+        data = null;
+      }
+    }
+
     if (!res.ok) {
-      throw new Error(data?.error || `Permintaan AI gagal (HTTP ${res.status}).`);
+      const serverErr = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      throw new Error(serverErr || `Permintaan AI gagal (HTTP ${res.status}).`);
     }
-    if (!data?.plan || typeof data.plan !== 'object') {
-      throw new Error('Format respons AI tidak valid.');
+
+    if (!data) {
+      const looksLikeHtml = /^\s*</.test(rawBody);
+      throw new Error(
+        looksLikeHtml
+          ? 'Server sedang memuat ulang atau mengembalikan halaman HTML. Silakan klik Coba Lagi.'
+          : 'Respons server AI kosong atau terputus. Silakan klik Coba Lagi.'
+      );
     }
-    const rawSources = Array.isArray(data.referenceSources) ? data.referenceSources : [];
+
+    const planCandidate =
+      data.plan && typeof data.plan === 'object' && !Array.isArray(data.plan)
+        ? data.plan
+        : typeof data.mode === 'string'
+        ? data
+        : null;
+
+    if (!planCandidate) {
+      const serverErr = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      throw new Error(serverErr || 'Format respons AI tidak valid.');
+    }
+
+    const resolvedData = {
+      ...data,
+      plan: planCandidate,
+    } as {
+      plan: AiScenePlan;
+      modelUsed?: string;
+      usedFallback?: boolean;
+      plannedFirst?: boolean;
+      referenceSources?: unknown;
+      importedModels?: unknown;
+    };
+    const rawSources = Array.isArray(resolvedData.referenceSources) ? resolvedData.referenceSources : [];
     const referenceSources = rawSources
       .filter(
         (s: unknown): s is { title: string; uri: string } =>
@@ -831,14 +875,14 @@ export async function requestAiScenePlanWithMeta(
         uri: s.uri,
       }))
       .slice(0, 5);
-    const importedModels = Array.isArray(data.importedModels)
-      ? (data.importedModels as UserGlbAssetRecord[])
+    const importedModels = Array.isArray(resolvedData.importedModels)
+      ? (resolvedData.importedModels as UserGlbAssetRecord[])
       : undefined;
     return {
-      plan: data.plan as AiScenePlan,
-      modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
-      usedFallback: Boolean(data.usedFallback),
-      plannedFirst: Boolean(data.plannedFirst),
+      plan: resolvedData.plan,
+      modelUsed: typeof resolvedData.modelUsed === 'string' ? resolvedData.modelUsed : undefined,
+      usedFallback: Boolean(resolvedData.usedFallback),
+      plannedFirst: Boolean(resolvedData.plannedFirst),
       referenceSources: referenceSources.length > 0 ? referenceSources : undefined,
       importedModels: importedModels && importedModels.length > 0 ? importedModels : undefined,
     };
@@ -907,7 +951,10 @@ export async function verifyAiScenePlan(params: {
         fixPlan: data.fixPlan,
       };
     }
-    return { ok: true };
+    return {
+      ok: true,
+      hasRemainingDiagnostics: Boolean(data?.hasRemainingDiagnostics),
+    };
   } catch {
     return { ok: true };
   } finally {

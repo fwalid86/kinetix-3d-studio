@@ -6059,9 +6059,23 @@ export function executeStudioScript(
             makeHandle(node.id).attachToSocket(parentNode.id, node.parentSocket);
             actions.push(`Rapatkan "${node.name}" ke socket ${node.parentSocket}`);
           } else if (parentNode.kind === 'group') {
-            // Pull floating sub-part flush onto its nearest sibling inside the compact group
+            // Pull floating sub-part flush onto its parent joint origin (if parent is a joint with no own mesh)
+            // or onto its nearest sibling inside a composite group.
             const cb = computeObjectWorldBounds(obj);
             if (!cb.hasGeometry) continue;
+            const parentObj = host.getObject(parentNode.id);
+            let parentHasOwnMesh = false;
+            if (parentObj) {
+              const checkOwn = (cur: THREE.Object3D, isRoot: boolean) => {
+                if (!isRoot && (!cur.visible || cur.userData?.nodeId)) return;
+                if ((cur as THREE.Mesh).isMesh && !cur.userData?.isHelperMesh) {
+                  parentHasOwnMesh = true;
+                  return;
+                }
+                for (const ch of cur.children) checkOwn(ch, false);
+              };
+              checkOwn(parentObj, true);
+            }
             const siblings = workingNodes.filter(
               (s) =>
                 s.id !== node.id &&
@@ -6082,7 +6096,20 @@ export function executeStudioScript(
               const dy = cb.max[1] < sb.min[1] ? sb.min[1] - cb.max[1] : cb.min[1] > sb.max[1] ? sb.max[1] - cb.min[1] : 0;
               const dz = cb.max[2] < sb.min[2] ? sb.min[2] - cb.max[2] : cb.min[2] > sb.max[2] ? sb.max[2] - cb.min[2] : 0;
               const d = Math.hypot(dx, dy, dz);
-              if (d > 0.025 && d < 0.45 && d < bestDist) {
+              if (d > 0.025 && d < 1.2 && d < bestDist) {
+                bestDist = d;
+                bestDelta = [dx, dy, dz];
+              }
+            }
+            if (!bestDelta && parentObj && !parentHasOwnMesh) {
+              const jOrig = new THREE.Vector3();
+              parentObj.updateWorldMatrix(true, false);
+              parentObj.getWorldPosition(jOrig);
+              const dx = jOrig.x < cb.min[0] ? jOrig.x - cb.min[0] : jOrig.x > cb.max[0] ? jOrig.x - cb.max[0] : 0;
+              const dy = jOrig.y < cb.min[1] ? jOrig.y - cb.min[1] : jOrig.y > cb.max[1] ? jOrig.y - cb.max[1] : 0;
+              const dz = jOrig.z < cb.min[2] ? jOrig.z - cb.min[2] : jOrig.z > cb.max[2] ? jOrig.z - cb.max[2] : 0;
+              const d = Math.hypot(dx, dy, dz);
+              if (d > 0.04 && d < 1.2) {
                 bestDist = d;
                 bestDelta = [dx, dy, dz];
               }

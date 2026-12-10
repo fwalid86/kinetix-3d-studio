@@ -1268,6 +1268,10 @@ export function runSpatialIntegrityDiagnostics(
         const parentMaxDim = parentB?.hasGeometry
           ? Math.max(parentB.size[0], parentB.size[1], parentB.size[2])
           : Infinity;
+        const parentIsJointPivotOnly =
+          !node.parentSocket &&
+          parentNode.kind === 'group' &&
+          !Number.isFinite(gapToParentSelf);
         const isCompactCompositeGroup =
           !node.parentSocket &&
           parentNode.kind === 'group' &&
@@ -1276,9 +1280,11 @@ export function runSpatialIntegrityDiagnostics(
 
         const effectiveGap = node.parentSocket
           ? gapToAnchorOrigin
-          : isCompactCompositeGroup
-            ? minGap
-            : Math.min(minGap, gapToAnchorOrigin, gapToParentSelf);
+          : parentIsJointPivotOnly
+            ? Math.min(gapToAnchorOrigin, minGap)
+            : isCompactCompositeGroup
+              ? minGap
+              : Math.min(minGap, gapToAnchorOrigin, gapToParentSelf);
 
         const sockLower = String(node.parentSocket ?? '').toLowerCase();
         const maxAllowedGap = node.parentSocket
@@ -1443,7 +1449,7 @@ export function runSpatialIntegrityDiagnostics(
       !GROUND_OR_TERRAIN_RE.test(node.assetKey)
     ) {
       if (hasPositionKeyframes(node)) {
-        // Also catch animated non-flying root objects that sink significantly below floor Y=0
+        // Also catch animated non-flying root objects that sink significantly below floor Y=0 or float above it
         const posKfs = node.keyframes.filter((k) => Array.isArray(k.position));
         if (posKfs.length > 0 && !FLYING_OR_ELEVATED_RE.test(node.name)) {
           const baseOffsetY = b.min[1] - b.worldPosition[1];
@@ -1458,6 +1464,14 @@ export function runSpatialIntegrityDiagnostics(
               nodeId: node.id,
               nodeName: node.name,
               message: `Objek bergerak "${node.name}" terperosok di bawah lantai saat animasi (minY terendah=${lowestMinY.toFixed(2)}m).`,
+            });
+          } else if (lowestMinY > 0.35 && b.min[1] > 0.35) {
+            issues.push({
+              severity: 'warn',
+              code: 'floating_root',
+              nodeId: node.id,
+              nodeName: node.name,
+              message: `Objek bergerak "${node.name}" melayang di atas lantai (minY=${b.min[1].toFixed(2)}m).`,
             });
           }
         }
@@ -1697,6 +1711,44 @@ export function runSpatialIntegrityDiagnostics(
         });
         break;
       }
+    }
+  }
+
+  // 6. Detect incomplete custom humanoid rigs (torso/pelvis/shoulder built without legs or missing opposite arm)
+  const torsoLikeNodes = nodes.filter(
+    (n) =>
+      n.visible &&
+      n.assetKey !== 'realistic_human' &&
+      /\b(torso|badan|pinggul|pelvis)\b/i.test(n.name)
+  );
+  if (torsoLikeNodes.length > 0 && !nodes.some((n) => n.visible && n.assetKey === 'realistic_human')) {
+    const hasLegPart = nodes.some(
+      (n) =>
+        n.visible &&
+        /\b(paha|thigh|lutut|knee|betis|shin|kaki|leg|foot|feet|ankle|telapak|sepatu|boot)\b/i.test(
+          n.name
+        )
+    );
+    const hasRightArm = nodes.some((n) => n.visible && /\b(bahu_?kanan|lengan.*kanan|arm.*right|right.*arm)\b/i.test(n.name));
+    const hasLeftArm = nodes.some((n) => n.visible && /\b(bahu_?kiri|lengan.*kiri|arm.*left|left.*arm)\b/i.test(n.name));
+    const sampleTorso = torsoLikeNodes[0];
+    const tb = getCachedBounds(sampleTorso.id);
+    if (!hasLegPart && tb && tb.min[1] > 0.35) {
+      issues.push({
+        severity: 'warn',
+        code: 'floating_root',
+        nodeId: sampleTorso.id,
+        nodeName: sampleTorso.name,
+        message: `Rig karakter ("${sampleTorso.name}") belum memiliki kaki hingga lantai Y=0 (torso melayang di Y=${tb.min[1].toFixed(2)}m) — wajib tambahkan Paha, Lutut, Betis, dan Telapak Kiri & Kanan.`,
+      });
+    } else if ((hasRightArm && !hasLeftArm) || (hasLeftArm && !hasRightArm)) {
+      issues.push({
+        severity: 'warn',
+        code: 'detached_child',
+        nodeId: sampleTorso.id,
+        nodeName: sampleTorso.name,
+        message: `Rig karakter ("${sampleTorso.name}") baru memiliki satu lengan — lengkapi kedua sisi Bahu/Siku/Tangan Kiri & Kanan.`,
+      });
     }
   }
 
