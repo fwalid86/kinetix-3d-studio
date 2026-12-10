@@ -190,6 +190,7 @@ export function sanitizeMaterialPatch(
   if (typeof patch.bumpScale === 'number' && Number.isFinite(patch.bumpScale)) {
     out.bumpScale = Math.max(0, Math.min(0.25, patch.bumpScale));
   }
+  if (typeof patch.uvAutoScale === 'boolean') out.uvAutoScale = patch.uvAutoScale;
   return out;
 }
 

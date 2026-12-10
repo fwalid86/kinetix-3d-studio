@@ -78,6 +78,7 @@ import {
   StudioMode,
   TexturePaintBrushConfig,
   TransformMode,
+  TransformSpace,
 } from '../types/studio';
 import { MotionPresetId } from '../engine/animationEngine';
 import { UvProjectionMode } from '../engine/uvEditorEngine';
@@ -107,6 +108,7 @@ export interface WorkspaceToolbarProps {
   studioMode: StudioMode;
   editSubMode: EditSubMode;
   transformMode: TransformMode;
+  transformSpace: TransformSpace;
   cameraViewMode: CameraViewMode;
   placeCursorMode: boolean;
   boxSelectMode: boolean;
@@ -129,6 +131,7 @@ export interface WorkspaceToolbarProps {
   compositingConfig: CompositingConfig;
   geometryNodesConfig: GeometryNodesGraphConfig;
   onSelectTransformMode: (m: TransformMode) => void;
+  onChangeTransformSpace: (space: TransformSpace) => void;
   onTogglePlaceCursor: () => void;
   onToggleBoxSelectMode: () => void;
   onClearSelection: () => void;
@@ -211,6 +214,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
     studioMode,
     editSubMode,
     transformMode,
+    transformSpace,
     cameraViewMode,
     placeCursorMode,
     boxSelectMode,
@@ -298,6 +302,19 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             icon: Scaling,
             active: transformMode === 'scale',
             onClick: () => props.onSelectTransformMode('scale'),
+          },
+          {
+            id: 'exp_space',
+            label: transformSpace === 'local' ? 'Sumbu Objek' : 'Sumbu Global',
+            shortcut: 'L',
+            tooltip:
+              transformSpace === 'local'
+                ? 'Orientasi Gizmo: Sumbu Lokal Objek (klik atau tekan L untuk Global)'
+                : 'Orientasi Gizmo: Sumbu Dunia Global (klik atau tekan L untuk Objek)',
+            icon: transformSpace === 'local' ? Box : Globe,
+            active: transformSpace === 'local',
+            accent: 'bg-cyan-500/25 border-cyan-400 text-cyan-200',
+            onClick: () => props.onChangeTransformSpace(transformSpace === 'local' ? 'world' : 'local'),
           },
           { divider: true, key: 'ex1' },
           {
@@ -426,6 +443,19 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             icon: Scaling,
             active: transformMode === 'scale',
             onClick: () => props.onSelectTransformMode('scale'),
+          },
+          {
+            id: 'axis_space',
+            label: transformSpace === 'local' ? 'Sumbu Objek' : 'Sumbu Global',
+            shortcut: 'L',
+            tooltip:
+              transformSpace === 'local'
+                ? 'Orientasi Gizmo: Sumbu Objek (klik atau tekan L untuk Sumbu Global)'
+                : 'Orientasi Gizmo: Sumbu Global (klik atau tekan L untuk Sumbu Objek)',
+            icon: transformSpace === 'local' ? Box : Globe,
+            active: transformSpace === 'local',
+            accent: 'bg-cyan-500/25 border-cyan-400 text-cyan-200',
+            onClick: () => props.onChangeTransformSpace(transformSpace === 'local' ? 'world' : 'local'),
           },
           { divider: true, key: 'd1' },
           {
@@ -594,6 +624,19 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             icon: Scaling,
             active: transformMode === 'scale',
             onClick: () => props.onSelectTransformMode('scale'),
+          },
+          {
+            id: 'mod_axis_space',
+            label: transformSpace === 'local' ? 'Sumbu Objek' : 'Sumbu Global',
+            shortcut: 'L',
+            tooltip:
+              transformSpace === 'local'
+                ? 'Orientasi Gizmo: Sumbu Lokal Objek (klik atau L untuk Global)'
+                : 'Orientasi Gizmo: Sumbu Dunia Global (klik atau L untuk Objek)',
+            icon: transformSpace === 'local' ? Box : Globe,
+            active: transformSpace === 'local',
+            accent: 'bg-cyan-500/25 border-cyan-400 text-cyan-200',
+            onClick: () => props.onChangeTransformSpace(transformSpace === 'local' ? 'world' : 'local'),
           },
           { divider: true, key: 'm2' },
           {
@@ -1543,6 +1586,7 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
     studioMode,
     editSubMode,
     transformMode,
+    transformSpace,
     cameraViewMode,
     hasDirectorCamera,
     placeCursorMode,
@@ -1604,6 +1648,41 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
                 <Icon className="w-3.5 h-3.5" />
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() =>
+                props.onChangeTransformSpace(transformSpace === 'local' ? 'world' : 'local')
+              }
+              title={
+                transformSpace === 'local'
+                  ? 'Orientasi Sumbu: Lokal Objek (L) — klik untuk ubah ke Global'
+                  : 'Orientasi Sumbu: Global Dunia (L) — klik untuk ubah ke Objek'
+              }
+              className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors whitespace-nowrap ${
+                transformSpace === 'local'
+                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200 font-semibold'
+                  : 'bg-[#1a202e] border-white/10 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              {transformSpace === 'local' ? (
+                <Box className="w-3 h-3" />
+              ) : (
+                <Globe className="w-3 h-3" />
+              )}
+              <span>{transformSpace === 'local' ? 'Objek' : 'Global'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={props.onToggleSnapGrid}
+              title="Snap ke Grid (Geser 0.25m · Putar 15° · Skala 0.1)"
+              className={`p-1 rounded border transition-colors ${
+                snapGrid
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                  : 'bg-[#1a202e] border-white/10 text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              <Magnet className="w-3 h-3" />
+            </button>
             <button
               type="button"
               onClick={props.onTogglePlaceCursor}
@@ -1706,6 +1785,29 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
               }`}
             >
               Mirror X
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                props.onChangeTransformSpace(transformSpace === 'local' ? 'world' : 'local')
+              }
+              title={
+                transformSpace === 'local'
+                  ? 'Orientasi Sumbu: Lokal Objek (L)'
+                  : 'Orientasi Sumbu: Global Dunia (L)'
+              }
+              className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors whitespace-nowrap ${
+                transformSpace === 'local'
+                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200 font-semibold'
+                  : 'bg-[#1a202e] border-white/10 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              {transformSpace === 'local' ? (
+                <Box className="w-3 h-3" />
+              ) : (
+                <Globe className="w-3 h-3" />
+              )}
+              <span>{transformSpace === 'local' ? 'Objek' : 'Global'}</span>
             </button>
             <button
               type="button"

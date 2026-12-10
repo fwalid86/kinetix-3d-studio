@@ -419,14 +419,14 @@ export function transformClusterGroup(
   const selPoints = selectedIds.map((id) => basePositions[id]).filter(Boolean);
   if (selPoints.length === 0) return;
 
-  // Build X-mirror map if requested
+  // Build X-mirror map (tight tolerance, excluding centerline vertices near x=0)
   const mirrorMap = new Map<number, number>();
   if (mirrorX) {
     selectedIds.forEach((id) => {
       const bp = basePositions[id];
-      if (!bp) return;
+      if (!bp || Math.abs(bp.x) < 0.005) return;
       let bestId = -1;
-      let bestDist = 0.05;
+      let bestDist = 0.02;
       for (let j = 0; j < basePositions.length; j++) {
         if (selSet.has(j)) continue;
         const d = Math.hypot(basePositions[j].x + bp.x, basePositions[j].y - bp.y, basePositions[j].z - bp.z);
@@ -439,16 +439,34 @@ export function transformClusterGroup(
     });
   }
 
+  // Detect whether deltaMatrixLocal is a pure translation (so snapStep snaps translation delta without distorting rotation/scale)
+  const e = deltaMatrixLocal.elements;
+  const isPureTranslation =
+    Math.abs(e[0] - 1) < 1e-4 &&
+    Math.abs(e[5] - 1) < 1e-4 &&
+    Math.abs(e[10] - 1) < 1e-4 &&
+    Math.abs(e[1]) < 1e-4 &&
+    Math.abs(e[2]) < 1e-4 &&
+    Math.abs(e[4]) < 1e-4 &&
+    Math.abs(e[6]) < 1e-4 &&
+    Math.abs(e[8]) < 1e-4 &&
+    Math.abs(e[9]) < 1e-4;
+
+  // deltaMatrixLocal from ViewportCanvas (inv(meshWorld) * proxyWorld * inv(proxyStartWorld) * meshWorld)
+  // already encodes pivoting around dragStartPivotLocal. Avoid subtracting pivotLocal a second time.
+  const effectiveMatrix = deltaMatrixLocal;
+  const snappedTranslateDelta = new THREE.Vector3();
+  if (isPureTranslation && snapStep > 0) {
+    snappedTranslateDelta.set(
+      Math.round(e[12] / snapStep) * snapStep,
+      Math.round(e[13] / snapStep) * snapStep,
+      Math.round(e[14] / snapStep) * snapStep
+    );
+  }
+  void pivotLocal;
+
   const transformed = new THREE.Vector3();
   const rel = new THREE.Vector3();
-
-  const snap = (v: THREE.Vector3) => {
-    if (snapStep > 0) {
-      v.x = Math.round(v.x / snapStep) * snapStep;
-      v.y = Math.round(v.y / snapStep) * snapStep;
-      v.z = Math.round(v.z / snapStep) * snapStep;
-    }
-  };
 
   for (let i = 0; i < clusters.length; i++) {
     const bp = basePositions[i];
@@ -468,9 +486,12 @@ export function transformClusterGroup(
     }
 
     if (weight > 0) {
-      rel.copy(bp).sub(pivotLocal).applyMatrix4(deltaMatrixLocal).add(pivotLocal);
+      if (isPureTranslation && snapStep > 0) {
+        rel.copy(bp).add(snappedTranslateDelta);
+      } else {
+        rel.copy(bp).applyMatrix4(effectiveMatrix);
+      }
       transformed.copy(bp).lerp(rel, weight);
-      if (weight === 1) snap(transformed);
       clusters[i].position.copy(transformed);
       for (const vi of clusters[i].indices) {
         pos.setXYZ(vi, transformed.x, transformed.y, transformed.z);
@@ -761,62 +782,203 @@ export function bendGeometry(geo: THREE.BufferGeometry, bendAngle = Math.PI * 0.
   geo.computeBoundingBox();
 }
 
+function partitionSelectedFaceIslands(
+  validFaces: number[],
+  posAttr: THREE.BufferAttribute,
+  idxToCluster: Int32Array
+): number[][] {
+  const clusterToFaces = new Map<number, number[]>();
+  const triClusters = new Map<number, [number, number, number]>();
+
+  for (const t of validFaces) {
+    const bi = t * 3;
+    const cA = idxToCluster[bi];
+    const cB = idxToCluster[bi + 1];
+    const cC = idxToCluster[bi + 2];
+    triClusters.set(t, [cA, cB, cC]);
+    for (const c of [cA, cB, cC]) {
+      const list = clusterToFaces.get(c);
+      if (list) list.push(t);
+      else clusterToFaces.set(c, [t]);
+    }
+  }
+  void posAttr;
+
+  const visited = new Set<number>();
+  const islands: number[][] = [];
+  for (const startFace of validFaces) {
+    if (visited.has(startFace)) continue;
+    const queue = [startFace];
+    visited.add(startFace);
+    const island: number[] = [];
+    while (queue.length > 0) {
+      const cur = queue.pop()!;
+      island.push(cur);
+      const cs = triClusters.get(cur);
+      if (!cs) continue;
+      for (const c of cs) {
+        const neighbors = clusterToFaces.get(c) ?? [];
+        for (const nb of neighbors) {
+          if (!visited.has(nb)) {
+            visited.add(nb);
+            queue.push(nb);
+          }
+        }
+      }
+    }
+    islands.push(island);
+  }
+  return islands;
+}
+
+export interface ExtrudeFacesResult {
+  geometry: THREE.BufferGeometry;
+  capFaceIndices: number[];
+}
+
 /**
- * Blender-style multi-face Extrude: detects outer boundary edges of the selected face group
- * so quads/regions extrude cleanly without internal hidden faces.
+ * Blender-style multi-face Extrude with connected-island separation so opposite or disconnected
+ * regions each extrude cleanly along their own outward normal without shifting other faces.
  */
-export function extrudeFaces(
+export function extrudeFacesWithInfo(
   sourceGeo: THREE.BufferGeometry,
   faceIndices: number[],
   distance = 0.3
-): THREE.BufferGeometry {
+): ExtrudeFacesResult {
   const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const uvAttr = geo.attributes.uv as THREE.BufferAttribute | undefined;
   const triCount = Math.floor(posAttr.count / 3);
   const validFaces = Array.from(new Set(faceIndices.filter((f) => f >= 0 && f < triCount)));
-  if (validFaces.length === 0) return geo;
+  if (validFaces.length === 0) return { geometry: geo, capFaceIndices: [] };
 
-  const faceSet = new Set(validFaces);
   const clusters = getVertexClusters(geo);
   const idxToCluster = new Int32Array(posAttr.count);
   clusters.forEach((c) => c.indices.forEach((vi) => (idxToCluster[vi] = c.id)));
 
-  // Calculate average normal across selected region
-  const avgNorm = new THREE.Vector3();
-  const directedEdges: Array<{ a: THREE.Vector3; b: THREE.Vector3; cA: number; cB: number }> = [];
-  const edgeDirSet = new Set<string>();
+  const islands = partitionSelectedFaceIslands(validFaces, posAttr, idxToCluster);
 
-  for (const t of validFaces) {
-    const bi = t * 3;
-    const a = new THREE.Vector3().fromBufferAttribute(posAttr, bi);
-    const b = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 1);
-    const c = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 2);
-    const cA = idxToCluster[bi];
-    const cB = idxToCluster[bi + 1];
-    const cC = idxToCluster[bi + 2];
+  const faceOffsetMap = new Map<number, [THREE.Vector3, THREE.Vector3, THREE.Vector3]>();
+  const wallBoundaryEdges: Array<{
+    a: THREE.Vector3;
+    b: THREE.Vector3;
+    offA: THREE.Vector3;
+    offB: THREE.Vector3;
+    uvA: THREE.Vector2;
+    uvB: THREE.Vector2;
+  }> = [];
 
-    const n = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
-    avgNorm.add(n);
+  const getUv = (vi: number) =>
+    uvAttr ? new THREE.Vector2(uvAttr.getX(vi), uvAttr.getY(vi)) : new THREE.Vector2(0, 0);
 
-    directedEdges.push({ a, b, cA, cB });
-    directedEdges.push({ a: b, b: c, cA: cB, cB: cC });
-    directedEdges.push({ a: c, b: a, cA: cC, cB: cA });
-    edgeDirSet.add(`${cA}_${cB}`);
-    edgeDirSet.add(`${cB}_${cC}`);
-    edgeDirSet.add(`${cC}_${cA}`);
+  for (const island of islands) {
+    const areaNormSum = new THREE.Vector3();
+    const clusterNormSum = new Map<number, THREE.Vector3>();
+    const faceNormals = new Map<number, THREE.Vector3>();
+    const islandDirectedEdges: Array<{
+      a: THREE.Vector3;
+      b: THREE.Vector3;
+      cA: number;
+      cB: number;
+      uvA: THREE.Vector2;
+      uvB: THREE.Vector2;
+    }> = [];
+    const islandEdgeDirSet = new Set<string>();
+
+    for (const t of island) {
+      const bi = t * 3;
+      const a = new THREE.Vector3().fromBufferAttribute(posAttr, bi);
+      const b = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 1);
+      const c = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 2);
+      const cA = idxToCluster[bi];
+      const cB = idxToCluster[bi + 1];
+      const cC = idxToCluster[bi + 2];
+      const uvA = getUv(bi);
+      const uvB = getUv(bi + 1);
+      const uvC = getUv(bi + 2);
+
+      const rawN = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a));
+      const unitN = rawN.lengthSq() > 1e-12 ? rawN.clone().normalize() : new THREE.Vector3(0, 1, 0);
+      areaNormSum.add(rawN);
+      faceNormals.set(t, unitN);
+
+      for (const cid of [cA, cB, cC]) {
+        const acc = clusterNormSum.get(cid);
+        if (acc) acc.add(rawN);
+        else clusterNormSum.set(cid, rawN.clone());
+      }
+
+      islandDirectedEdges.push({ a, b, cA, cB, uvA, uvB });
+      islandDirectedEdges.push({ a: b, b: c, cA: cB, cB: cC, uvA: uvB, uvB: uvC });
+      islandDirectedEdges.push({ a: c, b: a, cA: cC, cB: cA, uvA: uvC, uvB: uvA });
+      islandEdgeDirSet.add(`${cA}_${cB}`);
+      islandEdgeDirSet.add(`${cB}_${cC}`);
+      islandEdgeDirSet.add(`${cC}_${cA}`);
+    }
+
+    const avgNorm = areaNormSum.clone();
+    const hasIslandNormal = avgNorm.lengthSq() >= 1e-8;
+    if (hasIslandNormal) avgNorm.normalize();
+
+    let isPlanarIsland = hasIslandNormal;
+    if (hasIslandNormal) {
+      for (const n of faceNormals.values()) {
+        if (n.dot(avgNorm) < 0.92) {
+          isPlanarIsland = false;
+          break;
+        }
+      }
+    }
+
+    const clusterOffsetMap = new Map<number, THREE.Vector3>();
+    clusterNormSum.forEach((nSum, cid) => {
+      if (isPlanarIsland) {
+        clusterOffsetMap.set(cid, avgNorm.clone().multiplyScalar(distance));
+      } else {
+        const cn = nSum.lengthSq() >= 1e-8 ? nSum.clone().normalize() : avgNorm.clone();
+        if (cn.lengthSq() < 1e-8) cn.set(0, 1, 0);
+        clusterOffsetMap.set(cid, cn.multiplyScalar(distance));
+      }
+    });
+
+    for (const t of island) {
+      const bi = t * 3;
+      const offA = clusterOffsetMap.get(idxToCluster[bi]) ?? new THREE.Vector3();
+      const offB = clusterOffsetMap.get(idxToCluster[bi + 1]) ?? new THREE.Vector3();
+      const offC = clusterOffsetMap.get(idxToCluster[bi + 2]) ?? new THREE.Vector3();
+      faceOffsetMap.set(t, [offA, offB, offC]);
+    }
+
+    for (const e of islandDirectedEdges) {
+      if (!islandEdgeDirSet.has(`${e.cB}_${e.cA}`)) {
+        wallBoundaryEdges.push({
+          a: e.a,
+          b: e.b,
+          offA: clusterOffsetMap.get(e.cA) ?? new THREE.Vector3(),
+          offB: clusterOffsetMap.get(e.cB) ?? new THREE.Vector3(),
+          uvA: e.uvA,
+          uvB: e.uvB,
+        });
+      }
+    }
   }
 
-  if (avgNorm.lengthSq() < 0.0001) avgNorm.set(0, 1, 0);
-  else avgNorm.normalize();
-
-  const offset = avgNorm.clone().multiplyScalar(distance);
-
-  // Outer boundary edges are those whose reverse directed edge is NOT present in selected faces
-  const boundaryEdges = directedEdges.filter((e) => !edgeDirSet.has(`${e.cB}_${e.cA}`));
-
   const outVerts: number[] = [];
-  const pushTri = (p1: THREE.Vector3, p2: THREE.Vector3, p3: THREE.Vector3) => {
+  const outUvs: number[] = [];
+  const capFaceIndices: number[] = [];
+  let emittedTriIndex = 0;
+
+  const pushTri = (
+    p1: THREE.Vector3,
+    p2: THREE.Vector3,
+    p3: THREE.Vector3,
+    uv1: THREE.Vector2,
+    uv2: THREE.Vector2,
+    uv3: THREE.Vector2
+  ) => {
     outVerts.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, p3.x, p3.y, p3.z);
+    outUvs.push(uv1.x, uv1.y, uv2.x, uv2.y, uv3.x, uv3.y);
+    return emittedTriIndex++;
   };
 
   for (let t = 0; t < triCount; t++) {
@@ -824,30 +986,59 @@ export function extrudeFaces(
     const a = new THREE.Vector3().fromBufferAttribute(posAttr, bi);
     const b = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 1);
     const c = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 2);
-    if (faceSet.has(t)) {
-      pushTri(a.clone().add(offset), b.clone().add(offset), c.clone().add(offset));
+    const uvA = getUv(bi);
+    const uvB = getUv(bi + 1);
+    const uvC = getUv(bi + 2);
+    const offs = faceOffsetMap.get(t);
+    if (offs) {
+      const capTri = pushTri(
+        a.clone().add(offs[0]),
+        b.clone().add(offs[1]),
+        c.clone().add(offs[2]),
+        uvA,
+        uvB,
+        uvC
+      );
+      capFaceIndices.push(capTri);
     } else {
-      pushTri(a, b, c);
+      pushTri(a, b, c, uvA, uvB, uvC);
     }
   }
 
-  for (const e of boundaryEdges) {
-    const a2 = e.a.clone().add(offset);
-    const b2 = e.b.clone().add(offset);
-    pushTri(e.a, e.b, b2);
-    pushTri(e.a, b2, a2);
+  for (const e of wallBoundaryEdges) {
+    const a2 = e.a.clone().add(e.offA);
+    const b2 = e.b.clone().add(e.offB);
+    const edgeLen = e.a.distanceTo(e.b);
+    const avgHeight = (e.offA.length() + e.offB.length()) * 0.5;
+    const uSpan = Math.min(1, Math.max(0.06, edgeLen / 1.2));
+    const vSpan = Math.min(1, Math.max(0.06, avgHeight / 1.2));
+    const wUvA1 = new THREE.Vector2(0, 0);
+    const wUvB1 = new THREE.Vector2(uSpan, 0);
+    const wUvB2 = new THREE.Vector2(uSpan, vSpan);
+    const wUvA2 = new THREE.Vector2(0, vSpan);
+    pushTri(e.a, e.b, b2, wUvA1, wUvB1, wUvB2);
+    pushTri(e.a, b2, a2, wUvA1, wUvB2, wUvA2);
   }
 
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(outVerts), 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(outUvs), 2));
   out.computeVertexNormals();
   out.computeBoundingBox();
   out.computeBoundingSphere();
-  return out;
+  return { geometry: out, capFaceIndices };
+}
+
+export function extrudeFaces(
+  sourceGeo: THREE.BufferGeometry,
+  faceIndices: number[],
+  distance = 0.3
+): THREE.BufferGeometry {
+  return extrudeFacesWithInfo(sourceGeo, faceIndices, distance).geometry;
 }
 
 /**
- * Blender-style Inset Faces: shrinks selected faces toward their centroid & builds border quads.
+ * Blender-style Inset Faces: shrinks each connected face island toward its own centroid & builds border quads.
  */
 export function insetFaces(
   sourceGeo: THREE.BufferGeometry,
@@ -856,51 +1047,110 @@ export function insetFaces(
 ): THREE.BufferGeometry {
   const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const uvAttr = geo.attributes.uv as THREE.BufferAttribute | undefined;
   const triCount = Math.floor(posAttr.count / 3);
   const validFaces = Array.from(new Set(faceIndices.filter((f) => f >= 0 && f < triCount)));
   if (validFaces.length === 0) return geo;
 
-  const faceSet = new Set(validFaces);
   const clusters = getVertexClusters(geo);
   const idxToCluster = new Int32Array(posAttr.count);
   clusters.forEach((c) => c.indices.forEach((vi) => (idxToCluster[vi] = c.id)));
 
-  // Centroid of all vertices in selected faces
-  const centroid = new THREE.Vector3();
-  const selClusterIds = new Set<number>();
-  const directedEdges: Array<{ a: THREE.Vector3; b: THREE.Vector3; cA: number; cB: number }> = [];
-  const edgeDirSet = new Set<string>();
+  const ratio = Math.min(0.88, Math.max(0.05, insetRatio));
+  const islands = partitionSelectedFaceIslands(validFaces, posAttr, idxToCluster);
 
-  for (const t of validFaces) {
-    const bi = t * 3;
-    const a = new THREE.Vector3().fromBufferAttribute(posAttr, bi);
-    const b = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 1);
-    const c = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 2);
-    const cA = idxToCluster[bi];
-    const cB = idxToCluster[bi + 1];
-    const cC = idxToCluster[bi + 2];
+  const faceCentroidMap = new Map<number, THREE.Vector3>();
+  const wallEdges: Array<{
+    a: THREE.Vector3;
+    b: THREE.Vector3;
+    aIn: THREE.Vector3;
+    bIn: THREE.Vector3;
+    uvA: THREE.Vector2;
+    uvB: THREE.Vector2;
+    uvAIn: THREE.Vector2;
+    uvBIn: THREE.Vector2;
+  }> = [];
 
-    selClusterIds.add(cA);
-    selClusterIds.add(cB);
-    selClusterIds.add(cC);
+  const getUv = (vi: number) =>
+    uvAttr ? new THREE.Vector2(uvAttr.getX(vi), uvAttr.getY(vi)) : new THREE.Vector2(0, 0);
 
-    directedEdges.push({ a, b, cA, cB });
-    directedEdges.push({ a: b, b: c, cA: cB, cB: cC });
-    directedEdges.push({ a: c, b: a, cA: cC, cB: cA });
-    edgeDirSet.add(`${cA}_${cB}`);
-    edgeDirSet.add(`${cB}_${cC}`);
-    edgeDirSet.add(`${cC}_${cA}`);
+  for (const island of islands) {
+    const centroid = new THREE.Vector3();
+    const uvCentroid = new THREE.Vector2();
+    const selClusterIds = new Set<number>();
+    const directedEdges: Array<{
+      a: THREE.Vector3;
+      b: THREE.Vector3;
+      cA: number;
+      cB: number;
+      uvA: THREE.Vector2;
+      uvB: THREE.Vector2;
+    }> = [];
+    const edgeDirSet = new Set<string>();
+
+    let uvCount = 0;
+    for (const t of island) {
+      const bi = t * 3;
+      const a = new THREE.Vector3().fromBufferAttribute(posAttr, bi);
+      const b = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 1);
+      const c = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 2);
+      const cA = idxToCluster[bi];
+      const cB = idxToCluster[bi + 1];
+      const cC = idxToCluster[bi + 2];
+      const uvA = getUv(bi);
+      const uvB = getUv(bi + 1);
+      const uvC = getUv(bi + 2);
+      uvCentroid.add(uvA).add(uvB).add(uvC);
+      uvCount += 3;
+
+      selClusterIds.add(cA);
+      selClusterIds.add(cB);
+      selClusterIds.add(cC);
+
+      directedEdges.push({ a, b, cA, cB, uvA, uvB });
+      directedEdges.push({ a: b, b: c, cA: cB, cB: cC, uvA: uvB, uvB: uvC });
+      directedEdges.push({ a: c, b: a, cA: cC, cB: cA, uvA: uvC, uvB: uvA });
+      edgeDirSet.add(`${cA}_${cB}`);
+      edgeDirSet.add(`${cB}_${cC}`);
+      edgeDirSet.add(`${cC}_${cA}`);
+    }
+
+    selClusterIds.forEach((cid) => centroid.add(clusters[cid].position));
+    centroid.divideScalar(Math.max(1, selClusterIds.size));
+    if (uvCount > 0) uvCentroid.divideScalar(uvCount);
+
+    for (const t of island) {
+      faceCentroidMap.set(t, centroid);
+    }
+
+    for (const e of directedEdges) {
+      if (!edgeDirSet.has(`${e.cB}_${e.cA}`)) {
+        wallEdges.push({
+          a: e.a,
+          b: e.b,
+          aIn: e.a.clone().lerp(centroid, ratio),
+          bIn: e.b.clone().lerp(centroid, ratio),
+          uvA: e.uvA,
+          uvB: e.uvB,
+          uvAIn: e.uvA.clone().lerp(uvCentroid, ratio),
+          uvBIn: e.uvB.clone().lerp(uvCentroid, ratio),
+        });
+      }
+    }
   }
 
-  selClusterIds.forEach((cid) => centroid.add(clusters[cid].position));
-  centroid.divideScalar(Math.max(1, selClusterIds.size));
-
-  const shrink = (v: THREE.Vector3) => v.clone().lerp(centroid, Math.min(0.88, Math.max(0.05, insetRatio)));
-  const boundaryEdges = directedEdges.filter((e) => !edgeDirSet.has(`${e.cB}_${e.cA}`));
-
   const outVerts: number[] = [];
-  const pushTri = (p1: THREE.Vector3, p2: THREE.Vector3, p3: THREE.Vector3) => {
+  const outUvs: number[] = [];
+  const pushTri = (
+    p1: THREE.Vector3,
+    p2: THREE.Vector3,
+    p3: THREE.Vector3,
+    uv1: THREE.Vector2,
+    uv2: THREE.Vector2,
+    uv3: THREE.Vector2
+  ) => {
     outVerts.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, p3.x, p3.y, p3.z);
+    outUvs.push(uv1.x, uv1.y, uv2.x, uv2.y, uv3.x, uv3.y);
   };
 
   for (let t = 0; t < triCount; t++) {
@@ -908,22 +1158,32 @@ export function insetFaces(
     const a = new THREE.Vector3().fromBufferAttribute(posAttr, bi);
     const b = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 1);
     const c = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 2);
-    if (faceSet.has(t)) {
-      pushTri(shrink(a), shrink(b), shrink(c));
+    const uvA = getUv(bi);
+    const uvB = getUv(bi + 1);
+    const uvC = getUv(bi + 2);
+    const centroid = faceCentroidMap.get(t);
+    if (centroid) {
+      pushTri(
+        a.clone().lerp(centroid, ratio),
+        b.clone().lerp(centroid, ratio),
+        c.clone().lerp(centroid, ratio),
+        uvA,
+        uvB,
+        uvC
+      );
     } else {
-      pushTri(a, b, c);
+      pushTri(a, b, c, uvA, uvB, uvC);
     }
   }
 
-  for (const e of boundaryEdges) {
-    const aIn = shrink(e.a);
-    const bIn = shrink(e.b);
-    pushTri(e.a, e.b, bIn);
-    pushTri(e.a, bIn, aIn);
+  for (const e of wallEdges) {
+    pushTri(e.a, e.b, e.bIn, e.uvA, e.uvB, e.uvBIn);
+    pushTri(e.a, e.bIn, e.aIn, e.uvA, e.uvBIn, e.uvAIn);
   }
 
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(outVerts), 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(outUvs), 2));
   out.computeVertexNormals();
   out.computeBoundingBox();
   out.computeBoundingSphere();
@@ -940,13 +1200,26 @@ export function pokeFaces(
 ): THREE.BufferGeometry {
   const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const uvAttr = geo.attributes.uv as THREE.BufferAttribute | undefined;
   const triCount = Math.floor(posAttr.count / 3);
   const faceSet = new Set(faceIndices.filter((f) => f >= 0 && f < triCount));
   if (faceSet.size === 0) return geo;
 
+  const getUv = (vi: number) =>
+    uvAttr ? new THREE.Vector2(uvAttr.getX(vi), uvAttr.getY(vi)) : new THREE.Vector2(0, 0);
+
   const outVerts: number[] = [];
-  const pushTri = (p1: THREE.Vector3, p2: THREE.Vector3, p3: THREE.Vector3) => {
+  const outUvs: number[] = [];
+  const pushTri = (
+    p1: THREE.Vector3,
+    p2: THREE.Vector3,
+    p3: THREE.Vector3,
+    uv1: THREE.Vector2,
+    uv2: THREE.Vector2,
+    uv3: THREE.Vector2
+  ) => {
     outVerts.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, p3.x, p3.y, p3.z);
+    outUvs.push(uv1.x, uv1.y, uv2.x, uv2.y, uv3.x, uv3.y);
   };
 
   for (let t = 0; t < triCount; t++) {
@@ -954,19 +1227,24 @@ export function pokeFaces(
     const a = new THREE.Vector3().fromBufferAttribute(posAttr, bi);
     const b = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 1);
     const c = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 2);
+    const uvA = getUv(bi);
+    const uvB = getUv(bi + 1);
+    const uvC = getUv(bi + 2);
     if (faceSet.has(t)) {
       const n = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
       const center = new THREE.Vector3().add(a).add(b).add(c).divideScalar(3).addScaledVector(n, offsetAlongNormal);
-      pushTri(a, b, center);
-      pushTri(b, c, center);
-      pushTri(c, a, center);
+      const uvCenter = new THREE.Vector2().add(uvA).add(uvB).add(uvC).divideScalar(3);
+      pushTri(a, b, center, uvA, uvB, uvCenter);
+      pushTri(b, c, center, uvB, uvC, uvCenter);
+      pushTri(c, a, center, uvC, uvA, uvCenter);
     } else {
-      pushTri(a, b, c);
+      pushTri(a, b, c, uvA, uvB, uvC);
     }
   }
 
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(outVerts), 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(outUvs), 2));
   out.computeVertexNormals();
   out.computeBoundingBox();
   out.computeBoundingSphere();
@@ -979,13 +1257,26 @@ export function subdivideSelectedFaces(
 ): THREE.BufferGeometry {
   const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const uvAttr = geo.attributes.uv as THREE.BufferAttribute | undefined;
   const triCount = Math.floor(posAttr.count / 3);
   const faceSet = new Set(faceIndices.filter((f) => f >= 0 && f < triCount));
   if (faceSet.size === 0) return geo;
 
+  const getUv = (vi: number) =>
+    uvAttr ? new THREE.Vector2(uvAttr.getX(vi), uvAttr.getY(vi)) : new THREE.Vector2(0, 0);
+
   const outVerts: number[] = [];
-  const pushTri = (p1: THREE.Vector3, p2: THREE.Vector3, p3: THREE.Vector3) => {
+  const outUvs: number[] = [];
+  const pushTri = (
+    p1: THREE.Vector3,
+    p2: THREE.Vector3,
+    p3: THREE.Vector3,
+    uv1: THREE.Vector2,
+    uv2: THREE.Vector2,
+    uv3: THREE.Vector2
+  ) => {
     outVerts.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, p3.x, p3.y, p3.z);
+    outUvs.push(uv1.x, uv1.y, uv2.x, uv2.y, uv3.x, uv3.y);
   };
 
   for (let t = 0; t < triCount; t++) {
@@ -993,21 +1284,28 @@ export function subdivideSelectedFaces(
     const a = new THREE.Vector3().fromBufferAttribute(posAttr, bi);
     const b = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 1);
     const c = new THREE.Vector3().fromBufferAttribute(posAttr, bi + 2);
+    const uvA = getUv(bi);
+    const uvB = getUv(bi + 1);
+    const uvC = getUv(bi + 2);
     if (faceSet.has(t)) {
       const ab = a.clone().add(b).multiplyScalar(0.5);
       const bc = b.clone().add(c).multiplyScalar(0.5);
       const ca = c.clone().add(a).multiplyScalar(0.5);
-      pushTri(a, ab, ca);
-      pushTri(ab, b, bc);
-      pushTri(ca, bc, c);
-      pushTri(ab, bc, ca);
+      const uvAb = uvA.clone().add(uvB).multiplyScalar(0.5);
+      const uvBc = uvB.clone().add(uvC).multiplyScalar(0.5);
+      const uvCa = uvC.clone().add(uvA).multiplyScalar(0.5);
+      pushTri(a, ab, ca, uvA, uvAb, uvCa);
+      pushTri(ab, b, bc, uvAb, uvB, uvBc);
+      pushTri(ca, bc, c, uvCa, uvBc, uvC);
+      pushTri(ab, bc, ca, uvAb, uvBc, uvCa);
     } else {
-      pushTri(a, b, c);
+      pushTri(a, b, c, uvA, uvB, uvC);
     }
   }
 
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(outVerts), 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(outUvs), 2));
   out.computeVertexNormals();
   out.computeBoundingBox();
   out.computeBoundingSphere();

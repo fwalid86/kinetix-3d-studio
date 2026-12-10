@@ -29,6 +29,7 @@ import {
   UvMeshSnapshot,
   UvProjectionMode,
   UvSelectionMode,
+  applyScaleAwareBoxUv,
   applyUvProjection,
   cloneUvArray,
   collectOwnMeshes,
@@ -455,13 +456,33 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
     uvToScreen,
   ]);
 
+  const disableAutoScaleForManualUv = useCallback(() => {
+    if (selectedNode && selectedNode.material.uvAutoScale !== false) {
+      onUpdateMaterial(selectedNode.id, { uvAutoScale: false });
+    }
+  }, [selectedNode, onUpdateMaterial]);
+
   const runProjection = (mode: UvProjectionMode, label: string) => {
     if (!activeGeo || !selectedNode) return;
     pushUvSnapshot(activeGeo);
     applyUvProjection(activeGeo, mode);
+    disableAutoScaleForManualUv();
     setSelectedHandles(new Set());
     setUvEpoch((e) => e + 1);
     onUvMutated(selectedNode.id, label);
+  };
+
+  const runScaleAwareBoxProjection = () => {
+    if (!activeGeo || !activeMesh || !selectedNode) return;
+    pushUvSnapshot(activeGeo);
+    activeMesh.updateMatrixWorld(true);
+    const worldScale = new THREE.Vector3();
+    activeMesh.getWorldScale(worldScale);
+    applyScaleAwareBoxUv(activeGeo, worldScale, 1.2);
+    disableAutoScaleForManualUv();
+    setSelectedHandles(new Set());
+    setUvEpoch((e) => e + 1);
+    onUvMutated(selectedNode.id, 'UV Box Sesuai Skala');
   };
 
   const runQuickTransform = (
@@ -471,6 +492,7 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
     if (!activeGeo || !uvSnapshot || !selectedNode) return;
     pushUvSnapshot(activeGeo);
     fn(activeGeo, uvSnapshot, selectedHandles);
+    disableAutoScaleForManualUv();
     setUvEpoch((e) => e + 1);
     onUvMutated(selectedNode.id, label);
   };
@@ -490,6 +512,7 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
         mat.map.needsUpdate = true;
       }
     }
+    disableAutoScaleForManualUv();
     setUvEpoch((e) => e + 1);
     onUvMutated(selectedNode.id, `UV Tile (${tileU}×${tileV})`);
   };
@@ -1019,6 +1042,7 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
                       setSelectedHandles(next);
                     }
                   } else if (ds.kind === 'transform' && selectedNode) {
+                    disableAutoScaleForManualUv();
                     onUvMutated(selectedNode.id, 'Edit UV');
                   }
                   dragStateRef.current = { kind: 'none' };
@@ -1138,7 +1162,27 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
                 <Sparkles className="w-3.5 h-3.5 text-sky-300" />
                 Unwrap & Proyeksi UV
               </div>
+              <label className="flex items-center justify-between gap-2 py-1 px-2 rounded bg-[#0d1017] border border-white/10 cursor-pointer">
+                <span className="text-[10px] text-slate-200 font-medium">
+                  Auto-Scale Bidang
+                </span>
+                <input
+                  type="checkbox"
+                  checked={selectedNode.material.uvAutoScale !== false}
+                  onChange={(e) =>
+                    onUpdateMaterial(selectedNode.id, { uvAutoScale: e.target.checked })
+                  }
+                  className="accent-amber-400 cursor-pointer"
+                />
+              </label>
               <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={runScaleAwareBoxProjection}
+                  className="col-span-2 py-1.5 px-2 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-[10px] text-emerald-200 font-semibold"
+                >
+                  Box Sesuai Skala ({selectedNode.scale.map((v) => v.toFixed(1)).join('×')})
+                </button>
                 <button
                   type="button"
                   onClick={() => runProjection('box', 'UV Box Project')}
@@ -1152,6 +1196,7 @@ export const UvEditorModal: React.FC<UvEditorModalProps> = ({
                     if (!activeGeo || !selectedNode) return;
                     pushUvSnapshot(activeGeo);
                     packUvIslands(activeGeo);
+                    disableAutoScaleForManualUv();
                     setUvEpoch((e) => e + 1);
                     onUvMutated(selectedNode.id, 'Pack UV Islands');
                   }}

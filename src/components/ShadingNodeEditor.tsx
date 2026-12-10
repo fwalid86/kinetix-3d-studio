@@ -203,6 +203,17 @@ export const ShadingNodeEditor: React.FC<ShadingNodeEditorProps> = ({
                 <span className="w-2.5 h-2.5 rounded-full bg-violet-400 border border-slate-900" />
               </div>
               <div className="p-2.5 space-y-1.5 text-[10px]">
+                <label className="flex items-center justify-between gap-2 pb-1 border-b border-white/10 cursor-pointer">
+                  <span className="text-slate-200 font-medium">Auto-Scale Bidang</span>
+                  <input
+                    type="checkbox"
+                    checked={mat?.uvAutoScale !== false}
+                    onChange={(e) =>
+                      onUpdateMaterial(selectedNode.id, { uvAutoScale: e.target.checked })
+                    }
+                    className="accent-violet-400 cursor-pointer"
+                  />
+                </label>
                 <div className="grid grid-cols-2 gap-2">
                   <label className="space-y-0.5">
                     <div className="flex justify-between text-slate-400">

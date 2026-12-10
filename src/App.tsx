@@ -59,6 +59,7 @@ import {
   SubtitleCue,
   TexturePaintBrushConfig,
   TransformMode,
+  TransformSpace,
   TtsProviderId,
   Vec3Tuple,
   VideoExportConfig,
@@ -93,7 +94,6 @@ import {
   bevelGeometry,
   buildGeometryFrom2DSketch,
   buildGeometryFrom3DPoints,
-  centerAndGroundGeometry,
   collapseSelectedEdges,
   createManualStarterGeometry,
   deleteSelectedEdges,
@@ -101,7 +101,7 @@ import {
   deleteSelectedVertices,
   displaceNoiseGeometry,
   dissolveSelectedVertices,
-  extrudeFaces,
+  extrudeFacesWithInfo,
   findEditableMesh,
   flipFaceNormals,
   insetFaces,
@@ -587,6 +587,7 @@ export default function App() {
   );
   const [editSubMode, setEditSubMode] = useState<EditSubMode>('face');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
+  const [transformSpace, setTransformSpace] = useState<TransformSpace>('world');
   const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>('orbit');
   const [environmentPreset, setEnvironmentPreset] = useState<EnvironmentPreset>('studio_dark');
   const environmentPresetRef = useRef<EnvironmentPreset>('studio_dark');
@@ -974,7 +975,11 @@ export default function App() {
       }
 
       const id = makeId('obj');
-      object.position.set(position[0], position[1], position[2]);
+      const finalPosition: Vec3Tuple =
+        Math.abs(position[1]) < 0.001 && object.position.y > 0.01
+          ? [position[0], Number(object.position.y.toFixed(2)), position[2]]
+          : position;
+      object.position.set(finalPosition[0], finalPosition[1], finalPosition[2]);
       vp.registerObject(id, object);
 
       const newNode: SceneNodeMeta = {
@@ -984,7 +989,7 @@ export default function App() {
         assetKey,
         visible: true,
         locked: false,
-        position,
+        position: finalPosition,
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
         material: defaultMat,
@@ -1613,9 +1618,17 @@ export default function App() {
           if (!hostObj) return false;
           hostObj.add(res.object);
           if (options?.materialOverride && options?.defaultMat) {
+            const ov = options.materialOverride;
             applyMaterialConfigToObject(
               res.object,
-              { ...options.defaultMat, ...options.materialOverride },
+              {
+                ...options.defaultMat,
+                ...ov,
+                ...(ov.uvAutoScale === undefined &&
+                (ov.uvRepeatX !== undefined || ov.uvRepeatY !== undefined)
+                  ? { uvAutoScale: false }
+                  : {}),
+              },
               webglCaps.isSoftwareGl,
               webglCaps.maxAniso,
               true
@@ -1865,9 +1878,20 @@ export default function App() {
         if (item.rotation) built.object.rotation.set(item.rotation[0], item.rotation[1], item.rotation[2]);
         if (item.scale) built.object.scale.set(item.scale[0], item.scale[1], item.scale[2]);
         const nextMat: StudioMaterialConfig = item.materialOverride
-          ? { ...built.defaultMat, ...item.materialOverride }
+          ? {
+              ...built.defaultMat,
+              ...item.materialOverride,
+              ...(item.materialOverride.uvAutoScale === undefined &&
+              (item.materialOverride.uvRepeatX !== undefined ||
+                item.materialOverride.uvRepeatY !== undefined ||
+                item.uvEdits)
+                ? { uvAutoScale: false }
+                : {}),
+            }
+          : item.uvEdits
+          ? { ...built.defaultMat, uvAutoScale: false }
           : built.defaultMat;
-        if (item.materialOverride && !isGroup && !isBundledGlb) {
+        if ((item.materialOverride || item.uvEdits) && !isGroup && !isBundledGlb) {
           applyMaterialConfigToObject(
             built.object,
             nextMat,
@@ -2277,7 +2301,18 @@ export default function App() {
                 scale: it.scale ?? [1, 1, 1],
                 pivotOffset: it.pivotOffset ? ([...it.pivotOffset] as Vec3Tuple) : undefined,
                 material: it.materialOverride
-                  ? { ...DEFAULT_MATERIAL_CONFIG, ...it.materialOverride }
+                  ? {
+                      ...DEFAULT_MATERIAL_CONFIG,
+                      ...it.materialOverride,
+                      ...(it.materialOverride.uvAutoScale === undefined &&
+                      (it.materialOverride.uvRepeatX !== undefined ||
+                        it.materialOverride.uvRepeatY !== undefined ||
+                        it.uvEdits)
+                        ? { uvAutoScale: false }
+                        : {}),
+                    }
+                  : it.uvEdits
+                  ? { ...DEFAULT_MATERIAL_CONFIG, uvAutoScale: false }
                   : { ...DEFAULT_MATERIAL_CONFIG },
                 cameraTarget: it.cameraTarget,
                 cameraFov: it.cameraFov,
@@ -7028,6 +7063,13 @@ export default function App() {
       'flatShading',
       'doubleSided',
       'texturePreset',
+      'uvRepeatX',
+      'uvRepeatY',
+      'uvOffsetX',
+      'uvOffsetY',
+      'uvRotationDeg',
+      'bumpScale',
+      'uvAutoScale',
     ];
     for (const k of keys) {
       if (prevMat[k] !== nextMat[k]) {
@@ -8895,6 +8937,16 @@ export default function App() {
         setTransformMode('rotate');
       } else if ((e.key === 's' || e.key === 'S') && cameraViewMode !== 'director') {
         setTransformMode('scale');
+      } else if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        setTransformSpace((prev) => {
+          const next = prev === 'world' ? 'local' : 'world';
+          showToast(
+            next === 'local'
+              ? 'Sumbu Transform: Lokal Objek (L)'
+              : 'Sumbu Transform: Global Dunia (L)'
+          );
+          return next;
+        });
       } else if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (studioMode === 'animate' || studioMode === 'model_edit') {
           e.preventDefault();
@@ -8933,11 +8985,15 @@ export default function App() {
           const prevGeo = mesh.geometry.clone();
           pushSceneHistory('Ekstrusi face', 0, { nodeId: selectedId, geometry: prevGeo });
           viewportRef.current?.pushGeoSnapshot(selectedId);
-          const nextGeo = extrudeFaces(mesh.geometry, selectedFaceIndices, extrudeDist);
+          const { geometry: nextGeo, capFaceIndices } = extrudeFacesWithInfo(
+            mesh.geometry,
+            selectedFaceIndices,
+            extrudeDist
+          );
           mesh.geometry.dispose();
           mesh.geometry = nextGeo;
           markNodeCustomGeometry(selectedId);
-          setSelectedFaceIndices([]);
+          setSelectedFaceIndices(capFaceIndices);
           viewportRef.current?.refreshEditHandles();
           viewportRef.current?.requestRender();
           showToast('Face diekstrusi (E)');
@@ -10031,10 +10087,14 @@ export default function App() {
         showToast('Taper modifier diterapkan');
       } else if (op === 'extrude_face') {
         commitGeoHistory('Ekstrusi face');
-        const nextGeo = extrudeFaces(mesh.geometry, selectedFaceIndices, extrudeDist);
+        const { geometry: nextGeo, capFaceIndices } = extrudeFacesWithInfo(
+          mesh.geometry,
+          selectedFaceIndices,
+          extrudeDist
+        );
         mesh.geometry.dispose();
         mesh.geometry = nextGeo;
-        setSelectedFaceIndices([]);
+        setSelectedFaceIndices(capFaceIndices);
         showToast('Face diekstrusi');
       } else if (op === 'inset_face') {
         commitGeoHistory('Inset face');
@@ -10161,12 +10221,9 @@ export default function App() {
         mesh.geometry = nextGeo;
         showToast('Normal permukaan dibalik');
       } else if (op === 'center_pivot') {
-        commitGeoHistory('Pusatkan pivot mesh');
-        centerAndGroundGeometry(mesh.geometry);
-        setNodes((prev) =>
-          prev.map((n) => (n.id === selectedId ? { ...n, pivotOffset: undefined } : n))
-        );
-        showToast('Pivot disetel ke dasar tengah');
+        prevGeo.dispose();
+        handleShiftPivot(selectedId, 'bottom');
+        return;
       } else {
         prevGeo.dispose();
       }
@@ -10185,6 +10242,7 @@ export default function App() {
       pushSceneHistory,
       showToast,
       markNodeCustomGeometry,
+      handleShiftPivot,
     ]
   );
   handleMeshOpRef.current = handleMeshOp;
@@ -10694,6 +10752,7 @@ export default function App() {
     studioMode,
     editSubMode,
     transformMode,
+    transformSpace,
     cameraViewMode,
     placeCursorMode,
     boxSelectMode,
@@ -10716,6 +10775,7 @@ export default function App() {
     compositingConfig,
     geometryNodesConfig,
     onSelectTransformMode: setTransformMode,
+    onChangeTransformSpace: setTransformSpace,
     onTogglePlaceCursor: () => {
       setPlaceCursorMode((m) => {
         const next = !m;
@@ -11612,6 +11672,7 @@ export default function App() {
                 studioMode={studioMode}
                 editSubMode={editSubMode}
                 transformMode={transformMode}
+                transformSpace={transformSpace}
                 cameraViewMode={cameraViewMode}
                 environmentPreset={environmentPreset}
                 lightingConfig={lightingConfig}
@@ -11881,6 +11942,8 @@ export default function App() {
             selectedNode={inspectorSelectedNode}
             studioMode={studioMode}
             editSubMode={editSubMode}
+            transformSpace={transformSpace}
+            onChangeTransformSpace={setTransformSpace}
             sculptBrush={sculptBrush}
             sculptRadius={sculptRadius}
             sculptStrength={sculptStrength}

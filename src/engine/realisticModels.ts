@@ -33,6 +33,7 @@ export const DEFAULT_MATERIAL_CONFIG: StudioMaterialConfig = {
   flatShading: false,
   doubleSided: false,
   texturePreset: 'none',
+  uvAutoScale: true,
 };
 
 export const BUILTIN_ASSET_CATALOG: AssetCatalogItem[] = [
@@ -238,7 +239,23 @@ function groundGroupAtOrigin(group: THREE.Group) {
   }
 }
 
-export function buildBuiltinObject(
+function normalizeGeometryUvsToBounds(geo: THREE.BufferGeometry): void {
+  const pos = geo.attributes.position as THREE.BufferAttribute | undefined;
+  if (!pos || pos.count === 0) return;
+  geo.computeBoundingBox();
+  const box = geo.boundingBox;
+  if (!box) return;
+  const spanX = Math.max(1e-4, box.max.x - box.min.x);
+  const spanY = Math.max(1e-4, box.max.y - box.min.y);
+  const uvArr = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    uvArr[i * 2] = (pos.getX(i) - box.min.x) / spanX;
+    uvArr[i * 2 + 1] = (pos.getY(i) - box.min.y) / spanY;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+}
+
+function buildBuiltinObjectInner(
   key: string,
   isSoftwareGl: boolean,
   maxAnisotropy = 4
@@ -1901,6 +1918,7 @@ export function buildBuiltinObject(
     }
     tri.closePath();
     geo = new THREE.ShapeGeometry(tri);
+    normalizeGeometryUvsToBounds(geo);
   } else if (key === 'rounded_rect_2d') {
     const w = 1.9;
     const h = 1.1;
@@ -1916,6 +1934,7 @@ export function buildBuiltinObject(
     rs.lineTo(-w / 2, -h / 2 + rr);
     rs.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + rr, -h / 2);
     geo = new THREE.ShapeGeometry(rs, 12);
+    normalizeGeometryUvsToBounds(geo);
   } else if (key === 'star_2d') {
     const starShape = new THREE.Shape();
     const spikes = 5;
@@ -1938,6 +1957,7 @@ export function buildBuiltinObject(
       bevelSegments: 2,
     });
     geo.center();
+    normalizeGeometryUvsToBounds(geo);
   } else {
     geo = new THREE.BoxGeometry(1.2, 1.2, 1.2, 4, 4, 4);
   }
@@ -1968,6 +1988,230 @@ export function buildBuiltinObject(
   mesh.castShadow = !isFlat2D;
   mesh.receiveShadow = true;
   return { object: mesh, defaultMat: matConfig };
+}
+
+const TRIPLANAR_SHADER_KEY_ON = 'kx-triplanar-v1';
+const TRIPLANAR_SHADER_KEY_OFF = 'kx-triplanar-off';
+
+export function configureScaleAdaptiveTriplanarShader(
+  mat: THREE.Material,
+  enabled: boolean,
+  tileUnit = 1.2
+): void {
+  const prevEnabled = Boolean(mat.userData.__kxTriplanarEnabled);
+  mat.userData.__kxTriplanarEnabled = enabled;
+
+  if (!mat.userData.__kxTriUniforms) {
+    mat.userData.__kxTriUniforms = {
+      uKxTriTileUnit: { value: tileUnit },
+    };
+  } else {
+    mat.userData.__kxTriUniforms.uKxTriTileUnit.value = tileUnit;
+  }
+
+  if (!mat.userData.__kxTriHookInstalled) {
+    mat.userData.__kxTriHookInstalled = true;
+    const prevCustomKey =
+      typeof mat.customProgramCacheKey === 'function'
+        ? mat.customProgramCacheKey.bind(mat)
+        : null;
+    const prevOnBeforeCompile =
+      typeof mat.onBeforeCompile === 'function'
+        ? mat.onBeforeCompile.bind(mat)
+        : null;
+
+    mat.customProgramCacheKey = () => {
+      const base = prevCustomKey ? prevCustomKey() : '';
+      return `${base}|${mat.userData.__kxTriplanarEnabled ? TRIPLANAR_SHADER_KEY_ON : TRIPLANAR_SHADER_KEY_OFF}`;
+    };
+
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (prevOnBeforeCompile) {
+        prevOnBeforeCompile(shader, renderer);
+      }
+      if (!mat.userData.__kxTriplanarEnabled) return;
+
+      const uniforms = mat.userData.__kxTriUniforms ?? {
+        uKxTriTileUnit: { value: 1.2 },
+      };
+      shader.uniforms.uKxTriTileUnit = uniforms.uKxTriTileUnit;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <uv_pars_vertex>',
+          `#include <uv_pars_vertex>
+#if defined( USE_MAP ) || defined( USE_BUMPMAP )
+varying vec3 vKxTriPos;
+varying vec3 vKxTriNorm;
+#endif`
+        )
+        .replace(
+          '#include <uv_vertex>',
+          `#include <uv_vertex>
+#if defined( USE_MAP ) || defined( USE_BUMPMAP )
+vec3 kxWorldScale = vec3(
+  length( modelMatrix[0].xyz ),
+  length( modelMatrix[1].xyz ),
+  length( modelMatrix[2].xyz )
+);
+#ifdef USE_INSTANCING
+kxWorldScale *= vec3(
+  length( instanceMatrix[0].xyz ),
+  length( instanceMatrix[1].xyz ),
+  length( instanceMatrix[2].xyz )
+);
+#endif
+kxWorldScale = max( kxWorldScale, vec3( 0.0001 ) );
+vKxTriPos = position * kxWorldScale;
+vKxTriNorm = normal / kxWorldScale;
+#endif`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <uv_pars_fragment>',
+          `#include <uv_pars_fragment>
+#if defined( USE_MAP ) || defined( USE_BUMPMAP )
+uniform float uKxTriTileUnit;
+varying vec3 vKxTriPos;
+varying vec3 vKxTriNorm;
+#ifdef USE_MAP
+uniform mat3 mapTransform;
+#endif
+#ifdef USE_BUMPMAP
+uniform mat3 bumpMapTransform;
+#endif
+vec3 kxComputeTriWeights( out vec3 outNorm ) {
+  vec3 geoN = cross( dFdx( vKxTriPos ), dFdy( vKxTriPos ) );
+  float normLen = length( vKxTriNorm );
+  float geoLen = length( geoN );
+  outNorm = normLen > 0.00001 ? ( vKxTriNorm / normLen ) : ( geoLen > 0.00001 ? ( geoN / geoLen ) : vec3( 0.0, 1.0, 0.0 ) );
+  vec3 bw = pow( abs( outNorm ), vec3( 8.0 ) );
+  return bw / max( bw.x + bw.y + bw.z, 0.00001 );
+}
+void kxGetTriPlanarRawUvs( vec3 n, out vec2 uvX, out vec2 uvY, out vec2 uvZ ) {
+  float invUnit = 1.0 / max( uKxTriTileUnit, 0.0001 );
+  float signX = n.x >= 0.0 ? -1.0 : 1.0;
+  float signY = n.y >= 0.0 ? -1.0 : 1.0;
+  float signZ = n.z >= 0.0 ? 1.0 : -1.0;
+  uvX = vec2( signX * vKxTriPos.z * invUnit + 0.5, vKxTriPos.y * invUnit );
+  uvY = vec2( vKxTriPos.x * invUnit + 0.5, signY * vKxTriPos.z * invUnit + 0.5 );
+  uvZ = vec2( signZ * vKxTriPos.x * invUnit + 0.5, vKxTriPos.y * invUnit );
+}
+#endif`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+vec3 kxMapN;
+vec3 kxMapW = kxComputeTriWeights( kxMapN );
+vec2 kxRawX;
+vec2 kxRawY;
+vec2 kxRawZ;
+kxGetTriPlanarRawUvs( kxMapN, kxRawX, kxRawY, kxRawZ );
+vec2 kxUvX = ( mapTransform * vec3( kxRawX, 1.0 ) ).xy;
+vec2 kxUvY = ( mapTransform * vec3( kxRawY, 1.0 ) ).xy;
+vec2 kxUvZ = ( mapTransform * vec3( kxRawZ, 1.0 ) ).xy;
+vec4 kxSampleX = texture2D( map, kxUvX );
+vec4 kxSampleY = texture2D( map, kxUvY );
+vec4 kxSampleZ = texture2D( map, kxUvZ );
+vec4 sampledDiffuseColor = kxSampleX * kxMapW.x + kxSampleY * kxMapW.y + kxSampleZ * kxMapW.z;
+#ifdef DECODE_VIDEO_TEXTURE
+sampledDiffuseColor = sRGBTransferEOTF( sampledDiffuseColor );
+#endif
+diffuseColor *= sampledDiffuseColor;
+#endif`
+        );
+
+      if (shader.fragmentShader.includes('#include <bumpmap_pars_fragment>')) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <bumpmap_pars_fragment>',
+          `#ifdef USE_BUMPMAP
+uniform sampler2D bumpMap;
+uniform float bumpScale;
+vec2 dHdxy_fwd() {
+  vec3 kxBumpN;
+  vec3 kxBumpW = kxComputeTriWeights( kxBumpN );
+  vec2 bRawX;
+  vec2 bRawY;
+  vec2 bRawZ;
+  kxGetTriPlanarRawUvs( kxBumpN, bRawX, bRawY, bRawZ );
+  vec2 bUvX = ( bumpMapTransform * vec3( bRawX, 1.0 ) ).xy;
+  vec2 bUvY = ( bumpMapTransform * vec3( bRawY, 1.0 ) ).xy;
+  vec2 bUvZ = ( bumpMapTransform * vec3( bRawZ, 1.0 ) ).xy;
+  vec2 dXdx = dFdx( bUvX );
+  vec2 dXdy = dFdy( bUvX );
+  vec2 dYdx = dFdx( bUvY );
+  vec2 dYdy = dFdy( bUvY );
+  vec2 dZdx = dFdx( bUvZ );
+  vec2 dZdy = dFdy( bUvZ );
+  float Hll = kxBumpW.x * texture2D( bumpMap, bUvX ).x
+            + kxBumpW.y * texture2D( bumpMap, bUvY ).x
+            + kxBumpW.z * texture2D( bumpMap, bUvZ ).x;
+  float Hdx = kxBumpW.x * texture2D( bumpMap, bUvX + dXdx ).x
+            + kxBumpW.y * texture2D( bumpMap, bUvY + dYdx ).x
+            + kxBumpW.z * texture2D( bumpMap, bUvZ + dZdx ).x;
+  float Hdy = kxBumpW.x * texture2D( bumpMap, bUvX + dXdy ).x
+            + kxBumpW.y * texture2D( bumpMap, bUvY + dYdy ).x
+            + kxBumpW.z * texture2D( bumpMap, bUvZ + dZdy ).x;
+  return vec2( bumpScale * ( Hdx - Hll ), bumpScale * ( Hdy - Hll ) );
+}
+vec3 perturbNormalArb( vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float faceDirection ) {
+  vec3 vSigmaX = normalize( dFdx( surf_pos.xyz ) );
+  vec3 vSigmaY = normalize( dFdy( surf_pos.xyz ) );
+  vec3 vN = surf_norm;
+  vec3 R1 = cross( vSigmaY, vN );
+  vec3 R2 = cross( vN, vSigmaX );
+  float fDet = dot( vSigmaX, R1 ) * faceDirection;
+  vec3 vGrad = sign( fDet ) * ( dHdxy.x * R1 + dHdxy.y * R2 );
+  return normalize( abs( fDet ) * surf_norm - vGrad );
+}
+#endif`
+        );
+      }
+    };
+  }
+
+  if (prevEnabled !== enabled) {
+    mat.needsUpdate = true;
+  }
+}
+
+function syncMaterialTriplanarState(
+  rawMat: THREE.Material,
+  autoScaleEnabled: boolean
+): void {
+  const mat = rawMat as THREE.Material & {
+    map?: THREE.Texture | null;
+    bumpMap?: THREE.Texture | null;
+  };
+  const hasProcMap = Boolean(mat.map?.userData?.isProceduralPreset);
+  const hasProcBump = Boolean(mat.bumpMap?.userData?.isProceduralBumpPreset);
+  const isPaintCanvas = Boolean(
+    mat.userData?.paintCanvasTex || mat.map?.userData?.isPaintCanvas
+  );
+  const shouldEnable =
+    autoScaleEnabled && !isPaintCanvas && (hasProcMap || hasProcBump);
+  configureScaleAdaptiveTriplanarShader(rawMat, shouldEnable, 1.2);
+}
+
+export function buildBuiltinObject(
+  key: string,
+  isSoftwareGl: boolean,
+  maxAnisotropy = 4
+): { object: THREE.Object3D; defaultMat: StudioMaterialConfig } {
+  const built = buildBuiltinObjectInner(key, isSoftwareGl, maxAnisotropy);
+  if (built.defaultMat.uvAutoScale !== false) {
+    traverseOwnSubtree(built.object, (child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh || mesh.userData.isHelperMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const rawMat of mats) {
+        if (rawMat) syncMaterialTriplanarState(rawMat, true);
+      }
+    });
+  }
+  return built;
 }
 
 export function buildPluginAssetObject(
@@ -2019,6 +2263,14 @@ export function buildPluginAssetObject(
   groundGroupAtOrigin(group);
   markShadows(group);
   matConfig.color = parts[0]?.color ?? '#94a3b8';
+  traverseOwnSubtree(group, (child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh || mesh.userData.isHelperMesh) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const rawMat of mats) {
+      if (rawMat) syncMaterialTriplanarState(rawMat, matConfig.uvAutoScale !== false);
+    }
+  });
   return { object: group, defaultMat: matConfig };
 }
 
@@ -2085,7 +2337,8 @@ export function applyMaterialConfigToObject(
     patch?.uvOffsetX !== undefined ||
     patch?.uvOffsetY !== undefined ||
     patch?.uvRotationDeg !== undefined ||
-    patch?.bumpScale !== undefined;
+    patch?.bumpScale !== undefined ||
+    patch?.uvAutoScale !== undefined;
   const shouldLoadTex = isSingleMeshOverride || patch?.texturePreset !== undefined || uvFieldTouched;
   const tex = shouldLoadTex ? getProceduralTexture(cfg.texturePreset, maxAnisotropy) : null;
   const bumpTex = shouldLoadTex ? getProceduralBumpTexture(cfg.texturePreset, maxAnisotropy) : null;
@@ -2219,6 +2472,7 @@ export function applyMaterialConfigToObject(
         cfg.doubleSided || mat.userData?.preserveDoubleSide
           ? THREE.DoubleSide
           : THREE.FrontSide;
+      syncMaterialTriplanarState(rawMat, cfg.uvAutoScale !== false);
       mat.needsUpdate = true;
     }
   });

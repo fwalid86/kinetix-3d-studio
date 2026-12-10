@@ -211,6 +211,7 @@ export interface ScriptAddOptions {
   uvOffsetY?: number;
   uvRotationDeg?: number;
   bumpScale?: number;
+  uvAutoScale?: boolean;
   materialPreset?: MaterialPresetId;
   visible?: boolean;
   locked?: boolean;
@@ -3456,6 +3457,11 @@ export function executeStudioScript(
       ...(opts.uvOffsetY !== undefined ? { uvOffsetY: opts.uvOffsetY } : {}),
       ...(opts.uvRotationDeg !== undefined ? { uvRotationDeg: opts.uvRotationDeg } : {}),
       ...(opts.bumpScale !== undefined ? { bumpScale: opts.bumpScale } : {}),
+      ...(opts.uvAutoScale !== undefined
+        ? { uvAutoScale: opts.uvAutoScale }
+        : opts.uvRepeatX !== undefined || opts.uvRepeatY !== undefined
+        ? { uvAutoScale: false }
+        : {}),
     };
 
     const hasMatOverride =
@@ -3477,7 +3483,8 @@ export function executeStudioScript(
       opts.uvOffsetX !== undefined ||
       opts.uvOffsetY !== undefined ||
       opts.uvRotationDeg !== undefined ||
-      opts.bumpScale !== undefined;
+      opts.bumpScale !== undefined ||
+      opts.uvAutoScale !== undefined;
 
     if (
       hasMatOverride &&
@@ -3854,6 +3861,11 @@ export function executeStudioScript(
       ...(opts.uvOffsetY !== undefined ? { uvOffsetY: opts.uvOffsetY } : {}),
       ...(opts.uvRotationDeg !== undefined ? { uvRotationDeg: opts.uvRotationDeg } : {}),
       ...(opts.bumpScale !== undefined ? { bumpScale: opts.bumpScale } : {}),
+      ...(opts.uvAutoScale !== undefined
+        ? { uvAutoScale: opts.uvAutoScale }
+        : opts.uvRepeatX !== undefined || opts.uvRepeatY !== undefined
+        ? { uvAutoScale: false }
+        : {}),
     };
 
     const threeMat = new THREE.MeshPhysicalMaterial({

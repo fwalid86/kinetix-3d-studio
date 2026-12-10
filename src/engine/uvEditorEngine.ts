@@ -591,6 +591,92 @@ export function applyUvProjection(
 }
 
 /**
+ * Projects UVs per dominant face normal scaled by object dimensions so texel density remains
+ * consistent across non-uniformly scaled faces without stretching.
+ */
+export function applyScaleAwareBoxUv(
+  geometry: THREE.BufferGeometry,
+  worldScale: THREE.Vector3 | [number, number, number] = [1, 1, 1],
+  tileUnit = 1.2
+): void {
+  const pos = geometry.attributes.position as THREE.BufferAttribute | undefined;
+  if (!pos || pos.count === 0) return;
+
+  const sx = Array.isArray(worldScale) ? Math.max(1e-4, Math.abs(worldScale[0] || 1)) : Math.max(1e-4, Math.abs(worldScale.x || 1));
+  const sy = Array.isArray(worldScale) ? Math.max(1e-4, Math.abs(worldScale[1] || 1)) : Math.max(1e-4, Math.abs(worldScale.y || 1));
+  const sz = Array.isArray(worldScale) ? Math.max(1e-4, Math.abs(worldScale[2] || 1)) : Math.max(1e-4, Math.abs(worldScale.z || 1));
+  const unit = Math.max(1e-4, tileUnit);
+
+  ensureNonIndexedForSeamProjection(geometry);
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox!;
+  const posAttr = geometry.attributes.position as THREE.BufferAttribute;
+  const uv = ensureUvAttribute(geometry);
+  const triCount = Math.floor(posAttr.count / 3);
+
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const n = new THREE.Vector3();
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const i1 = t * 3 + 1;
+    const i2 = t * 3 + 2;
+    a.fromBufferAttribute(posAttr, i0);
+    b.fromBufferAttribute(posAttr, i1);
+    c.fromBufferAttribute(posAttr, i2);
+    ab.subVectors(b, a);
+    ac.subVectors(c, a);
+    ab.set(ab.x * sx, ab.y * sy, ab.z * sz);
+    ac.set(ac.x * sx, ac.y * sy, ac.z * sz);
+    n.crossVectors(ab, ac);
+    if (n.lengthSq() > 1e-12) n.normalize();
+
+    const ax = Math.abs(n.x);
+    const ay = Math.abs(n.y);
+    const az = Math.abs(n.z);
+
+    let slot = 0; // 0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z
+    if (ax >= ay && ax >= az) slot = n.x >= 0 ? 0 : 1;
+    else if (ay >= ax && ay >= az) slot = n.y >= 0 ? 2 : 3;
+    else slot = n.z >= 0 ? 4 : 5;
+
+    for (const idx of [i0, i1, i2]) {
+      const px = posAttr.getX(idx) - box.min.x;
+      const py = posAttr.getY(idx) - box.min.y;
+      const pz = posAttr.getZ(idx) - box.min.z;
+
+      let u = 0;
+      let v = 0;
+      if (slot === 0) {
+        u = ((box.max.z - posAttr.getZ(idx)) * sz) / unit;
+        v = (py * sy) / unit;
+      } else if (slot === 1) {
+        u = (pz * sz) / unit;
+        v = (py * sy) / unit;
+      } else if (slot === 2) {
+        u = (px * sx) / unit;
+        v = ((box.max.z - posAttr.getZ(idx)) * sz) / unit;
+      } else if (slot === 3) {
+        u = (px * sx) / unit;
+        v = (pz * sz) / unit;
+      } else if (slot === 4) {
+        u = (px * sx) / unit;
+        v = (py * sy) / unit;
+      } else {
+        u = ((box.max.x - posAttr.getX(idx)) * sx) / unit;
+        v = (py * sy) / unit;
+      }
+      uv.setXY(idx, u, v);
+    }
+  }
+  uv.needsUpdate = true;
+}
+
+/**
  * Shelf-packs all UV islands cleanly inside [padding, 1 - padding] without overlap.
  */
 export function packUvIslands(geometry: THREE.BufferGeometry, padding = 0.025): void {

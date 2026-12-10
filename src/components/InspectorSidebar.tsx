@@ -39,6 +39,7 @@ import {
   SculptBrushMode,
   StudioMaterialConfig,
   StudioMode,
+  TransformSpace,
   Vec3Tuple,
   sanitizeLightingConfig,
 } from '../types/studio';
@@ -63,6 +64,8 @@ interface InspectorSidebarProps {
   selectedNode: SceneNodeMeta | null;
   studioMode: StudioMode;
   editSubMode: EditSubMode;
+  transformSpace?: TransformSpace;
+  onChangeTransformSpace?: (space: TransformSpace) => void;
   sculptBrush: SculptBrushMode;
   sculptRadius: number;
   sculptStrength: number;
@@ -155,6 +158,76 @@ const MANUAL_STARTERS: Array<{ kind: ManualStarterKind; label: string }> = [
   { kind: 'plane', label: 'Plane' },
 ];
 
+interface NumericAxisInputProps {
+  value: number;
+  step: number;
+  min?: number;
+  onCommit: (val: number) => void;
+  className?: string;
+}
+
+const NumericAxisInput: React.FC<NumericAxisInputProps> = ({
+  value,
+  step,
+  min,
+  onCommit,
+  className,
+}) => {
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      type="number"
+      step={step}
+      min={min}
+      value={focused ? draft : String(value)}
+      onFocus={(e) => {
+        setFocused(true);
+        setDraft(String(value));
+        e.currentTarget.select();
+      }}
+      onChange={(e) => {
+        const rawText = e.target.value;
+        setDraft(rawText);
+        if (rawText === '' || rawText === '-' || rawText.endsWith('.')) return;
+        const parsed = Number(rawText);
+        if (Number.isFinite(parsed)) {
+          const safe = min !== undefined ? Math.max(min, parsed) : parsed;
+          onCommit(safe);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = Number(draft);
+        if (draft.trim() !== '' && Number.isFinite(parsed)) {
+          const safe = min !== undefined ? Math.max(min, parsed) : parsed;
+          onCommit(safe);
+          setDraft(String(safe));
+        } else {
+          setDraft(String(value));
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(String(value));
+          setFocused(false);
+          e.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
+  );
+};
+
 export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   collapsed,
   onToggleCollapse,
@@ -162,6 +235,8 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   selectedNode,
   studioMode,
   editSubMode,
+  transformSpace = 'world',
+  onChangeTransformSpace,
   sculptBrush,
   sculptRadius,
   sculptStrength,
@@ -282,9 +357,15 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   }
 
   const updateVec3 = (field: 'position' | 'rotation' | 'scale', axisIdx: 0 | 1 | 2, val: number) => {
-    if (!selectedNode || Number.isNaN(val)) return;
+    if (!selectedNode || !Number.isFinite(val)) return;
     const copy: Vec3Tuple = [...selectedNode[field]] as Vec3Tuple;
-    copy[axisIdx] = field === 'rotation' ? (val * Math.PI) / 180 : val;
+    if (field === 'rotation') {
+      copy[axisIdx] = Number(((val * Math.PI) / 180).toFixed(4));
+    } else if (field === 'scale') {
+      copy[axisIdx] = Math.abs(val) < 0.02 ? (val < 0 ? -0.02 : 0.02) : Number(val.toFixed(3));
+    } else {
+      copy[axisIdx] = Number(val.toFixed(3));
+    }
     onUpdateNodeMeta(selectedNode.id, { [field]: copy });
   };
 
@@ -362,7 +443,35 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 </div>
 
                 <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-2.5">
-                  <div className="font-semibold text-slate-200">Transformasi (XYZ)</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-200">Transformasi (XYZ)</span>
+                    {onChangeTransformSpace && (
+                      <div className="flex items-center rounded bg-[#0d1017] border border-white/10 p-0.5 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => onChangeTransformSpace('world')}
+                          className={`px-1.5 py-0.5 rounded transition-colors ${
+                            transformSpace === 'world'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Global
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeTransformSpace('local')}
+                          className={`px-1.5 py-0.5 rounded transition-colors ${
+                            transformSpace === 'local'
+                              ? 'bg-cyan-500 text-slate-950 font-semibold'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Objek
+                        </button>
+                      </div>
+                    )}
+                  </div>
 
                   {(
                     [
@@ -376,21 +485,22 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                       <div className="grid grid-cols-3 gap-1.5">
                         {(['X', 'Y', 'Z'] as const).map((axis, idx) => {
                           const raw = selectedNode[field][idx as 0 | 1 | 2];
-                          const val = isDeg ? Math.round((raw * 180) / Math.PI) : Number(raw.toFixed(2));
+                          const val = isDeg
+                            ? Number(((raw * 180) / Math.PI).toFixed(1))
+                            : Number(raw.toFixed(2));
                           return (
                             <div key={axis} className="relative">
                               <span
-                                className={`absolute left-1.5 top-1/2 -translate-y-1/2 text-[10px] font-bold ${
+                                className={`absolute left-1.5 top-1/2 -translate-y-1/2 text-[10px] font-bold pointer-events-none ${
                                   idx === 0 ? 'text-rose-400' : idx === 1 ? 'text-emerald-400' : 'text-sky-400'
                                 }`}
                               >
                                 {axis}
                               </span>
-                              <input
-                                type="number"
+                              <NumericAxisInput
                                 step={step}
                                 value={val}
-                                onChange={(e) => updateVec3(field, idx as 0 | 1 | 2, Number(e.target.value))}
+                                onCommit={(nextVal) => updateVec3(field, idx as 0 | 1 | 2, nextVal)}
                                 className="w-full pl-5 pr-1 py-1 rounded bg-[#0d1017] border border-white/10 font-mono text-[11px] text-slate-100 focus:outline-none focus:border-amber-500"
                               />
                             </div>
@@ -1324,7 +1434,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   );
                 })()}
 
-                {selectedNode.kind !== 'camera' && selectedNode.kind !== 'light' && selectedNode.kind !== 'group' && (
+                {selectedNode.kind !== 'camera' && selectedNode.kind !== 'light' && (
                   <div className="p-3 rounded-lg bg-[#171c28] border border-amber-500/30 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-amber-300 flex items-center gap-1.5">
@@ -1593,6 +1703,21 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                       </select>
                       {selectedNode.material.texturePreset !== 'none' && (
                         <div className="pt-1.5 space-y-1.5 border-t border-white/10 mt-1.5">
+                          <label className="flex items-center justify-between gap-2 py-1 px-2 rounded bg-[#0d1017] border border-white/10 cursor-pointer">
+                            <span className="text-[10px] text-slate-200 font-medium">
+                              Sesuaikan Bidang Saat Scale
+                            </span>
+                            <input
+                              type="checkbox"
+                              checked={selectedNode.material.uvAutoScale !== false}
+                              onChange={(e) =>
+                                onUpdateMaterial(selectedNode.id, {
+                                  uvAutoScale: e.target.checked,
+                                })
+                              }
+                              className="accent-amber-400 cursor-pointer"
+                            />
+                          </label>
                           <div className="grid grid-cols-2 gap-2">
                             <div className="space-y-0.5">
                               <div className="flex justify-between text-[10px]">
@@ -2322,6 +2447,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onMeshOp('center_pivot')}
+                      title="Pindahkan titik pivot ke dasar tengah objek tanpa menggeser posisi mesh"
                       className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
                     >
                       Ground Pivot

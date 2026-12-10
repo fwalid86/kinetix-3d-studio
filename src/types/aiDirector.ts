@@ -161,6 +161,7 @@ export interface AiMaterialPatch {
   uvOffsetY?: number;
   uvRotationDeg?: number;
   bumpScale?: number;
+  uvAutoScale?: boolean;
 }
 
 export interface AiCompositePartSpec {

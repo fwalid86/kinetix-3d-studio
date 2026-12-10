@@ -332,14 +332,6 @@ export function rebuildObjectFromProjectNode(
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      if (
-        meta.pivotOffset &&
-        (Math.abs(meta.pivotOffset[0]) > 1e-5 ||
-          Math.abs(meta.pivotOffset[1]) > 1e-5 ||
-          Math.abs(meta.pivotOffset[2]) > 1e-5)
-      ) {
-        applyPivotDeltaToObject(mesh, meta.pivotOffset);
-      }
       applyMaterialConfigToObject(mesh, meta.material, isSoftwareGl, maxAnisotropy, true);
       return mesh;
     }
@@ -371,14 +363,6 @@ export function rebuildObjectFromProjectNode(
       m.receiveShadow = true;
       grp.add(m);
     });
-    if (
-      meta.pivotOffset &&
-      (Math.abs(meta.pivotOffset[0]) > 1e-5 ||
-        Math.abs(meta.pivotOffset[1]) > 1e-5 ||
-        Math.abs(meta.pivotOffset[2]) > 1e-5)
-    ) {
-      applyPivotDeltaToObject(grp, meta.pivotOffset);
-    }
     return grp;
   }
 

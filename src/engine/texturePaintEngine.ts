@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ProceduralTextureId, TexturePaintBrushConfig } from '../types/studio';
 import { getProceduralTexture } from './proceduralTextures';
+import { configureScaleAdaptiveTriplanarShader } from './realisticModels';
 import { collectOwnMeshes } from './uvEditorEngine';
 
 export interface PaintCanvasEntry {
@@ -69,6 +70,7 @@ export function ensurePaintCanvasForMesh(
     if (mat.color) mat.color.set('#ffffff');
     mat.userData.opaqueTexture = true;
     mat.userData.paintCanvasTex = true;
+    configureScaleAdaptiveTriplanarShader(mat, false);
     mat.needsUpdate = true;
   }
 
@@ -196,6 +198,11 @@ export function clearPaintTextureFromMesh(
     if (mat.color) mat.color.set(baseColorHex);
     delete mat.userData.paintCanvasTex;
     delete mat.userData.opaqueTexture;
+    configureScaleAdaptiveTriplanarShader(
+      mat,
+      Boolean(tex?.userData?.isProceduralPreset || mat.bumpMap?.userData?.isProceduralBumpPreset),
+      1.2
+    );
     mat.needsUpdate = true;
   }
 }

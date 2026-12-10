@@ -44,6 +44,7 @@ export interface StudioMaterialConfig {
   uvOffsetY?: number;
   uvRotationDeg?: number;
   bumpScale?: number;
+  uvAutoScale?: boolean;
 }
 
 export type ProceduralTextureId =
@@ -422,6 +423,8 @@ export type EditSubMode = 'vertex' | 'edge' | 'face';
 export type PolyDrawOutputMode = 'tube' | 'wall' | 'polygon' | 'lathe';
 
 export type TransformMode = 'translate' | 'rotate' | 'scale';
+
+export type TransformSpace = 'world' | 'local';
 
 export type SculptBrushMode = 'inflate' | 'carve' | 'flatten' | 'smooth';
 
