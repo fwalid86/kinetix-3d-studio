@@ -19,6 +19,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['R'], label: 'Mode putar (Rotate)' },
       { keys: ['S'], label: 'Mode skala (Scale, mode Orbit)' },
       { keys: ['L'], label: 'Ganti sumbu Global / Lokal Objek' },
+      { keys: ['Shift', 'G'], label: 'Pindahkan objek terpilih ke 3D Cursor' },
       { keys: ['Ctrl', 'D'], label: 'Duplikat objek terpilih' },
       { keys: ['Ctrl', 'A'], label: 'Pilih semua objek' },
       { keys: ['Ctrl', 'G'], label: 'Grup objek terpilih' },

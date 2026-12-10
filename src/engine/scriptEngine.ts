@@ -1555,7 +1555,15 @@ export function executeStudioScript(
       .filter((n) => !toRemove.has(n.id))
       .map((n) =>
         n.lookAtTargetId && toRemove.has(n.lookAtTargetId)
-          ? { ...n, lookAtTargetId: undefined }
+          ? {
+              ...n,
+              lookAtTargetId: undefined,
+              lookAtSurfaceMode: undefined,
+              lookAtTargetLocalPoint: undefined,
+              lookAtTargetMeshPath: undefined,
+              lookAtOrbitEnabled: undefined,
+              lookAtOrbitLocalOffset: undefined,
+            }
           : n
       );
     workingSelected = workingSelected.filter((sid) => !toRemove.has(sid));
@@ -2497,6 +2505,11 @@ export function executeStudioScript(
         const node = workingNodes.find((n) => n.id === id);
         if (!node || tid === id) return handle;
         node.lookAtTargetId = tid ?? undefined;
+        node.lookAtSurfaceMode = undefined;
+        node.lookAtTargetLocalPoint = undefined;
+        node.lookAtTargetMeshPath = undefined;
+        node.lookAtOrbitEnabled = undefined;
+        node.lookAtOrbitLocalOffset = undefined;
         return handle;
       },
       autoAlignFacingToPath(forwardAxis?: ForwardAxisId) {
@@ -3693,6 +3706,12 @@ export function executeStudioScript(
           orig.lookAtTargetId && idMap.has(orig.lookAtTargetId)
             ? idMap.get(orig.lookAtTargetId)
             : orig.lookAtTargetId,
+        lookAtTargetLocalPoint: orig.lookAtTargetLocalPoint
+          ? ([...orig.lookAtTargetLocalPoint] as Vec3Tuple)
+          : undefined,
+        lookAtTargetMeshPath: orig.lookAtTargetMeshPath
+          ? [...orig.lookAtTargetMeshPath]
+          : undefined,
         name: isRoot ? newName?.trim() || `${orig.name} (Salinan)` : orig.name,
         position: nextPos,
         rotation: [...orig.rotation],
@@ -5548,7 +5567,19 @@ export function executeStudioScript(
       removedCount += 1;
       workingNodes = workingNodes
         .filter((n) => n.id !== groupNode.id)
-        .map((n) => (n.lookAtTargetId === groupNode.id ? { ...n, lookAtTargetId: undefined } : n));
+        .map((n) =>
+          n.lookAtTargetId === groupNode.id
+            ? {
+                ...n,
+                lookAtTargetId: undefined,
+                lookAtSurfaceMode: undefined,
+                lookAtTargetLocalPoint: undefined,
+                lookAtTargetMeshPath: undefined,
+                lookAtOrbitEnabled: undefined,
+                lookAtOrbitLocalOffset: undefined,
+              }
+            : n
+        );
       workingSelected = children.map((c) => c.id);
       return releasedHandles;
     },

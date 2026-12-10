@@ -24,7 +24,10 @@ import {
   Film,
   User,
   Scissors,
+  LocateFixed,
+  ArrowDownToLine,
 } from 'lucide-react';
+import { CursorSnapAlignMode } from '../engine/spatialPlacement';
 import {
   CharacterActionId,
   EditSubMode,
@@ -125,6 +128,11 @@ interface InspectorSidebarProps {
   cursor3D: Vec3Tuple;
   onSetNodeParent: (childId: string, parentId: string | null) => void;
   onShiftPivot: (nodeId: string, mode: 'cursor3d' | 'top' | 'center' | 'bottom') => void;
+  onSnapSelectionToCursor?: (alignMode?: CursorSnapAlignMode) => void;
+  pickLookAtSurfaceMode?: boolean;
+  onTogglePickLookAtSurface?: () => void;
+  onSnapLookAtToCursor3D?: (nodeId: string) => void;
+  onClearLookAtSurfacePoint?: (nodeId: string) => void;
   onUngroupNode?: (groupId: string) => void;
   onOpenUvEditor?: () => void;
   uvEditorOpen?: boolean;
@@ -298,6 +306,11 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   cursor3D,
   onSetNodeParent,
   onShiftPivot,
+  onSnapSelectionToCursor,
+  pickLookAtSurfaceMode = false,
+  onTogglePickLookAtSurface,
+  onSnapLookAtToCursor3D,
+  onClearLookAtSurfacePoint,
   onUngroupNode,
   onOpenUvEditor,
   uvEditorOpen,
@@ -525,6 +538,39 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                       </div>
                     </div>
                   ))}
+
+                  {onSnapSelectionToCursor && (
+                    <div className="pt-2 border-t border-white/10 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span>Pindahkan ke Titik Kursor</span>
+                        <span className="font-mono tabular-nums text-rose-300">
+                          ({cursor3D[0]}, {cursor3D[1]}, {cursor3D[2]})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onSnapSelectionToCursor('origin')}
+                          title="Pindahkan objek terpilih ke koordinat 3D Cursor saat ini (Shift+G)"
+                          className="flex-1 py-1.5 px-2 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                        >
+                          <LocateFixed className="w-3.5 h-3.5 shrink-0" />
+                          <span>Pindah ke Kursor</span>
+                        </button>
+                        {selectedNode.kind !== 'light' && selectedNode.kind !== 'camera' && (
+                          <button
+                            type="button"
+                            onClick={() => onSnapSelectionToCursor('bottom')}
+                            title="Letakkan alas (bagian bawah) objek tepat di atas 3D Cursor"
+                            className="py-1.5 px-2.5 rounded bg-[#0d1017] hover:bg-white/10 border border-white/10 text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
+                          >
+                            <ArrowDownToLine className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                            <span>Alas</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {(selectedNode.assetKey === 'realistic_human' || selectedNode.autoRigHumanoid) && (
@@ -1429,6 +1475,14 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                           onChange={(e) =>
                             onUpdateNodeMeta(selectedNode.id, {
                               lookAtTargetId: e.target.value || undefined,
+                              lookAtSurfaceMode:
+                                e.target.value && selectedNode.lookAtSurfaceMode === 'facing_surface'
+                                  ? 'facing_surface'
+                                  : undefined,
+                              lookAtTargetLocalPoint: undefined,
+                              lookAtTargetMeshPath: undefined,
+                              lookAtOrbitEnabled: undefined,
+                              lookAtOrbitLocalOffset: undefined,
                             })
                           }
                           className="w-full px-2 py-1.5 rounded bg-[#0d1017] border border-white/10 text-[11px] text-slate-100 focus:outline-none focus:border-amber-400"
@@ -1441,11 +1495,162 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                           ))}
                         </select>
                       </label>
-                      {selectedNode.lookAtTargetId && (
-                        <div className="text-[10px] text-amber-200/80 leading-relaxed">
-                          Sumbu depan (+Z) objek terus menoleh mengikuti posisi target saat animasi atau saat target digeser.
+                      {selectedNode.lookAtTargetId && (() => {
+                        const activeMode =
+                          selectedNode.lookAtSurfaceMode ??
+                          (selectedNode.lookAtTargetLocalPoint ? 'surface_point' : 'center');
+                        return (
+                          <div className="space-y-2">
+                            <div className="space-y-1.5">
+                              <div className="text-[10px] text-slate-400">Mode Bidikan Permukaan</div>
+                              <div className="grid grid-cols-3 gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateNodeMeta(selectedNode.id, {
+                                      lookAtSurfaceMode: 'facing_surface',
+                                    })
+                                  }
+                                  className={`py-1 px-1.5 rounded border text-[10px] font-medium whitespace-nowrap transition-colors ${
+                                    activeMode === 'facing_surface'
+                                      ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                                      : 'bg-[#0d1017] hover:bg-white/10 border-white/10 text-slate-300'
+                                  }`}
+                                >
+                                  Sisi Menghadap
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (selectedNode.lookAtTargetLocalPoint) {
+                                      onUpdateNodeMeta(selectedNode.id, {
+                                        lookAtSurfaceMode: 'surface_point',
+                                      });
+                                    } else {
+                                      onTogglePickLookAtSurface?.();
+                                    }
+                                  }}
+                                  className={`py-1 px-1.5 rounded border text-[10px] font-medium whitespace-nowrap transition-colors ${
+                                    activeMode === 'surface_point'
+                                      ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                                      : 'bg-[#0d1017] hover:bg-white/10 border-white/10 text-slate-300'
+                                  }`}
+                                >
+                                  Titik Dikunci
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onClearLookAtSurfacePoint
+                                      ? onClearLookAtSurfacePoint(selectedNode.id)
+                                      : onUpdateNodeMeta(selectedNode.id, {
+                                          lookAtSurfaceMode: 'center',
+                                          lookAtTargetLocalPoint: undefined,
+                                          lookAtTargetMeshPath: undefined,
+                                        })
+                                  }
+                                  className={`py-1 px-1.5 rounded border text-[10px] font-medium whitespace-nowrap transition-colors ${
+                                    activeMode === 'center'
+                                      ? 'bg-amber-500/20 border-amber-400/60 text-amber-100'
+                                      : 'bg-[#0d1017] hover:bg-white/10 border-white/10 text-slate-300'
+                                  }`}
+                                >
+                                  Pusat Objek
+                                </button>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateNodeMeta(selectedNode.id, {
+                                  lookAtOrbitEnabled: !selectedNode.lookAtOrbitEnabled,
+                                })
+                              }
+                              className={`w-full py-1.5 px-2.5 rounded border text-[10px] font-medium flex items-center justify-between gap-2 transition-colors ${
+                                selectedNode.lookAtOrbitEnabled
+                                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                                  : 'bg-[#0d1017] hover:bg-white/10 border-white/10 text-slate-300'
+                              }`}
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <RotateCcw className="w-3 h-3 shrink-0" />
+                                <span>Ikut Berevolusi (Orbit Target)</span>
+                              </span>
+                              <span className="font-mono text-[10px]">
+                                {selectedNode.lookAtOrbitEnabled ? 'AKTIF' : 'OFF'}
+                              </span>
+                            </button>
+                            {selectedNode.lookAtOrbitEnabled && (
+                              <p className="text-[10px] text-cyan-200/85 leading-relaxed">
+                                Saat target berputar, objek ini ikut berevolusi mengelilinginya (seperti bulan) sehingga posisi & tatapan tetap berhadapan.
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      {onTogglePickLookAtSurface && (
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            disabled={validTargets.length === 0}
+                            onClick={onTogglePickLookAtSurface}
+                            className={`flex-1 min-w-[130px] py-1.5 px-2 rounded border text-[10px] font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                              pickLookAtSurfaceMode
+                                ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                                : 'bg-[#0d1017] hover:bg-white/10 border-cyan-500/35 text-cyan-200'
+                            }`}
+                          >
+                            <LocateFixed className="w-3 h-3 shrink-0" />
+                            <span>
+                              {pickLookAtSurfaceMode ? 'Klik Permukaan Target...' : 'Pilih Titik di Permukaan'}
+                            </span>
+                          </button>
+                          {selectedNode.lookAtTargetId && onSnapLookAtToCursor3D && (
+                            <button
+                              type="button"
+                              onClick={() => onSnapLookAtToCursor3D(selectedNode.id)}
+                              className="py-1.5 px-2 rounded bg-[#0d1017] hover:bg-white/10 border border-white/15 text-[10px] text-slate-200 font-medium whitespace-nowrap transition-colors"
+                            >
+                              Gunakan 3D Cursor
+                            </button>
+                          )}
                         </div>
                       )}
+                      {selectedNode.lookAtTargetId && (() => {
+                        const activeMode =
+                          selectedNode.lookAtSurfaceMode ??
+                          (selectedNode.lookAtTargetLocalPoint ? 'surface_point' : 'center');
+                        return (
+                          <div className="space-y-1.5 text-[10px] text-amber-200/80 leading-relaxed">
+                            {activeMode === 'facing_surface' ? (
+                              <div className="text-cyan-200/90">
+                                Terus menatap permukaan sisi terdekat target yang menghadap objek ini saat target berputar.
+                              </div>
+                            ) : activeMode === 'surface_point' && selectedNode.lookAtTargetLocalPoint ? (
+                              <div className="flex items-center justify-between gap-2 text-cyan-200/90">
+                                <span className="font-mono truncate">
+                                  Titik Terkunci: ({selectedNode.lookAtTargetLocalPoint[0].toFixed(2)},{' '}
+                                  {selectedNode.lookAtTargetLocalPoint[1].toFixed(2)},{' '}
+                                  {selectedNode.lookAtTargetLocalPoint[2].toFixed(2)})
+                                </span>
+                                {onClearLookAtSurfacePoint && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onClearLookAtSurfacePoint(selectedNode.id)}
+                                    className="text-[10px] text-slate-300 hover:text-white underline whitespace-nowrap shrink-0"
+                                  >
+                                    Reset ke Pusat
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="text-slate-400">
+                                Mode: Pusat Geometri Target · bebas geser pivot objek target
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })()}

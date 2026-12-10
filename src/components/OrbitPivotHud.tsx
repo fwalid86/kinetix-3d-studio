@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
   Box,
   ChevronDown,
   Crosshair,
@@ -11,6 +12,7 @@ import {
   Target,
 } from 'lucide-react';
 import { OrbitPivotMode, StudioMode, Vec3Tuple } from '../types/studio';
+import { CursorSnapAlignMode } from '../engine/spatialPlacement';
 
 interface OrbitPivotHudProps {
   orbitPivotMode: OrbitPivotMode;
@@ -27,6 +29,8 @@ interface OrbitPivotHudProps {
   onFocusSelection: () => void;
   onFocusCursor: () => void;
   onSnapCursorToSelection: () => void;
+  onSnapSelectionToCursor?: (alignMode?: CursorSnapAlignMode) => void;
+  onSetCursor3D?: (pos: Vec3Tuple) => void;
   onResetCursorAndOrbit: () => void;
 }
 
@@ -77,6 +81,8 @@ export const OrbitPivotHud: React.FC<OrbitPivotHudProps> = ({
   onFocusSelection,
   onFocusCursor,
   onSnapCursorToSelection,
+  onSnapSelectionToCursor,
+  onSetCursor3D,
   onResetCursorAndOrbit,
 }) => {
   const [expanded, setExpanded] = useState(false);
@@ -106,6 +112,19 @@ export const OrbitPivotHud: React.FC<OrbitPivotHudProps> = ({
     const next: Vec3Tuple = [...orbitTarget];
     next[axis] = Number(clamped.toFixed(2));
     onSetCustomOrbitTarget(next);
+  };
+
+  const handleCursorAxisChange = (axis: 0 | 1 | 2, raw: string) => {
+    if (!onSetCursor3D) return;
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return;
+    const clamped =
+      axis === 1
+        ? Math.max(-5, Math.min(50, num))
+        : Math.max(-72, Math.min(72, num));
+    const next: Vec3Tuple = [...cursor3D];
+    next[axis] = Number(clamped.toFixed(2));
+    onSetCursor3D(next);
   };
 
   return (
@@ -291,37 +310,96 @@ export const OrbitPivotHud: React.FC<OrbitPivotHudProps> = ({
                 onClick={() => {
                   onSnapCursorToSelection();
                 }}
-                className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[10px] font-medium text-slate-100 disabled:opacity-35 disabled:pointer-events-none transition-colors"
-                title="Pindahkan 3D Cursor ke pusat objek / elemen terpilih (seperti Shift+S di Blender)"
+                className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[10px] font-medium text-slate-100 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap"
+                title="Pindahkan 3D Cursor ke pusat objek / elemen terpilih"
               >
-                <Box className="w-3 h-3 text-sky-300" />
+                <Box className="w-3 h-3 text-sky-300 shrink-0" />
                 <span>Kursor → Objek</span>
               </button>
+              {onSnapSelectionToCursor && (
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => {
+                    onSnapSelectionToCursor('origin');
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-[10px] font-semibold text-amber-200 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap"
+                  title="Pindahkan objek terpilih ke titik 3D Cursor (Shift+G)"
+                >
+                  <LocateFixed className="w-3 h-3 text-amber-300 shrink-0" />
+                  <span>Objek → Kursor</span>
+                </button>
+              )}
+              {onSnapSelectionToCursor && (
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => {
+                    onSnapSelectionToCursor('bottom');
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[10px] font-medium text-slate-100 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap"
+                  title="Letakkan bagian bawah (alas) objek terpilih tepat di atas 3D Cursor"
+                >
+                  <ArrowDownToLine className="w-3 h-3 text-emerald-300 shrink-0" />
+                  <span>Alas → Kursor</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   onResetCursorAndOrbit();
                 }}
-                className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[10px] font-medium text-slate-100 transition-colors"
+                className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[10px] font-medium text-slate-100 transition-colors whitespace-nowrap"
                 title="Reset 3D Cursor & pusat orbit ke (0, 0, 0) (Shift+C)"
               >
-                <RotateCcw className="w-3 h-3 text-emerald-300" />
+                <RotateCcw className="w-3 h-3 text-emerald-300 shrink-0" />
                 <span>Reset Origin</span>
               </button>
             </div>
           </div>
 
-          <div className="pt-1.5 border-t border-white/10 space-y-1 text-[10px] text-slate-400">
-            <div className="flex items-center justify-between font-mono">
-              <span className="text-rose-300">3D Cursor:</span>
-              <span className="tabular-nums text-slate-300">
-                ({cursor3D[0]}, {cursor3D[1]}, {cursor3D[2]})
-              </span>
+          <div className="pt-1.5 border-t border-white/10 space-y-1.5 text-[10px] text-slate-400">
+            <div className="flex items-center justify-between">
+              <span className="text-rose-300 font-medium">Posisi 3D Cursor (XYZ)</span>
+              <span className="font-mono text-slate-500">meter</span>
             </div>
+            {onSetCursor3D ? (
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                  <label
+                    key={`cursor-${axis}`}
+                    className="flex items-center gap-1 px-1.5 py-1 rounded bg-[#0b0e14] border border-white/10 focus-within:border-rose-400"
+                  >
+                    <span
+                      className={`text-[10px] font-bold ${
+                        idx === 0
+                          ? 'text-rose-400'
+                          : idx === 1
+                          ? 'text-emerald-400'
+                          : 'text-sky-400'
+                      }`}
+                    >
+                      {axis}
+                    </span>
+                    <input
+                      type="number"
+                      step={0.25}
+                      value={cursor3D[idx]}
+                      onChange={(e) => handleCursorAxisChange(idx as 0 | 1 | 2, e.target.value)}
+                      className="w-full bg-transparent text-[11px] font-mono tabular-nums text-slate-100 focus:outline-none"
+                    />
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <div className="font-mono tabular-nums text-slate-300">
+                ({cursor3D[0]}, {cursor3D[1]}, {cursor3D[2]})
+              </div>
+            )}
             <div className="text-[9.5px] text-slate-500 leading-snug">
-              Shortcut: <span className="text-slate-300 font-mono">F / .</span> fokus objek ·{' '}
-              <span className="text-slate-300 font-mono">Shift+Klik Kanan</span> pindah kursor ·{' '}
-              <span className="text-slate-300 font-mono">Alt+Shift+Klik</span> set poros di permukaan ·{' '}
+              Shortcut: <span className="text-slate-300 font-mono">Shift+Klik Kanan</span> set kursor ·{' '}
+              <span className="text-slate-300 font-mono">Shift+G</span> pindah objek ke kursor ·{' '}
+              <span className="text-slate-300 font-mono">F / .</span> fokus objek ·{' '}
               <span className="text-slate-300 font-mono">Shift+C</span> reset ke (0,0,0)
             </div>
           </div>

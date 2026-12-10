@@ -717,6 +717,26 @@ function normalizeSerializedNodes(rawNodes: unknown, prefix = 'node'): Serialize
           easing: (typeof k.easing === 'string' ? k.easing : 'easeInOut') as SceneNodeMeta['keyframes'][number]['easing'],
         }));
 
+      const lookAtSurfaceMode =
+        rawMeta.lookAtSurfaceMode === 'center' ||
+        rawMeta.lookAtSurfaceMode === 'surface_point' ||
+        rawMeta.lookAtSurfaceMode === 'facing_surface'
+          ? rawMeta.lookAtSurfaceMode
+          : undefined;
+      const lookAtTargetLocalPoint = Array.isArray(rawMeta.lookAtTargetLocalPoint)
+        ? normalizeVec3(rawMeta.lookAtTargetLocalPoint, [0, 0, 0])
+        : undefined;
+      const lookAtTargetMeshPath = Array.isArray(rawMeta.lookAtTargetMeshPath)
+        ? rawMeta.lookAtTargetMeshPath
+            .map((v) => Math.trunc(Number(v)))
+            .filter((v) => Number.isFinite(v) && v >= 0)
+        : undefined;
+
+      const lookAtOrbitEnabled = rawMeta.lookAtOrbitEnabled === true ? true : undefined;
+      const lookAtOrbitLocalOffset = Array.isArray(rawMeta.lookAtOrbitLocalOffset)
+        ? normalizeVec3(rawMeta.lookAtOrbitLocalOffset, [0, 0, 2])
+        : undefined;
+
       const meta: SceneNodeMeta = {
         ...(rawMeta as unknown as SceneNodeMeta),
         id,
@@ -724,6 +744,11 @@ function normalizeSerializedNodes(rawNodes: unknown, prefix = 'node'): Serialize
         kind,
         assetKey,
         ...(hasProceduralGeo ? { hasCustomGeometry: true } : {}),
+        ...(lookAtSurfaceMode ? { lookAtSurfaceMode } : {}),
+        ...(lookAtTargetLocalPoint ? { lookAtTargetLocalPoint } : {}),
+        ...(lookAtTargetMeshPath ? { lookAtTargetMeshPath } : {}),
+        ...(lookAtOrbitEnabled ? { lookAtOrbitEnabled } : {}),
+        ...(lookAtOrbitLocalOffset ? { lookAtOrbitLocalOffset } : {}),
         visible: typeof rawMeta.visible === 'boolean' ? rawMeta.visible : true,
         locked: typeof rawMeta.locked === 'boolean' ? rawMeta.locked : false,
         position: normalizeVec3(rawMeta.position, [0, 0, 0]),

@@ -9,6 +9,8 @@ export type EasingType =
 
 export type Vec3Tuple = [number, number, number];
 
+export type LookAtSurfaceMode = 'center' | 'surface_point' | 'facing_surface';
+
 export interface Keyframe {
   id: string;
   time: number; // seconds
@@ -95,6 +97,11 @@ export interface SceneNodeMeta {
   parentSocket?: ObjectSocketId;
   pivotOffset?: Vec3Tuple;
   lookAtTargetId?: string;
+  lookAtSurfaceMode?: LookAtSurfaceMode;
+  lookAtTargetLocalPoint?: Vec3Tuple;
+  lookAtTargetMeshPath?: number[];
+  lookAtOrbitEnabled?: boolean;
+  lookAtOrbitLocalOffset?: Vec3Tuple;
   visible: boolean;
   locked: boolean;
   position: Vec3Tuple;

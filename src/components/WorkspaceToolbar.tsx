@@ -27,6 +27,7 @@ import {
   Layers,
   LayoutGrid,
   Lightbulb,
+  LocateFixed,
   Magnet,
   Maximize2,
   Minimize2,
@@ -83,6 +84,7 @@ import {
 import { MotionPresetId } from '../engine/animationEngine';
 import { UvProjectionMode } from '../engine/uvEditorEngine';
 import { GEOMETRY_NODES_PRESETS } from '../engine/geometryNodesEngine';
+import { CursorSnapAlignMode } from '../engine/spatialPlacement';
 
 interface ToolBtnDef {
   id: string;
@@ -139,6 +141,7 @@ export interface WorkspaceToolbarProps {
   onSpawnQuickAsset: (assetKey: string) => void;
   onDuplicateSelected: () => void;
   onFocusSelected: () => void;
+  onSnapSelectionToCursor?: (alignMode?: CursorSnapAlignMode) => void;
   onGroupSelected: () => void;
   onUngroupSelected?: () => void;
   canUngroup?: boolean;
@@ -280,6 +283,15 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             onClick: props.onTogglePlaceCursor,
           },
           {
+            id: 'exp_snap_cursor',
+            label: 'Objek → Kursor',
+            shortcut: '⇧G',
+            tooltip: 'Pindahkan objek terpilih ke titik 3D Cursor (Shift+G)',
+            icon: LocateFixed,
+            disabled: !hasAnySelection,
+            onClick: () => props.onSnapSelectionToCursor?.('origin'),
+          },
+          {
             id: 'exp_move',
             label: 'Move',
             shortcut: 'G',
@@ -419,6 +431,15 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             active: placeCursorMode,
             accent: 'bg-rose-500/25 border-rose-400 text-rose-200',
             onClick: props.onTogglePlaceCursor,
+          },
+          {
+            id: 'snap_to_cursor',
+            label: 'Objek → Kursor',
+            shortcut: '⇧G',
+            tooltip: 'Pindahkan objek terpilih ke titik 3D Cursor (Shift+G)',
+            icon: LocateFixed,
+            disabled: !hasAnySelection,
+            onClick: () => props.onSnapSelectionToCursor?.('origin'),
           },
           {
             id: 'move',
@@ -1151,6 +1172,15 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             accent: 'bg-sky-500/25 border-sky-400 text-sky-200',
             onClick: props.onToggleBoxSelectMode,
           },
+          {
+            id: 'an_snap_cursor',
+            label: 'Objek → Kursor',
+            shortcut: '⇧G',
+            tooltip: 'Pindahkan objek terpilih ke titik 3D Cursor (Shift+G)',
+            icon: LocateFixed,
+            disabled: !hasAnySelection,
+            onClick: () => props.onSnapSelectionToCursor?.('origin'),
+          },
           { divider: true, key: 'a0' },
           {
             id: 'an_play',
@@ -1775,13 +1805,25 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
             <button
               type="button"
               onClick={props.onTogglePlaceCursor}
-              title="Tempatkan 3D Cursor"
+              title="Tempatkan 3D Cursor (Shift+Klik Kanan)"
               className={`p-1 rounded transition-colors ${
                 placeCursorMode ? 'bg-rose-500 text-white' : 'text-rose-300 hover:bg-white/10'
               }`}
             >
               <Crosshair className="w-3.5 h-3.5" />
             </button>
+            {props.onSnapSelectionToCursor && (
+              <button
+                type="button"
+                disabled={!props.hasAnySelection}
+                onClick={() => props.onSnapSelectionToCursor?.('origin')}
+                title="Pindahkan objek terpilih ke titik 3D Cursor (Shift+G)"
+                className="flex items-center gap-1 px-2 py-0.5 rounded border border-white/10 bg-[#1a202e] hover:bg-amber-500/20 hover:border-amber-400/50 text-[10px] font-medium text-amber-200 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap"
+              >
+                <LocateFixed className="w-3 h-3 shrink-0" />
+                <span>Objek → Kursor</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={props.onToggleBoxSelectMode}

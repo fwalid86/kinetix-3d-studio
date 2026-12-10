@@ -7,6 +7,7 @@ import {
   Counter3DConfig,
   EnvironmentPreset,
   Keyframe,
+  LookAtSurfaceMode,
   SceneNodeMeta,
   ScreenPreviewId,
   SculptBrushMode,
@@ -44,6 +45,7 @@ export type SampleProjectId =
   | 'macro_watch_dolly'
   | 'mech_crane_flythrough'
   | 'rig_boneka_pengamat'
+  | 'demo_lookat_permukaan_2m'
   | 'rig_petani_mencangkul_sawah'
   | 'demo_pergantian_scene'
   | 'custom_project';
@@ -78,6 +80,11 @@ export interface SampleProjectItemSpec {
   refId?: string;
   parentRefId?: string;
   lookAtTargetRefId?: string;
+  lookAtSurfaceMode?: LookAtSurfaceMode;
+  lookAtTargetLocalPoint?: Vec3Tuple;
+  lookAtTargetMeshPath?: number[];
+  lookAtOrbitEnabled?: boolean;
+  lookAtOrbitLocalOffset?: Vec3Tuple;
   pivotOffset?: Vec3Tuple;
   assetKey: string;
   assetUrl?: string;
@@ -5512,6 +5519,139 @@ export const SAMPLE_PROJECTS: SampleProjectBlueprint[] = [
           { time: 4, position: [-1.15, 2.55, 6.1], cameraTarget: [0, 1.75, 0.5], cameraFov: 42, easing: 'easeInOut' },
           { time: 8, position: [1.1, 2.65, 6.4], cameraTarget: [0, 1.75, 0.5], cameraFov: 44, easing: 'easeInOut' },
         ],
+      },
+    ],
+  },
+  {
+    id: 'demo_lookat_permukaan_2m',
+    title: 'Demo Target Pandang Permukaan: 2 Kubus Jarak 2 m (Revolusi Bulan)',
+    subtitle:
+      'Dua kubus berjarak 2 meter saling berhadapan: saat Objek 1 berputar 360°, Objek 2 ikut berevolusi seperti bulan dan terus berotasi mempertahankan saling pandang ke permukaan Objek 1.',
+    duration: 8,
+    environment: 'studio_dark',
+    subtitles: [
+      {
+        startTime: 0.2,
+        endTime: 4.0,
+        text: 'Jarak 2 m: Objek 1 berputar 360° di porosnya, Objek 2 berevolusi mengelilingi Objek 1 seperti bulan agar sisi depan terus berhadapan.',
+      },
+      {
+        startTime: 4.0,
+        endTime: 7.8,
+        text: 'Coba jeda (Pause) lalu putar Objek 1 manual, atau klik Objek 2 untuk ubah Ikut Berevolusi (Orbit) & Mode Bidikan Permukaan.',
+      },
+    ],
+    items: [
+      {
+        refId: 'kubus_1',
+        pivotOffset: [0, 0.6, 0],
+        assetKey: 'box',
+        name: 'Objek 1 (Kubus Putar)',
+        kind: 'primitive',
+        position: [0, 0.6, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        materialOverride: {
+          color: '#2563eb',
+          roughness: 0.3,
+          metalness: 0.25,
+        },
+        keyframes: [
+          { time: 0, position: [0, 0.6, 0], rotation: [0, 0, 0], scale: [1, 1, 1], easing: 'linear' },
+          { time: 2, position: [0, 0.6, 0], rotation: [0, Math.PI * 0.5, 0], scale: [1, 1, 1], easing: 'linear' },
+          { time: 4, position: [0, 0.6, 0], rotation: [0, Math.PI, 0], scale: [1, 1, 1], easing: 'linear' },
+          { time: 6, position: [0, 0.6, 0], rotation: [0, Math.PI * 1.5, 0], scale: [1, 1, 1], easing: 'linear' },
+          { time: 8, position: [0, 0.6, 0], rotation: [0, Math.PI * 2, 0], scale: [1, 1, 1], easing: 'linear' },
+        ],
+      },
+      {
+        parentRefId: 'kubus_1',
+        pivotOffset: [0, 0.6, 0],
+        assetKey: 'box',
+        name: 'Sisi Depan Target (Objek 1)',
+        kind: 'primitive',
+        position: [0, 0, 0.59],
+        scale: [0.56, 0.56, 0.04],
+        materialOverride: {
+          color: '#f59e0b',
+          emissive: '#d97706',
+          emissiveIntensity: 0.45,
+          roughness: 0.22,
+          metalness: 0.2,
+        },
+        keyframes: [],
+      },
+      {
+        parentRefId: 'kubus_1',
+        pivotOffset: [0, 0.75, 0],
+        assetKey: 'sphere',
+        name: 'Penanda Titik Permukaan',
+        kind: 'primitive',
+        position: [0, 0, 0.615],
+        scale: [0.16, 0.16, 0.04],
+        materialOverride: {
+          color: '#ef4444',
+          emissive: '#ef4444',
+          emissiveIntensity: 1.4,
+          roughness: 0.18,
+          metalness: 0.1,
+        },
+        keyframes: [],
+      },
+      {
+        refId: 'kubus_2',
+        lookAtTargetRefId: 'kubus_1',
+        lookAtSurfaceMode: 'surface_point',
+        lookAtTargetLocalPoint: [0, 0, 0.615],
+        lookAtOrbitEnabled: true,
+        lookAtOrbitLocalOffset: [0, 0, 2],
+        pivotOffset: [0, 0.6, 0],
+        assetKey: 'box',
+        name: 'Objek 2 (Pengamat · Jarak 2 m)',
+        kind: 'primitive',
+        position: [0, 0.6, 2],
+        rotation: [0, Math.PI, 0],
+        scale: [1, 1, 1],
+        materialOverride: {
+          color: '#334155',
+          roughness: 0.32,
+          metalness: 0.45,
+        },
+        keyframes: [],
+      },
+      {
+        parentRefId: 'kubus_2',
+        pivotOffset: [0, 0.6, 0],
+        assetKey: 'box',
+        name: 'Visor Arah Pandang (Objek 2)',
+        kind: 'primitive',
+        position: [0, 0.08, 0.59],
+        scale: [0.64, 0.24, 0.05],
+        materialOverride: {
+          color: '#22d3ee',
+          emissive: '#06b6d4',
+          emissiveIntensity: 1.5,
+          roughness: 0.15,
+          metalness: 0.2,
+        },
+        keyframes: [],
+      },
+      {
+        assetKey: 'callout_3d',
+        name: 'Label Demo Jarak 2 m',
+        kind: 'shape2d',
+        position: [0, 2.2, 0],
+        scale: [0.58, 0.58, 0.58],
+        customCallout: {
+          title: 'REVOLUSI 2 m · SALING BERHADAPAN',
+          subtitle: 'Putar Objek 1 -> Objek 2 berevolusi seperti bulan menjaga tatapan',
+          accentColor: '#22d3ee',
+          bgColor: '#0f172a',
+          textColor: '#e2e8f0',
+          billboard: true,
+          pointerEnabled: false,
+        },
+        keyframes: [],
       },
     ],
   },

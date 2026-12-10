@@ -30,7 +30,6 @@ import {
 import { evaluateNodeAtTime, buildMotionPathLine } from '../engine/animationEngine';
 import { areFrameDimsEqual, isVec3Close } from '../engine/reactStateGuards';
 import { applyCharacterRigAnimation } from '../engine/characterAnimation';
-import { resolveObjectSocketGroup } from '../engine/spatialPlacement';
 import {
   DEFAULT_CALLOUT_CONFIG,
   DEFAULT_COUNTER_CONFIG,
@@ -47,8 +46,12 @@ import {
   getObjectLocalBounds,
 } from '../engine/realisticModels';
 import {
+  computeLookAtOrbitLocalOffset,
+  computeObjectDescendantPath,
   computeObjectLookAtWorldPoint,
-  orientObjectLookAt,
+  evaluateSceneLookAtConstraints,
+  resolveObjectSocketGroup,
+  worldPointToObjectLocalSurface,
 } from '../engine/spatialPlacement';
 import { updateRealisticTreeWind } from '../engine/realisticTree';
 import { isExplainerStoryPropId, updateExplainerDynamicRig } from '../engine/explainerDioramas';
@@ -125,6 +128,8 @@ export interface ViewportHandle {
   getObjectLocalBounds: (
     id: string
   ) => { min: Vec3Tuple; max: Vec3Tuple; center: Vec3Tuple } | null;
+  convertWorldPointToNodeLocal: (id: string, worldPoint: Vec3Tuple) => Vec3Tuple | null;
+  computeLookAtOrbitOffset: (nodeId: string, targetId: string) => Vec3Tuple | null;
   clearScene: () => void;
   getObject: (id: string) => THREE.Object3D | undefined;
   getObjectClips: (id: string) => THREE.AnimationClip[] | undefined;
@@ -214,6 +219,12 @@ interface ViewportCanvasProps {
   onOrbitPivotModeChange?: (mode: OrbitPivotMode) => void;
   onOrbitTargetChange?: (target: Vec3Tuple) => void;
   onPickOrbitPivotPoint?: (point: Vec3Tuple) => void;
+  pickLookAtSurfaceMode?: boolean;
+  onPickLookAtSurface?: (
+    targetNodeId: string,
+    localPoint: Vec3Tuple,
+    meshPath?: number[]
+  ) => void;
   onDirectorCameraMove?: (cameraNodeId: string, pos: Vec3Tuple, target: Vec3Tuple) => void;
   showSafeZone?: boolean;
   subtitles?: SubtitleCue[];
@@ -298,6 +309,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onOrbitPivotModeChange,
       onOrbitTargetChange,
       onPickOrbitPivotPoint,
+      pickLookAtSurfaceMode = false,
+      onPickLookAtSurface,
       onDirectorCameraMove,
       showSafeZone = false,
       subtitles = [],
@@ -349,6 +362,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       polyOverlayGroup: THREE.Group;
       cursor3DGroup: THREE.Group;
       orbitPivotGroup: THREE.Group;
+      lookAtHelperGroup: THREE.Group;
+      lookAtLine: THREE.Line;
+      lookAtPin: THREE.Group;
       selectionOverlayGroup: THREE.Group;
       vertexProxy: THREE.Object3D;
       multiProxy: THREE.Object3D;
@@ -446,6 +462,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onOrbitPivotModeChange,
       onOrbitTargetChange,
       onPickOrbitPivotPoint,
+      pickLookAtSurfaceMode,
+      onPickLookAtSurface,
       onDirectorCameraMove,
       audioClips,
       effectsConfig,
@@ -503,6 +521,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onOrbitPivotModeChange,
       onOrbitTargetChange,
       onPickOrbitPivotPoint,
+      pickLookAtSurfaceMode,
+      onPickLookAtSurface,
       onDirectorCameraMove,
       audioClips,
       effectsConfig,
@@ -1317,6 +1337,54 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       orbitPivotGroup.visible = false;
       scene.add(orbitPivotGroup);
 
+      // LookAt Surface Aim Line & Reticle Marker (studio helper only, excluded from exports)
+      const lookAtHelperGroup = new THREE.Group();
+      lookAtHelperGroup.name = 'LookAtSurfaceHelper';
+      lookAtHelperGroup.userData.isStudioHelper = true;
+      const lookAtLineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0, 0, 1),
+      ]);
+      const lookAtLine = new THREE.Line(
+        lookAtLineGeo,
+        new THREE.LineBasicMaterial({
+          color: '#22d3ee',
+          transparent: true,
+          opacity: 0.78,
+          depthTest: false,
+        })
+      );
+      lookAtLine.renderOrder = 945;
+      lookAtHelperGroup.add(lookAtLine);
+
+      const lookAtPin = new THREE.Group();
+      const lookAtRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.11, 0.16, 20),
+        new THREE.MeshBasicMaterial({
+          color: '#22d3ee',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.92,
+          depthTest: false,
+        })
+      );
+      lookAtRing.renderOrder = 946;
+      lookAtPin.add(lookAtRing);
+      const lookAtDot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.05, 10, 10),
+        new THREE.MeshBasicMaterial({
+          color: '#fbbf24',
+          transparent: true,
+          opacity: 0.96,
+          depthTest: false,
+        })
+      );
+      lookAtDot.renderOrder = 947;
+      lookAtPin.add(lookAtDot);
+      lookAtHelperGroup.add(lookAtPin);
+      lookAtHelperGroup.visible = false;
+      scene.add(lookAtHelperGroup);
+
       const selectionOverlayGroup = new THREE.Group();
       scene.add(selectionOverlayGroup);
 
@@ -1459,6 +1527,56 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               curEng.objectPivotAxes.visible = true;
             } else {
               curEng.objectPivotAxes.visible = false;
+            }
+            const selLookAtNode =
+              !curEng.isExporting &&
+              !isDirectorCam &&
+              pProps.studioMode === 'animate' &&
+              pProps.selectedId
+                ? pProps.nodes.find(
+                    (n) =>
+                      n.id === pProps.selectedId &&
+                      Boolean(n.lookAtTargetId) &&
+                      n.lookAtTargetId !== n.id
+                  ) ??
+                  pProps.nodes.find(
+                    (n) =>
+                      n.lookAtTargetId === pProps.selectedId &&
+                      n.id !== pProps.selectedId
+                  )
+                : undefined;
+            const selLookAtSrc = selLookAtNode ? curEng.objectMap.get(selLookAtNode.id) : undefined;
+            const selLookAtTgt =
+              selLookAtNode && selLookAtNode.lookAtTargetId
+                ? curEng.objectMap.get(selLookAtNode.lookAtTargetId)
+                : undefined;
+            if (selLookAtNode && selLookAtSrc && selLookAtTgt) {
+              curEng.userRoot.updateMatrixWorld(true);
+              selLookAtSrc.getWorldPosition(_vec3B);
+              computeObjectLookAtWorldPoint(
+                selLookAtTgt,
+                _vec3A,
+                selLookAtNode.lookAtTargetLocalPoint,
+                selLookAtNode.lookAtTargetMeshPath,
+                {
+                  surfaceMode: selLookAtNode.lookAtSurfaceMode,
+                  observerWorldPos: _vec3B,
+                }
+              );
+              const linePosAttr = curEng.lookAtLine.geometry.getAttribute(
+                'position'
+              ) as THREE.BufferAttribute;
+              linePosAttr.setXYZ(0, _vec3B.x, _vec3B.y, _vec3B.z);
+              linePosAttr.setXYZ(1, _vec3A.x, _vec3A.y, _vec3A.z);
+              linePosAttr.needsUpdate = true;
+              curEng.lookAtLine.geometry.computeBoundingSphere();
+              curEng.lookAtPin.position.copy(_vec3A);
+              curEng.lookAtPin.quaternion.copy(camera.quaternion);
+              const pinDist = camera.position.distanceTo(_vec3A);
+              curEng.lookAtPin.scale.setScalar(Math.max(0.24, Math.min(2.2, pinDist * 0.12)));
+              curEng.lookAtHelperGroup.visible = true;
+            } else {
+              curEng.lookAtHelperGroup.visible = false;
             }
             const pNodes = pProps.nodes;
             for (let i = 0; i < pNodes.length; i++) {
@@ -1831,17 +1949,13 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           const curNodes = propsRef.current.nodes;
           if (curNodes.some((n) => Boolean(n.lookAtTargetId))) {
             eng.userRoot.updateMatrixWorld(true);
-            curNodes.forEach((n) => {
-              if (!n.lookAtTargetId || n.lookAtTargetId === n.id) return;
-              const o = eng.objectMap.get(n.id);
-              const tObj = eng.objectMap.get(n.lookAtTargetId);
-              if (!o || !tObj) return;
-              computeObjectLookAtWorldPoint(tObj, _vec3A);
-              o.getWorldPosition(_vec3B);
-              if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
-              orientObjectLookAt(o, _vec3A, n.assetKey);
-              o.updateMatrixWorld(true);
-            });
+            evaluateSceneLookAtConstraints(
+              curNodes,
+              (id) => eng.objectMap.get(id),
+              {
+                skipOrbitIds: new Set(eng.multiDragStartObjects.map((it) => it.id)),
+              }
+            );
           }
           for (const child of eng.selectionOverlayGroup.children) {
             if (child instanceof THREE.BoxHelper) {
@@ -1902,17 +2016,18 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           const curNodes = propsRef.current.nodes;
           if (curNodes.some((n) => Boolean(n.lookAtTargetId))) {
             eng.userRoot.updateMatrixWorld(true);
-            curNodes.forEach((n) => {
-              if (!n.lookAtTargetId || n.lookAtTargetId === n.id) return;
-              const o = eng.objectMap.get(n.id);
-              const tObj = eng.objectMap.get(n.lookAtTargetId);
-              if (!o || !tObj) return;
-              computeObjectLookAtWorldPoint(tObj, _vec3A);
-              o.getWorldPosition(_vec3B);
-              if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
-              orientObjectLookAt(o, _vec3A, n.assetKey);
-              o.updateMatrixWorld(true);
-            });
+            const draggedNodeId =
+              transformControls.dragging &&
+              typeof transformControls.object?.userData?.nodeId === 'string'
+                ? (transformControls.object.userData.nodeId as string)
+                : undefined;
+            evaluateSceneLookAtConstraints(
+              curNodes,
+              (id) => eng.objectMap.get(id),
+              {
+                skipOrbitIds: draggedNodeId ? new Set([draggedNodeId]) : undefined,
+              }
+            );
           }
           for (const child of eng.selectionOverlayGroup.children) {
             if (child instanceof THREE.BoxHelper) {
@@ -2416,14 +2531,21 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         const isOrbitPivotClick =
           p.cameraViewMode === 'orbit' &&
           ((p.placeOrbitPivotMode && ev.button === 0) || (ev.altKey && ev.shiftKey && ev.button === 0));
-        if (isCursorClick || isOrbitPivotClick) {
+        const isPickLookAtSurfaceClick = Boolean(p.pickLookAtSurfaceMode && ev.button === 0);
+        if (isCursorClick || isOrbitPivotClick || isPickLookAtSurfaceClick) {
           cursorClickSuppressOrbitRef.current = true;
           controls.enabled = false;
           return;
         }
 
         if (ev.button !== 0) return;
-        if (p.texturePaintActive || p.placeCursorMode || p.placeOrbitPivotMode) return;
+        if (
+          p.texturePaintActive ||
+          p.placeCursorMode ||
+          p.placeOrbitPivotMode ||
+          p.pickLookAtSurfaceMode
+        )
+          return;
         if (p.studioMode !== 'animate' && p.studioMode !== 'model_edit') return;
 
         const wantsMarquee = Boolean(p.boxSelectMode) || (ev.shiftKey && !ev.altKey);
@@ -2557,6 +2679,40 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             notifyOrbitTarget([tx, ty, tz]);
             propsRef.current.onPickOrbitPivotPoint?.([tx, ty, tz]);
             eng.requestRender();
+          }
+          return;
+        }
+
+        // Pick specific surface point on target object for LookAt constraint
+        if (propsRef.current.pickLookAtSurfaceMode && ev.button === 0) {
+          const targets = Array.from(eng.objectMap.values());
+          const hits = raycaster
+            .intersectObjects(targets, true)
+            .filter((h) => isObjectEffectivelyVisible(h.object, eng.userRoot));
+          for (const hit of hits) {
+            let curr: THREE.Object3D | null = hit.object;
+            while (curr && !curr.userData.nodeId) {
+              curr = curr.parent;
+            }
+            const hitNodeId = curr?.userData.nodeId as string | undefined;
+            if (!hitNodeId || hitNodeId === propsRef.current.selectedId) continue;
+            const targetRoot = eng.objectMap.get(hitNodeId);
+            if (!targetRoot) continue;
+            const meshPath = computeObjectDescendantPath(targetRoot, hit.object);
+            const anchorObj = meshPath ? hit.object : targetRoot;
+            anchorObj.updateWorldMatrix(true, false);
+            const localVec = anchorObj.worldToLocal(hit.point.clone());
+            const localPt: Vec3Tuple = [
+              Number(localVec.x.toFixed(5)),
+              Number(localVec.y.toFixed(5)),
+              Number(localVec.z.toFixed(5)),
+            ];
+            propsRef.current.onPickLookAtSurface?.(
+              hitNodeId,
+              localPt,
+              meshPath && meshPath.length > 0 ? meshPath : undefined
+            );
+            return;
           }
           return;
         }
@@ -2741,6 +2897,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         polyOverlayGroup,
         cursor3DGroup,
         orbitPivotGroup,
+        lookAtHelperGroup,
+        lookAtLine,
+        lookAtPin,
         selectionOverlayGroup,
         vertexProxy,
         multiProxy,
@@ -3149,6 +3308,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         Boolean(boxSelectMode) &&
         !placeCursorMode &&
         !placeOrbitPivotMode &&
+        !pickLookAtSurfaceMode &&
         !texturePaintActive &&
         (studioMode === 'animate' || studioMode === 'model_edit');
       eng.controls.mouseButtons.LEFT = allowBoxLeftDrag
@@ -3157,7 +3317,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       if (!allowBoxLeftDrag) {
         setMarqueeUi(null);
       }
-    }, [boxSelectMode, placeCursorMode, placeOrbitPivotMode, texturePaintActive, studioMode]);
+    }, [boxSelectMode, placeCursorMode, placeOrbitPivotMode, pickLookAtSurfaceMode, texturePaintActive, studioMode]);
 
     // Apply keyframe timeline evaluation at currentTime
     useEffect(() => {
@@ -3334,30 +3494,29 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         }
       });
 
-      // Pass 2: Evaluate LookAt constraints in world space after parent/child transforms & keyframes
+      // Pass 2: Evaluate LookAt orbit + orientation constraints in world space after parent/child transforms & keyframes
       eng.userRoot.updateMatrixWorld(true);
-      nodes.forEach((node) => {
-        if (!node.lookAtTargetId || node.lookAtTargetId === node.id) return;
-        const obj = eng.objectMap.get(node.id);
-        const targetObj = eng.objectMap.get(node.lookAtTargetId);
-        if (!obj || !targetObj) return;
-        computeObjectLookAtWorldPoint(targetObj, _vec3A);
-        obj.getWorldPosition(_vec3B);
-        if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
-        orientObjectLookAt(obj, _vec3A, node.assetKey);
-        obj.updateMatrixWorld(true);
-        if (
-          node.kind === 'camera' &&
-          isDirectorActive &&
-          activeCamState.eval &&
-          activeCamState.nodeId === node.id
-        ) {
-          activeCamState.eval.target = [
-            Number(_vec3A.x.toFixed(3)),
-            Number(_vec3A.y.toFixed(3)),
-            Number(_vec3A.z.toFixed(3)),
-          ];
-        }
+      const draggedOrbitNodeId =
+        eng.transformControls.dragging &&
+        typeof eng.transformControls.object?.userData?.nodeId === 'string'
+          ? (eng.transformControls.object.userData.nodeId as string)
+          : undefined;
+      evaluateSceneLookAtConstraints(nodes, (id) => eng.objectMap.get(id), {
+        skipOrbitIds: draggedOrbitNodeId ? new Set([draggedOrbitNodeId]) : undefined,
+        onOriented: (node, worldTarget) => {
+          if (
+            node.kind === 'camera' &&
+            isDirectorActive &&
+            activeCamState.eval &&
+            activeCamState.nodeId === node.id
+          ) {
+            activeCamState.eval.target = [
+              Number(worldTarget.x.toFixed(3)),
+              Number(worldTarget.y.toFixed(3)),
+              Number(worldTarget.z.toFixed(3)),
+            ];
+          }
+        },
       });
 
       if (activeCamState.eval !== null && !isUserMovingDirectorRef.current) {
@@ -3392,6 +3551,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         });
       }
 
+      for (const child of eng.selectionOverlayGroup.children) {
+        if (child instanceof THREE.BoxHelper) {
+          child.update();
+        }
+      }
       eng.requestRender();
     }, [currentTime, nodes, selectedId, showMotionPath, cameraViewMode, studioMode, effectsConfig, audioClips, stagedPoseNodeIds, stagedMaterialNodeIds, isPlaying]);
 
@@ -3886,6 +4050,28 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         if (!obj) return null;
         return getObjectLocalBounds(obj);
       },
+      convertWorldPointToNodeLocal: (id, worldPoint) => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const obj = eng.objectMap.get(id);
+        if (!obj) return null;
+        eng.userRoot.updateMatrixWorld(true);
+        const local = worldPointToObjectLocalSurface(obj, worldPoint);
+        return [
+          Number(local[0].toFixed(5)),
+          Number(local[1].toFixed(5)),
+          Number(local[2].toFixed(5)),
+        ];
+      },
+      computeLookAtOrbitOffset: (nodeId, targetId) => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const obj = eng.objectMap.get(nodeId);
+        const targetObj = eng.objectMap.get(targetId);
+        if (!obj || !targetObj) return null;
+        eng.userRoot.updateMatrixWorld(true);
+        return computeLookAtOrbitLocalOffset(obj, targetObj);
+      },
       clearScene: () => {
         const eng = engineRef.current;
         if (!eng) return;
@@ -4280,11 +4466,13 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         const prevTc = eng.transformControls.getHelper().visible;
         const prevCur = eng.cursor3DGroup.visible;
         const prevPivot = eng.orbitPivotGroup.visible;
+        const prevLookAt = eng.lookAtHelperGroup.visible;
         const prevSel = eng.selectionOverlayGroup.visible;
         const prevObjAxes = eng.objectPivotAxes.visible;
         eng.transformControls.getHelper().visible = false;
         eng.cursor3DGroup.visible = false;
         eng.orbitPivotGroup.visible = false;
+        eng.lookAtHelperGroup.visible = false;
         eng.selectionOverlayGroup.visible = false;
         eng.objectPivotAxes.visible = false;
         eng.renderer.render(eng.scene, eng.camera);
@@ -4335,6 +4523,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.transformControls.getHelper().visible = prevTc;
         eng.cursor3DGroup.visible = prevCur;
         eng.orbitPivotGroup.visible = prevPivot;
+        eng.lookAtHelperGroup.visible = prevLookAt;
         eng.selectionOverlayGroup.visible = prevSel;
         eng.objectPivotAxes.visible = prevObjAxes;
         eng.requestRender();
@@ -4395,11 +4584,13 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         const prevTc = eng.transformControls.getHelper().visible;
         const prevCur = eng.cursor3DGroup.visible;
         const prevPivot = eng.orbitPivotGroup.visible;
+        const prevLookAt = eng.lookAtHelperGroup.visible;
         const prevSel = eng.selectionOverlayGroup.visible;
         const prevObjAxes = eng.objectPivotAxes.visible;
         eng.transformControls.getHelper().visible = false;
         eng.cursor3DGroup.visible = false;
         eng.orbitPivotGroup.visible = false;
+        eng.lookAtHelperGroup.visible = false;
         eng.selectionOverlayGroup.visible = false;
         eng.objectPivotAxes.visible = false;
 
@@ -4410,6 +4601,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.transformControls.getHelper().visible = prevTc;
         eng.cursor3DGroup.visible = prevCur;
         eng.orbitPivotGroup.visible = prevPivot;
+        eng.lookAtHelperGroup.visible = prevLookAt;
         eng.selectionOverlayGroup.visible = prevSel;
         eng.objectPivotAxes.visible = prevObjAxes;
         eng.renderer.render(eng.scene, eng.camera);
@@ -4421,11 +4613,13 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         const prevTc = eng.transformControls.getHelper().visible;
         const prevCur = eng.cursor3DGroup.visible;
         const prevPivot = eng.orbitPivotGroup.visible;
+        const prevLookAt = eng.lookAtHelperGroup.visible;
         const prevSel = eng.selectionOverlayGroup.visible;
         const prevObjAxes = eng.objectPivotAxes.visible;
         eng.transformControls.getHelper().visible = false;
         eng.cursor3DGroup.visible = false;
         eng.orbitPivotGroup.visible = false;
+        eng.lookAtHelperGroup.visible = false;
         eng.selectionOverlayGroup.visible = false;
         eng.objectPivotAxes.visible = false;
         eng.renderer.render(eng.scene, eng.camera);
@@ -4475,6 +4669,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           eng.transformControls.getHelper().visible = prevTc;
           eng.cursor3DGroup.visible = prevCur;
           eng.orbitPivotGroup.visible = prevPivot;
+          eng.lookAtHelperGroup.visible = prevLookAt;
           eng.selectionOverlayGroup.visible = prevSel;
           eng.objectPivotAxes.visible = prevObjAxes;
           eng.requestRender();
@@ -4556,6 +4751,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         const prevPathVis = eng.motionPathGroup.visible;
         const prevCurVis = eng.cursor3DGroup.visible;
         const prevPivotVis = eng.orbitPivotGroup.visible;
+        const prevLookAtVis = eng.lookAtHelperGroup.visible;
         const prevSelVis = eng.selectionOverlayGroup.visible;
         const prevObjAxesVis = eng.objectPivotAxes.visible;
 
@@ -4570,6 +4766,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               eng.motionPathGroup.visible = false;
               eng.cursor3DGroup.visible = false;
               eng.orbitPivotGroup.visible = false;
+              eng.lookAtHelperGroup.visible = false;
               eng.selectionOverlayGroup.visible = false;
               eng.objectPivotAxes.visible = false;
             }
@@ -4703,28 +4900,21 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             });
 
             eng.userRoot.updateMatrixWorld(true);
-            activeNodes.forEach((node) => {
-              if (!node.lookAtTargetId || node.lookAtTargetId === node.id) return;
-              const obj = eng.objectMap.get(node.id);
-              const targetObj = eng.objectMap.get(node.lookAtTargetId);
-              if (!obj || !targetObj) return;
-              computeObjectLookAtWorldPoint(targetObj, _vec3A);
-              obj.getWorldPosition(_vec3B);
-              if (_vec3A.distanceToSquared(_vec3B) < 1e-6) return;
-              orientObjectLookAt(obj, _vec3A, node.assetKey);
-              obj.updateMatrixWorld(true);
-              if (
-                node.kind === 'camera' &&
-                useDirector &&
-                exportCamState.eval &&
-                exportCamState.nodeId === node.id
-              ) {
-                exportCamState.eval.target = [
-                  Number(_vec3A.x.toFixed(3)),
-                  Number(_vec3A.y.toFixed(3)),
-                  Number(_vec3A.z.toFixed(3)),
-                ];
-              }
+            evaluateSceneLookAtConstraints(activeNodes, (id) => eng.objectMap.get(id), {
+              onOriented: (node, worldTarget) => {
+                if (
+                  node.kind === 'camera' &&
+                  useDirector &&
+                  exportCamState.eval &&
+                  exportCamState.nodeId === node.id
+                ) {
+                  exportCamState.eval.target = [
+                    Number(worldTarget.x.toFixed(3)),
+                    Number(worldTarget.y.toFixed(3)),
+                    Number(worldTarget.z.toFixed(3)),
+                  ];
+                }
+              },
             });
 
             if (exportCamState.eval !== null) {
@@ -4772,6 +4962,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             eng.motionPathGroup.visible = prevPathVis;
             eng.cursor3DGroup.visible = prevCurVis;
             eng.orbitPivotGroup.visible = prevPivotVis;
+            eng.lookAtHelperGroup.visible = prevLookAtVis;
             eng.selectionOverlayGroup.visible = prevSelVis;
             eng.objectPivotAxes.visible = prevObjAxesVis;
             eng.camera.aspect = prevSize.w / Math.max(1, prevSize.h);
@@ -4849,7 +5040,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         data-testid="viewport-canvas-stage"
         data-webgl-status={webglInitError ? 'error' : contextLost ? 'lost' : 'ready'}
         className={`relative flex-1 h-full flex items-center justify-center bg-[#0b0d12] overflow-hidden ${
-          placeCursorMode || placeOrbitPivotMode || texturePaintActive || boxSelectMode
+          placeCursorMode ||
+          placeOrbitPivotMode ||
+          pickLookAtSurfaceMode ||
+          texturePaintActive ||
+          boxSelectMode
             ? 'cursor-crosshair'
             : ''
         }`}

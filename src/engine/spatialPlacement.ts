@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Keyframe, SceneNodeMeta, Vec3Tuple } from '../types/studio';
+import { Keyframe, LookAtSurfaceMode, SceneNodeMeta, Vec3Tuple } from '../types/studio';
 import { AiRelativeRelation } from '../types/aiDirector';
 import { validateAndRepairMeshTopology } from './modelerGeometry';
 
@@ -351,14 +351,211 @@ const _aimBox = new THREE.Box3();
 const _aimMeshBox = new THREE.Box3();
 
 /**
- * Computes the world-space visual center of a target object for LookAt/camera framing
- * so tracking cameras aim at the middle of the character/object instead of its floor origin (Y=0).
- * Assumes world matrices under scene root are already up to date.
+ * Computes the child-index path from `root` down to `descendant`.
+ * Returns `[]` if `descendant === root`, or `undefined` if `root` is not an ancestor.
+ */
+export function computeObjectDescendantPath(
+  root: THREE.Object3D,
+  descendant: THREE.Object3D
+): number[] | undefined {
+  if (descendant === root) return [];
+  const reversed: number[] = [];
+  let cur: THREE.Object3D | null = descendant;
+  while (cur && cur !== root) {
+    const parent: THREE.Object3D | null = cur.parent;
+    if (!parent) return undefined;
+    const idx = parent.children.indexOf(cur);
+    if (idx < 0) return undefined;
+    reversed.push(idx);
+    cur = parent;
+  }
+  if (cur !== root) return undefined;
+  return reversed.reverse();
+}
+
+/**
+ * Resolves a descendant `THREE.Object3D` under `root` by child-index path.
+ * Falls back to `root` if any index in `path` is missing.
+ */
+export function resolveObjectDescendantByPath(
+  root: THREE.Object3D,
+  path?: number[]
+): THREE.Object3D {
+  if (!path || path.length === 0) return root;
+  let cur: THREE.Object3D = root;
+  for (let i = 0; i < path.length; i += 1) {
+    const idx = path[i];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= cur.children.length) {
+      return root;
+    }
+    cur = cur.children[idx];
+  }
+  return cur;
+}
+
+/**
+ * Converts a world-space point into the local coordinate space of `targetObj`
+ * (or its descendant at `meshPath`).
+ */
+export function worldPointToObjectLocalSurface(
+  targetObj: THREE.Object3D,
+  worldPoint: Vec3Tuple,
+  meshPath?: number[]
+): Vec3Tuple {
+  const anchorObj = resolveObjectDescendantByPath(targetObj, meshPath);
+  anchorObj.updateWorldMatrix(true, false);
+  const local = anchorObj.worldToLocal(
+    new THREE.Vector3(worldPoint[0], worldPoint[1], worldPoint[2])
+  );
+  return [local.x, local.y, local.z];
+}
+
+const _surfTri = new THREE.Triangle();
+const _surfClosest = new THREE.Vector3();
+const _surfBest = new THREE.Vector3();
+const _surfCenter = new THREE.Vector3();
+const _surfDir = new THREE.Vector3();
+const _surfLocalObs = new THREE.Vector3();
+const _surfLocalClamp = new THREE.Vector3();
+const _surfRaycaster = new THREE.Raycaster();
+
+/**
+ * Computes the nearest point on the visible outer surface of `targetObj` facing `observerWorldPos`.
+ * Uses exact world-space triangle closest-point for low/mid-poly meshes (cubes, primitives, props),
+ * and raycast + local bounding-box clamping fallback for high-poly models.
+ */
+export function computeClosestSurfaceWorldPoint(
+  targetObj: THREE.Object3D,
+  observerWorldPos: THREE.Vector3,
+  out: THREE.Vector3 = new THREE.Vector3()
+): THREE.Vector3 {
+  const meshes: THREE.Mesh[] = [];
+  let totalTris = 0;
+  _aimBox.makeEmpty();
+
+  traverseVisibleBoundsMeshes(targetObj, (m) => {
+    m.updateWorldMatrix(true, false);
+    const posAttr = m.geometry.getAttribute('position') as
+      | THREE.BufferAttribute
+      | THREE.InterleavedBufferAttribute
+      | undefined;
+    if (!posAttr || posAttr.count < 3) return;
+    meshes.push(m);
+    const idx = m.geometry.getIndex();
+    totalTris += idx ? Math.floor(idx.count / 3) : Math.floor(posAttr.count / 3);
+    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+    if (m.geometry.boundingBox) {
+      _aimMeshBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
+      if (!_aimMeshBox.isEmpty()) _aimBox.union(_aimMeshBox);
+    }
+  });
+
+  if (meshes.length === 0) {
+    return targetObj.getWorldPosition(out);
+  }
+
+  let bestDistSq = Infinity;
+  let found = false;
+
+  if (totalTris <= 2000) {
+    for (let mi = 0; mi < meshes.length; mi += 1) {
+      const m = meshes[mi];
+      const posAttr = m.geometry.getAttribute('position') as
+        | THREE.BufferAttribute
+        | THREE.InterleavedBufferAttribute;
+      const idx = m.geometry.getIndex();
+      const mat = m.matrixWorld;
+      const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(posAttr.count / 3);
+      for (let ti = 0; ti < triCount; ti += 1) {
+        const i0 = idx ? idx.getX(ti * 3) : ti * 3;
+        const i1 = idx ? idx.getX(ti * 3 + 1) : ti * 3 + 1;
+        const i2 = idx ? idx.getX(ti * 3 + 2) : ti * 3 + 2;
+        _surfTri.a.fromBufferAttribute(posAttr, i0).applyMatrix4(mat);
+        _surfTri.b.fromBufferAttribute(posAttr, i1).applyMatrix4(mat);
+        _surfTri.c.fromBufferAttribute(posAttr, i2).applyMatrix4(mat);
+        _surfTri.closestPointToPoint(observerWorldPos, _surfClosest);
+        const dSq = _surfClosest.distanceToSquared(observerWorldPos);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          _surfBest.copy(_surfClosest);
+          found = true;
+        }
+      }
+    }
+    if (found) {
+      return out.copy(_surfBest);
+    }
+  }
+
+  // High-poly fallback: raycast toward visual center, then local bounding-box clamp
+  if (!_aimBox.isEmpty()) {
+    _aimBox.getCenter(_surfCenter);
+    _surfDir.subVectors(_surfCenter, observerWorldPos);
+    if (_surfDir.lengthSq() > 1e-8) {
+      _surfDir.normalize();
+      _surfRaycaster.set(observerWorldPos, _surfDir);
+      const hits = _surfRaycaster.intersectObjects(meshes, false);
+      if (hits.length > 0) {
+        return out.copy(hits[0].point);
+      }
+    }
+  }
+
+  for (let mi = 0; mi < meshes.length; mi += 1) {
+    const m = meshes[mi];
+    if (!m.geometry.boundingBox) continue;
+    _surfLocalObs.copy(observerWorldPos);
+    m.worldToLocal(_surfLocalObs);
+    m.geometry.boundingBox.clampPoint(_surfLocalObs, _surfLocalClamp);
+    _surfLocalClamp.applyMatrix4(m.matrixWorld);
+    const dSq = _surfLocalClamp.distanceToSquared(observerWorldPos);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      _surfBest.copy(_surfLocalClamp);
+      found = true;
+    }
+  }
+
+  if (found) {
+    return out.copy(_surfBest);
+  }
+  return !_aimBox.isEmpty() ? _aimBox.getCenter(out) : targetObj.getWorldPosition(out);
+}
+
+/**
+ * Computes the world-space LookAt target point on `targetObj`.
+ * - `'facing_surface'`: tracks the nearest facing outer surface relative to `observerWorldPos`.
+ * - `'surface_point'` (or explicit `localSurfacePoint` when not `'center'`): tracks a pinned spot
+ *   on the target (or descendant at `meshPath`), independent of pivot shifts.
+ * - `'center'`: tracks the visual bounding-box center (also independent of pivot shifts).
  */
 export function computeObjectLookAtWorldPoint(
   targetObj: THREE.Object3D,
-  out: THREE.Vector3 = new THREE.Vector3()
+  out: THREE.Vector3 = new THREE.Vector3(),
+  localSurfacePoint?: Vec3Tuple,
+  meshPath?: number[],
+  options?: {
+    surfaceMode?: LookAtSurfaceMode;
+    observerWorldPos?: THREE.Vector3;
+  }
 ): THREE.Vector3 {
+  if (options?.surfaceMode === 'facing_surface' && options.observerWorldPos) {
+    return computeClosestSurfaceWorldPoint(targetObj, options.observerWorldPos, out);
+  }
+  if (
+    options?.surfaceMode !== 'center' &&
+    Array.isArray(localSurfacePoint) &&
+    localSurfacePoint.length >= 3 &&
+    Number.isFinite(localSurfacePoint[0]) &&
+    Number.isFinite(localSurfacePoint[1]) &&
+    Number.isFinite(localSurfacePoint[2])
+  ) {
+    const anchorObj = resolveObjectDescendantByPath(targetObj, meshPath);
+    anchorObj.updateWorldMatrix(true, false);
+    return out
+      .set(localSurfacePoint[0], localSurfacePoint[1], localSurfacePoint[2])
+      .applyMatrix4(anchorObj.matrixWorld);
+  }
   _aimBox.makeEmpty();
   let hasGeo = false;
   traverseVisibleBoundsMeshes(targetObj, (m) => {
@@ -388,6 +585,112 @@ export function orientObjectLookAt(
   obj.lookAt(targetWorld);
   if (assetKey === 'spot_light' || assetKey === 'directional_light') {
     obj.rotateX(-Math.PI / 2);
+  }
+}
+
+const _orbitObsPos = new THREE.Vector3();
+const _orbitTgtPos = new THREE.Vector3();
+const _orbitTgtQuat = new THREE.Quaternion();
+const _orbitTgtQuatInv = new THREE.Quaternion();
+const _orbitOffset = new THREE.Vector3();
+const _evalTargetA = new THREE.Vector3();
+const _evalPosB = new THREE.Vector3();
+
+/**
+ * Computes `observerObj`'s offset relative to `targetObj` in `targetObj`'s
+ * unscaled rotated world orientation frame, so orbiting stays at an exact circular radius
+ * even if `targetObj` is scaled non-uniformly.
+ */
+export function computeLookAtOrbitLocalOffset(
+  observerObj: THREE.Object3D,
+  targetObj: THREE.Object3D
+): Vec3Tuple {
+  observerObj.updateWorldMatrix(true, false);
+  targetObj.updateWorldMatrix(true, false);
+  observerObj.getWorldPosition(_orbitObsPos);
+  targetObj.getWorldPosition(_orbitTgtPos);
+  targetObj.getWorldQuaternion(_orbitTgtQuat);
+  _orbitTgtQuatInv.copy(_orbitTgtQuat).invert();
+  _orbitOffset.subVectors(_orbitObsPos, _orbitTgtPos).applyQuaternion(_orbitTgtQuatInv);
+  return [
+    Number(_orbitOffset.x.toFixed(5)),
+    Number(_orbitOffset.y.toFixed(5)),
+    Number(_orbitOffset.z.toFixed(5)),
+  ];
+}
+
+/**
+ * Moves `observerObj` in world space so it revolves with `targetObj`'s rotation
+ * at the given `localOffset` in `targetObj`'s unscaled orientation frame.
+ */
+export function applyLookAtOrbitPosition(
+  observerObj: THREE.Object3D,
+  targetObj: THREE.Object3D,
+  localOffset: Vec3Tuple
+): void {
+  targetObj.updateWorldMatrix(true, false);
+  targetObj.getWorldPosition(_orbitTgtPos);
+  targetObj.getWorldQuaternion(_orbitTgtQuat);
+  _orbitOffset
+    .set(localOffset[0], localOffset[1], localOffset[2])
+    .applyQuaternion(_orbitTgtQuat)
+    .add(_orbitTgtPos);
+  setObjectWorldPosition(observerObj, [_orbitOffset.x, _orbitOffset.y, _orbitOffset.z]);
+}
+
+/**
+ * Evaluates LookAt constraints in two passes:
+ * 1) Repositions any observers with `lookAtOrbitEnabled` so they revolve around their target.
+ * 2) Orients all LookAt observers toward their target surface/point/center.
+ */
+export function evaluateSceneLookAtConstraints(
+  nodes: SceneNodeMeta[],
+  resolveObject: (id: string) => THREE.Object3D | undefined,
+  options?: {
+    skipOrbitIds?: Set<string>;
+    onOriented?: (node: SceneNodeMeta, worldTarget: THREE.Vector3) => void;
+  }
+): void {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (
+      !n.lookAtTargetId ||
+      n.lookAtTargetId === n.id ||
+      !n.lookAtOrbitEnabled ||
+      !n.lookAtOrbitLocalOffset ||
+      n.parentId === n.lookAtTargetId ||
+      options?.skipOrbitIds?.has(n.id)
+    ) {
+      continue;
+    }
+    const o = resolveObject(n.id);
+    const tObj = resolveObject(n.lookAtTargetId);
+    if (!o || !tObj) continue;
+    applyLookAtOrbitPosition(o, tObj, n.lookAtOrbitLocalOffset);
+  }
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (!n.lookAtTargetId || n.lookAtTargetId === n.id) continue;
+    const o = resolveObject(n.id);
+    const tObj = resolveObject(n.lookAtTargetId);
+    if (!o || !tObj) continue;
+    o.updateWorldMatrix(true, false);
+    o.getWorldPosition(_evalPosB);
+    computeObjectLookAtWorldPoint(
+      tObj,
+      _evalTargetA,
+      n.lookAtTargetLocalPoint,
+      n.lookAtTargetMeshPath,
+      {
+        surfaceMode: n.lookAtSurfaceMode,
+        observerWorldPos: _evalPosB,
+      }
+    );
+    if (_evalTargetA.distanceToSquared(_evalPosB) < 1e-6) continue;
+    orientObjectLookAt(o, _evalTargetA, n.assetKey);
+    o.updateMatrixWorld(true);
+    options?.onOriented?.(n, _evalTargetA);
   }
 }
 
@@ -1753,6 +2056,144 @@ export function runSpatialIntegrityDiagnostics(
   }
 
   return issues.slice(0, 14);
+}
+
+export type CursorSnapAlignMode = 'origin' | 'bottom' | 'center';
+
+export interface CursorSnapInputItem {
+  id: string;
+  obj: THREE.Object3D;
+  meta: Pick<SceneNodeMeta, 'id' | 'parentId' | 'locked'>;
+}
+
+export interface CursorSnapMovedItem {
+  id: string;
+  position: Vec3Tuple;
+  rotation: Vec3Tuple;
+  scale: Vec3Tuple;
+}
+
+export interface CursorSnapResult {
+  moved: CursorSnapMovedItem[];
+  skippedLockedCount: number;
+}
+
+export function snapObjectsToWorldCursor(
+  selectedIds: string[],
+  allNodes: Array<Pick<SceneNodeMeta, 'id' | 'parentId' | 'locked'>>,
+  resolveObject: (id: string) => THREE.Object3D | undefined,
+  cursor3D: Vec3Tuple,
+  alignMode: CursorSnapAlignMode = 'origin'
+): CursorSnapResult {
+  const uniqueIds = Array.from(new Set(selectedIds));
+  if (uniqueIds.length === 0) {
+    return { moved: [], skippedLockedCount: 0 };
+  }
+
+  const nodeMap = new Map(allNodes.map((n) => [n.id, n]));
+  const selSet = new Set(uniqueIds);
+
+  // Exclude descendants whose ancestor is also selected so parent-child pairs aren't double-shifted
+  const topIds = uniqueIds.filter((id) => {
+    let cur = nodeMap.get(id)?.parentId;
+    const seen = new Set<string>([id]);
+    while (cur && !seen.has(cur)) {
+      if (selSet.has(cur)) return false;
+      seen.add(cur);
+      cur = nodeMap.get(cur)?.parentId;
+    }
+    return true;
+  });
+
+  let skippedLockedCount = 0;
+  const items: CursorSnapInputItem[] = [];
+  for (const id of topIds) {
+    const meta = nodeMap.get(id);
+    const obj = resolveObject(id);
+    if (!meta || !obj) continue;
+    if (meta.locked) {
+      skippedLockedCount += 1;
+      continue;
+    }
+    items.push({ id, obj, meta });
+  }
+
+  if (items.length === 0) {
+    return { moved: [], skippedLockedCount };
+  }
+
+  const targetCursor: Vec3Tuple = [
+    round3(cursor3D[0]),
+    round3(cursor3D[1]),
+    round3(cursor3D[2]),
+  ];
+
+  const extractMoved = (id: string, obj: THREE.Object3D, nextPos: Vec3Tuple): CursorSnapMovedItem => ({
+    id,
+    position: nextPos,
+    rotation: [round3(obj.rotation.x), round3(obj.rotation.y), round3(obj.rotation.z)],
+    scale: [round3(obj.scale.x), round3(obj.scale.y), round3(obj.scale.z)],
+  });
+
+  if (alignMode === 'origin' && items.length === 1) {
+    const item = items[0];
+    const nextPos = setObjectWorldPosition(item.obj, targetCursor);
+    return {
+      moved: [extractMoved(item.id, item.obj, nextPos)],
+      skippedLockedCount,
+    };
+  }
+
+  // Compute combined world bounds across top-level targets for bottom, center, or multi-object keep-offset
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let hasBounds = false;
+  const fallbackSum = new THREE.Vector3();
+  const tmpWorld = new THREE.Vector3();
+
+  for (const item of items) {
+    const b = computeObjectWorldBounds(item.obj);
+    if (b.hasGeometry) {
+      minX = Math.min(minX, b.min[0]);
+      minY = Math.min(minY, b.min[1]);
+      minZ = Math.min(minZ, b.min[2]);
+      maxX = Math.max(maxX, b.max[0]);
+      maxY = Math.max(maxY, b.max[1]);
+      maxZ = Math.max(maxZ, b.max[2]);
+      hasBounds = true;
+    }
+    item.obj.updateWorldMatrix(true, false);
+    item.obj.getWorldPosition(tmpWorld);
+    fallbackSum.add(tmpWorld);
+  }
+
+  let anchorWorld: Vec3Tuple;
+  if (hasBounds) {
+    const cx = (minX + maxX) * 0.5;
+    const cy = alignMode === 'bottom' ? minY : (minY + maxY) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    anchorWorld = [cx, cy, cz];
+  } else {
+    fallbackSum.divideScalar(items.length);
+    anchorWorld = [fallbackSum.x, fallbackSum.y, fallbackSum.z];
+  }
+
+  const deltaWorld: Vec3Tuple = [
+    targetCursor[0] - anchorWorld[0],
+    targetCursor[1] - anchorWorld[1],
+    targetCursor[2] - anchorWorld[2],
+  ];
+
+  const moved = items.map((item) => {
+    const nextPos = translateObjectByWorldDelta(item.obj, deltaWorld);
+    return extractMoved(item.id, item.obj, nextPos);
+  });
+
+  return { moved, skippedLockedCount };
 }
 
 
