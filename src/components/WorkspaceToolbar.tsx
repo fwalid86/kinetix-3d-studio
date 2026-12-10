@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Activity,
   Box,
+  BoxSelect,
   Brush,
   Camera,
   ChevronLeft,
@@ -108,6 +109,7 @@ export interface WorkspaceToolbarProps {
   transformMode: TransformMode;
   cameraViewMode: CameraViewMode;
   placeCursorMode: boolean;
+  boxSelectMode: boolean;
   sculptBrush: SculptBrushMode;
   sculptRadius: number;
   sculptStrength: number;
@@ -128,6 +130,7 @@ export interface WorkspaceToolbarProps {
   geometryNodesConfig: GeometryNodesGraphConfig;
   onSelectTransformMode: (m: TransformMode) => void;
   onTogglePlaceCursor: () => void;
+  onToggleBoxSelectMode: () => void;
   onClearSelection: () => void;
   onSpawnQuickAsset: (assetKey: string) => void;
   onDuplicateSelected: () => void;
@@ -182,6 +185,7 @@ export interface WorkspaceToolbarProps {
 
 const WORKSPACE_ACCENT_BADGE: Record<BlenderWorkspaceId, { title: string; cls: string }> = {
   layout: { title: 'Layout (Object Mode)', cls: 'text-amber-300 bg-amber-500/15 border-amber-500/35' },
+  explainer: { title: 'Explainer Studio', cls: 'text-amber-300 bg-amber-500/20 border-amber-400/50' },
   modeling: { title: 'Modeling (Edit Mode)', cls: 'text-sky-300 bg-sky-500/15 border-sky-500/35' },
   sculpting: { title: 'Sculpting (Kuas 3D)', cls: 'text-rose-300 bg-rose-500/15 border-rose-500/35' },
   uv_editing: { title: 'UV Editing', cls: 'text-amber-300 bg-amber-500/15 border-amber-500/35' },
@@ -209,6 +213,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
     transformMode,
     cameraViewMode,
     placeCursorMode,
+    boxSelectMode,
     sculptBrush,
     mirrorX,
     snapGrid,
@@ -233,6 +238,133 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
 
   const buildTools = (): ToolItemOrDivider[] => {
     switch (activeWorkspace) {
+      case 'explainer':
+        return [
+          {
+            id: 'exp_select',
+            label: 'Select / Batal',
+            shortcut: 'Esc',
+            tooltip: 'Mode Seleksi Objek',
+            icon: MousePointer,
+            active: !placeCursorMode && !boxSelectMode,
+            onClick: () => {
+              if (boxSelectMode) props.onToggleBoxSelectMode();
+              else if (placeCursorMode) props.onTogglePlaceCursor();
+              else if (hasAnySelection) props.onClearSelection();
+            },
+          },
+          {
+            id: 'exp_box_select',
+            label: 'Seleksi Kotak',
+            shortcut: 'B',
+            tooltip: 'Drag kotak untuk memilih banyak objek sekaligus',
+            icon: BoxSelect,
+            active: boxSelectMode,
+            accent: 'bg-sky-500/25 border-sky-400 text-sky-200',
+            onClick: props.onToggleBoxSelectMode,
+          },
+          {
+            id: 'exp_cursor',
+            label: '3D Cursor',
+            tooltip: 'Klik panggung untuk memilih lokasi spawn objek baru',
+            icon: Crosshair,
+            active: placeCursorMode,
+            accent: 'bg-rose-500/25 border-rose-400 text-rose-200',
+            onClick: props.onTogglePlaceCursor,
+          },
+          {
+            id: 'exp_move',
+            label: 'Move',
+            shortcut: 'G',
+            tooltip: 'Geser Objek (G)',
+            icon: Move,
+            active: transformMode === 'translate',
+            onClick: () => props.onSelectTransformMode('translate'),
+          },
+          {
+            id: 'exp_rotate',
+            label: 'Rotate',
+            shortcut: 'R',
+            tooltip: 'Putar Objek (R)',
+            icon: RotateCw,
+            active: transformMode === 'rotate',
+            onClick: () => props.onSelectTransformMode('rotate'),
+          },
+          {
+            id: 'exp_scale',
+            label: 'Scale',
+            shortcut: 'S',
+            tooltip: 'Skala Objek (S)',
+            icon: Scaling,
+            active: transformMode === 'scale',
+            onClick: () => props.onSelectTransformMode('scale'),
+          },
+          { divider: true, key: 'ex1' },
+          {
+            id: 'exp_dup',
+            label: 'Duplikat',
+            shortcut: '⇧D',
+            tooltip: 'Duplikat objek terpilih',
+            icon: Copy,
+            disabled: !hasAnySelection,
+            onClick: props.onDuplicateSelected,
+          },
+          {
+            id: 'exp_group',
+            label: 'Grup',
+            tooltip: 'Gabungkan 2+ objek terpilih ke dalam 1 grup',
+            icon: FolderPlus,
+            disabled: !hasMultipleSelection,
+            onClick: props.onGroupSelected,
+          },
+          {
+            id: 'exp_focus',
+            label: 'Fokus',
+            tooltip: 'Fokuskan kamera orbit ke objek terpilih',
+            icon: Maximize2,
+            disabled: !selectedNode,
+            onClick: props.onFocusSelected,
+          },
+          { divider: true, key: 'ex2' },
+          {
+            id: 'exp_play',
+            label: isPlaying ? 'Pause' : 'Play',
+            shortcut: 'Space',
+            tooltip: 'Putar / Jeda Animasi Timeline (Space)',
+            icon: isPlaying ? Pause : Play,
+            active: isPlaying,
+            accent: 'bg-amber-500/25 border-amber-400 text-amber-200',
+            onClick: props.onTogglePlay,
+          },
+          {
+            id: 'exp_dir',
+            label: 'Kamera Sutradara',
+            tooltip: 'Aktifkan sudut pandang Kamera Sutradara',
+            icon: Camera,
+            active: cameraViewMode === 'director',
+            disabled: !hasDirectorCamera,
+            accent: 'bg-cyan-500/25 border-cyan-400 text-cyan-200',
+            onClick: () =>
+              props.onChangeCameraViewMode(cameraViewMode === 'director' ? 'orbit' : 'director'),
+          },
+          {
+            id: 'exp_popin',
+            label: 'Pop-In',
+            tooltip: 'Terapkan Pop-In Elastic di playhead',
+            icon: Zap,
+            disabled: !selectedNode,
+            onClick: () => props.onApplyMotionPreset('pop_in_elastic'),
+          },
+          {
+            id: 'exp_pulse',
+            label: 'Sorot Pulse',
+            tooltip: 'Sorot objek dengan efek pulse glow di playhead',
+            icon: Sun,
+            disabled: !selectedNode,
+            onClick: () => props.onApplyMotionPreset('pulse_highlight'),
+          },
+        ];
+
       case 'layout':
         return [
           {
@@ -241,11 +373,23 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             shortcut: 'Esc',
             tooltip: 'Mode Seleksi Objek (Klik objek di scene, klik lagi untuk batal pilih)',
             icon: MousePointer,
-            active: !placeCursorMode && studioMode === 'animate',
+            active: !placeCursorMode && !boxSelectMode && studioMode === 'animate',
             onClick: () => {
-              if (placeCursorMode) props.onTogglePlaceCursor();
+              if (boxSelectMode) props.onToggleBoxSelectMode();
+              else if (placeCursorMode) props.onTogglePlaceCursor();
               else if (hasAnySelection) props.onClearSelection();
             },
+          },
+          {
+            id: 'box_select',
+            label: 'Seleksi Kotak',
+            shortcut: 'B',
+            tooltip:
+              'Drag kotak di viewport untuk pilih banyak objek sekaligus (Shift: tambah, Alt: kurangi; atau Shift+Drag kapan saja)',
+            icon: BoxSelect,
+            active: boxSelectMode && !placeCursorMode && studioMode === 'animate',
+            accent: 'bg-sky-500/25 border-sky-400 text-sky-200',
+            onClick: props.onToggleBoxSelectMode,
           },
           {
             id: 'cursor',
@@ -411,6 +555,17 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             accent: 'bg-violet-500/25 border-violet-400 text-violet-200',
             onClick: () =>
               props.onChangeStudioMode(studioMode === 'poly_draw' ? 'model_edit' : 'poly_draw'),
+          },
+          {
+            id: 'box_select',
+            label: 'Seleksi Kotak',
+            shortcut: 'B',
+            tooltip:
+              'Seret kotak di viewport untuk pilih banyak vertex/edge/face sekaligus (atau Shift+Drag)',
+            icon: BoxSelect,
+            active: boxSelectMode && studioMode === 'model_edit',
+            accent: 'bg-sky-500/25 border-sky-400 text-sky-200',
+            onClick: props.onToggleBoxSelectMode,
           },
           { divider: true, key: 'm1' },
           {
@@ -854,6 +1009,18 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
       case 'animation':
         return [
           {
+            id: 'box_select',
+            label: 'Seleksi Kotak',
+            shortcut: 'B',
+            tooltip:
+              'Seret kotak di viewport untuk pilih banyak objek sekaligus (atau Shift+Drag)',
+            icon: BoxSelect,
+            active: boxSelectMode,
+            accent: 'bg-sky-500/25 border-sky-400 text-sky-200',
+            onClick: props.onToggleBoxSelectMode,
+          },
+          { divider: true, key: 'a0' },
+          {
             id: 'an_play',
             label: isPlaying ? 'Pause' : 'Play',
             shortcut: 'Space',
@@ -906,6 +1073,30 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             onClick: props.onToggleMotionPath,
           },
           { divider: true, key: 'a2' },
+          {
+            id: 'an_popin',
+            label: 'Pop-In',
+            tooltip: 'Muncul cepat dengan efek memantul elastis di playhead',
+            icon: Zap,
+            disabled: !selectedNode,
+            onClick: () => props.onApplyMotionPreset('pop_in_elastic'),
+          },
+          {
+            id: 'an_slide_l',
+            label: 'Slide Kiri',
+            tooltip: 'Masuk meluncur dari sisi kiri di playhead',
+            icon: Move,
+            disabled: !selectedNode,
+            onClick: () => props.onApplyMotionPreset('slide_in_left'),
+          },
+          {
+            id: 'an_pulse',
+            label: 'Sorot Pulse',
+            tooltip: 'Membesar dan menyala singkat untuk menyorot objek',
+            icon: Sun,
+            disabled: !selectedNode,
+            onClick: () => props.onApplyMotionPreset('pulse_highlight'),
+          },
           {
             id: 'an_bounce',
             label: 'Preset Bounce',
@@ -1355,6 +1546,7 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
     cameraViewMode,
     hasDirectorCamera,
     placeCursorMode,
+    boxSelectMode,
     sculptBrush,
     sculptRadius,
     sculptStrength,
@@ -1422,6 +1614,19 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
             >
               <Crosshair className="w-3.5 h-3.5" />
             </button>
+            <button
+              type="button"
+              onClick={props.onToggleBoxSelectMode}
+              title="Seleksi Kotak / Drag Multi-Select (B) — atau Shift+Drag kapan saja"
+              className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors whitespace-nowrap ${
+                boxSelectMode
+                  ? 'bg-sky-500 text-slate-950 border-sky-400 font-semibold'
+                  : 'bg-[#1a202e] border-white/10 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              <BoxSelect className="w-3 h-3" />
+              <span>Kotak (B)</span>
+            </button>
           </div>
         )}
 
@@ -1470,6 +1675,19 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
                 className="w-12 px-1 py-0.5 rounded bg-[#0d1017] border border-white/10 font-mono text-[10px] text-sky-200"
               />
             </label>
+            <button
+              type="button"
+              onClick={props.onToggleBoxSelectMode}
+              title="Seleksi Kotak / Drag Multi-Select vertex/edge/face (B) — atau Shift+Drag"
+              className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors whitespace-nowrap ${
+                boxSelectMode
+                  ? 'bg-sky-500 text-slate-950 border-sky-400 font-semibold'
+                  : 'bg-[#1a202e] border-white/10 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              <BoxSelect className="w-3 h-3" />
+              <span>Kotak (B)</span>
+            </button>
             <button
               type="button"
               onClick={props.onSelectAllSubElements}
@@ -1697,6 +1915,19 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
               }`}
             >
               Auto-Key
+            </button>
+            <button
+              type="button"
+              onClick={props.onToggleBoxSelectMode}
+              title="Seleksi Kotak / Drag Multi-Select (B) — atau Shift+Drag"
+              className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors whitespace-nowrap ${
+                boxSelectMode
+                  ? 'bg-sky-500 text-slate-950 border-sky-400 font-semibold'
+                  : 'bg-[#1a202e] border-white/10 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              <BoxSelect className="w-3 h-3" />
+              <span>Kotak (B)</span>
             </button>
           </div>
         )}

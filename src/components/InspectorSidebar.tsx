@@ -1206,22 +1206,56 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 })()}
 
                 {selectedNode.kind !== 'camera' && (
-                  <label className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#171c28] border border-white/10 text-[11px] text-slate-200 cursor-pointer">
-                    <div>
-                      <div className="font-medium">Jalur Gerak Lengkung (Smooth Spline)</div>
-                      <div className="text-[10px] text-slate-400">
-                        Haluskan lintasan antar keyframe (butuh ≥ 3 keyframe)
+                  <div className="space-y-1.5">
+                    <label className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#171c28] border border-white/10 text-[11px] text-slate-200 cursor-pointer">
+                      <div>
+                        <div className="font-medium">Jalur Gerak Lengkung (Smooth Spline)</div>
+                        <div className="text-[10px] text-slate-400">
+                          Haluskan lintasan antar keyframe (butuh ≥ 3 keyframe)
+                        </div>
                       </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(selectedNode.smoothPath)}
-                      onChange={(e) =>
-                        onUpdateNodeMeta(selectedNode.id, { smoothPath: e.target.checked })
-                      }
-                      className="accent-amber-400"
-                    />
-                  </label>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedNode.smoothPath)}
+                        onChange={(e) =>
+                          onUpdateNodeMeta(selectedNode.id, { smoothPath: e.target.checked })
+                        }
+                        className="accent-amber-400"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#171c28] border border-white/10 text-[11px] text-slate-200 cursor-pointer">
+                      <div>
+                        <div className="font-medium">Hadap Arah Lintasan Otomatis</div>
+                        <div className="text-[10px] text-slate-400">
+                          Moncong/wajah otomatis mengikuti arah belokan jalur
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedNode.autoOrientPath)}
+                        onChange={(e) =>
+                          onUpdateNodeMeta(selectedNode.id, { autoOrientPath: e.target.checked })
+                        }
+                        className="accent-sky-400"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#171c28] border border-white/10 text-[11px] text-slate-200 cursor-pointer">
+                      <div>
+                        <div className="font-medium">Miring Saat Belok &amp; Menanjak</div>
+                        <div className="text-[10px] text-slate-400">
+                          Efek banking alami untuk pesawat, helikopter &amp; kendaraan cepat
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedNode.autoBank)}
+                        onChange={(e) =>
+                          onUpdateNodeMeta(selectedNode.id, { autoBank: e.target.checked })
+                        }
+                        className="accent-sky-400"
+                      />
+                    </label>
+                  </div>
                 )}
 
                 {(() => {

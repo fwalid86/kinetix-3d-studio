@@ -36,6 +36,12 @@ import {
   createFlowArrow3DObject,
   createPieChart3DObject,
 } from './explainerWidgets';
+import {
+  ExplainerDioramaId,
+  buildExplainerDiorama,
+  buildExplainerStoryProp,
+  normalizeExplainerStoryPropId,
+} from './explainerDioramas';
 import { evaluateGeometryNodesGraph } from './geometryNodesEngine';
 
 export interface SerializedMeshPart {
@@ -278,6 +284,13 @@ export function rebuildObjectFromProjectNode(
   }
   if (meta.assetKey === 'banner_2d') {
     return buildBuiltinObject('banner_2d', isSoftwareGl, maxAnisotropy).object;
+  }
+  const storyPropId = normalizeExplainerStoryPropId(meta.assetKey);
+  if (storyPropId) {
+    return buildExplainerStoryProp(storyPropId);
+  }
+  if (meta.assetKey.startsWith('diorama_') && (!serializedParts || serializedParts.length === 0)) {
+    return buildExplainerDiorama(meta.assetKey as ExplainerDioramaId);
   }
 
   if (meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry) {

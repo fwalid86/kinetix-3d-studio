@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   Clock,
   Film,
   FolderOpen,
@@ -38,6 +39,7 @@ interface HomeScreenProps {
   onDiscardAutosaveDraft: () => void;
   onImportProjectJsonFile: (file: File) => void;
   onOpenShortcutsModal: () => void;
+  onOpenFarmerTutorial: () => void;
 }
 
 const TEMPLATE_IMAGES: Partial<Record<SampleProjectId, string>> = {
@@ -95,6 +97,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onDiscardAutosaveDraft,
   onImportProjectJsonFile,
   onOpenShortcutsModal,
+  onOpenFarmerTutorial,
 }) => {
   const [section, setSection] = useState<LauncherSection>('home');
   const [filter, setFilter] = useState<TemplateCategory>('all');
@@ -279,6 +282,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <Keyboard className="w-3.5 h-3.5" />
                 Daftar Shortcut
               </button>
+
+              <button
+                type="button"
+                onClick={onOpenFarmerTutorial}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium text-amber-300 hover:bg-amber-500/10 transition-colors whitespace-nowrap"
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                Tutorial Petani Sawah
+              </button>
             </div>
           </div>
 
@@ -406,6 +418,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         Template Explainer 3D
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={onOpenFarmerTutorial}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#181e2b] hover:bg-[#21293a] border border-amber-500/35 text-amber-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+                      Tutorial Petani Sawah
+                    </button>
                   </div>
                 </div>
               </section>

@@ -50,6 +50,7 @@ import {
   orientObjectLookAt,
 } from '../engine/spatialPlacement';
 import { updateRealisticTreeWind } from '../engine/realisticTree';
+import { isExplainerStoryPropId, updateExplainerDynamicRig } from '../engine/explainerDioramas';
 import { computeVoiceoverAmplitudeAtTime } from '../engine/proceduralSfx';
 import {
   StageContactShadowHandle,
@@ -81,6 +82,17 @@ import {
   isWebGLContextLost,
   probeWebGLCapabilities,
 } from '../engine/webglContext';
+import {
+  MarqueeRectPx,
+  MarqueeSelectMode,
+  computeAdaptiveEditHandleSizes,
+  isPointInNdcRect,
+  isProjectedBoxInMarquee,
+  mergeMultiSelectIds,
+  normalizeMarqueeRect,
+  screenRectToNdcBounds,
+  segmentIntersectsRect2D,
+} from '../engine/marqueeSelection';
 
 export interface ViewportHandle {
   registerObject: (id: string, obj: THREE.Object3D, clips?: THREE.AnimationClip[]) => void;
@@ -173,6 +185,8 @@ interface ViewportCanvasProps {
   onTimeUpdate: (newTime: number) => void;
   onPlaybackStop: () => void;
   onSelectNode: (id: string | null, additive?: boolean) => void;
+  onSelectNodes?: (ids: string[], mode: MarqueeSelectMode) => void;
+  boxSelectMode?: boolean;
   onTransformCommit: (id: string, pos: Vec3Tuple, rot: Vec3Tuple, scale: Vec3Tuple) => void;
   onMultiTransformCommit?: (
     updates: Array<{ id: string; position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple }>
@@ -217,7 +231,7 @@ const _mat4A = new THREE.Matrix4();
 const _mat4B = new THREE.Matrix4();
 const _colorSel = new THREE.Color('#22d3ee');
 const _colorDef = new THREE.Color('#f59e0b');
-const _colorEdgeDef = new THREE.Color('#64748b');
+const _colorEdgeDef = new THREE.Color('#94a3b8');
 const _mouse = new THREE.Vector2();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
@@ -255,6 +269,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onTimeUpdate,
       onPlaybackStop,
       onSelectNode,
+      onSelectNodes,
+      boxSelectMode = false,
       onTransformCommit,
       onMultiTransformCommit,
       onDropAssetKey,
@@ -294,6 +310,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
     const canvasMountRef = useRef<HTMLDivElement>(null);
 
     const [isDragOver, setIsDragOver] = useState(false);
+    const [marqueeUi, setMarqueeUi] = useState<{
+      rect: MarqueeRectPx;
+      mode: MarqueeSelectMode;
+    } | null>(null);
     const [contextLost, setContextLost] = useState(false);
     const [webglInitError, setWebglInitError] = useState<string | null>(null);
     const [initRetryTick, setInitRetryTick] = useState(0);
@@ -386,6 +406,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onTimeUpdate,
       onPlaybackStop,
       onSelectNode,
+      onSelectNodes,
+      boxSelectMode,
       onTransformCommit,
       onMultiTransformCommit,
       onDropAssetKey,
@@ -439,6 +461,8 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       onTimeUpdate,
       onPlaybackStop,
       onSelectNode,
+      onSelectNodes,
+      boxSelectMode,
       onTransformCommit,
       onMultiTransformCommit,
       onDropAssetKey,
@@ -689,13 +713,24 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       if (!mesh) return;
 
       mesh.updateWorldMatrix(true, false);
+      mesh.geometry.computeBoundingSphere();
+      const localRadius = mesh.geometry.boundingSphere?.radius ?? 1;
+      const worldScale = _vec3A.setFromMatrixScale(mesh.matrixWorld);
+      const maxScale = Math.max(
+        Math.abs(worldScale.x),
+        Math.abs(worldScale.y),
+        Math.abs(worldScale.z),
+        0.01
+      );
+      const sizes = computeAdaptiveEditHandleSizes(localRadius * maxScale);
 
-      // 1. Wireframe cage overlay
+      // 1. Subtle 1px Wireframe cage overlay
       const wireGeo = new THREE.WireframeGeometry(mesh.geometry);
       const wireMat = new THREE.LineBasicMaterial({
         color: '#38bdf8',
         transparent: true,
-        opacity: subMode === 'edge' ? 0.55 : 0.32,
+        opacity: subMode === 'edge' ? sizes.cageOpacityEdge : sizes.cageOpacityDefault,
+        depthWrite: false,
       });
       const wire = new THREE.LineSegments(wireGeo, wireMat);
       wire.applyMatrix4(mesh.matrixWorld);
@@ -736,11 +771,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         }
       }
 
-      // 3. Vertex Handles
+      // 3. Slim Adaptive Vertex Handles
       if (subMode === 'vertex' && clusters.length > 0) {
         const selSet = new Set(selVerts);
         const cap = Math.min(clusters.length, 1600);
-        const sphereGeo = new THREE.SphereGeometry(0.036, 8, 8);
+        const sphereGeo = new THREE.SphereGeometry(sizes.vertexRadius, 10, 10);
         const sphereMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
         const inst = new THREE.InstancedMesh(sphereGeo, sphereMat, cap);
         inst.userData.isVertexHandles = true;
@@ -748,7 +783,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         for (let i = 0; i < cap; i++) {
           _vec3A.copy(clusters[i].position).applyMatrix4(mesh.matrixWorld);
           dummy.position.copy(_vec3A);
-          dummy.scale.setScalar(selSet.has(i) ? 1.45 : 1);
+          dummy.scale.setScalar(selSet.has(i) ? sizes.vertexSelectedScale : 1);
           dummy.updateMatrix();
           inst.setMatrixAt(i, dummy.matrix);
           inst.setColorAt(i, selSet.has(i) ? _colorSel : _colorDef);
@@ -760,39 +795,120 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.editOverlayGroup.add(inst);
       }
 
-      // 4. Edge Handles (clickable cylinders along edges)
+      // 4. Crisp 1px Edge Lines + Slim Highlight + Invisible Click Hit Proxy
       if (subMode === 'edge') {
         const edges = getUniqueEdges(mesh.geometry, clusters);
         eng.edges = edges;
         const selSet = new Set(selVerts);
         const cap = Math.min(edges.length, 1600);
         if (cap > 0) {
-          const cylGeo = new THREE.CylinderGeometry(0.022, 0.022, 1, 6);
-          const cylMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
-          const inst = new THREE.InstancedMesh(cylGeo, cylMat, cap);
-          inst.userData.isEdgeHandles = true;
-          const dummy = new THREE.Object3D();
+          const linePositions = new Float32Array(cap * 6);
+          const lineColors = new Float32Array(cap * 6);
+          const selectedEdges: number[] = [];
+
+          for (let i = 0; i < cap; i++) {
+            const e = edges[i];
+            _vec3A.copy(e.posA).applyMatrix4(mesh.matrixWorld);
+            _vec3B.copy(e.posB).applyMatrix4(mesh.matrixWorld);
+            const off = i * 6;
+            linePositions[off] = _vec3A.x;
+            linePositions[off + 1] = _vec3A.y;
+            linePositions[off + 2] = _vec3A.z;
+            linePositions[off + 3] = _vec3B.x;
+            linePositions[off + 4] = _vec3B.y;
+            linePositions[off + 5] = _vec3B.z;
+
+            const isEdgeSel = selSet.has(e.clusterA) && selSet.has(e.clusterB);
+            if (isEdgeSel) selectedEdges.push(i);
+            const c = isEdgeSel ? _colorSel : _colorEdgeDef;
+            lineColors[off] = c.r;
+            lineColors[off + 1] = c.g;
+            lineColors[off + 2] = c.b;
+            lineColors[off + 3] = c.r;
+            lineColors[off + 4] = c.g;
+            lineColors[off + 5] = c.b;
+          }
+
+          const lineGeo = new THREE.BufferGeometry();
+          lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+          lineGeo.setAttribute('color', new THREE.BufferAttribute(lineColors, 3));
+          const lineMat = new THREE.LineBasicMaterial({
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.92,
+            depthWrite: false,
+          });
+          const edgeLines = new THREE.LineSegments(lineGeo, lineMat);
+          edgeLines.frustumCulled = false;
+          edgeLines.renderOrder = 2;
+          eng.editOverlayGroup.add(edgeLines);
+
+          if (selectedEdges.length > 0) {
+            const selCylGeo = new THREE.CylinderGeometry(
+              sizes.selectedEdgeRadius,
+              sizes.selectedEdgeRadius,
+              1,
+              6
+            );
+            const selCylMat = new THREE.MeshBasicMaterial({ color: '#22d3ee' });
+            const selInst = new THREE.InstancedMesh(selCylGeo, selCylMat, selectedEdges.length);
+            const dummy = new THREE.Object3D();
+            selectedEdges.forEach((edgeIdx, idx) => {
+              const e = edges[edgeIdx];
+              _vec3A.copy(e.posA).applyMatrix4(mesh.matrixWorld);
+              _vec3B.copy(e.posB).applyMatrix4(mesh.matrixWorld);
+              _vec3C.subVectors(_vec3B, _vec3A);
+              const len = Math.max(0.001, _vec3C.length());
+              dummy.position.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
+              _vec3C.normalize();
+              _quatA.setFromUnitVectors(_upAxis, _vec3C);
+              dummy.quaternion.copy(_quatA);
+              dummy.scale.set(1, len, 1);
+              dummy.updateMatrix();
+              selInst.setMatrixAt(idx, dummy.matrix);
+            });
+            selInst.instanceMatrix.needsUpdate = true;
+            selInst.computeBoundingSphere();
+            selInst.frustumCulled = false;
+            selInst.renderOrder = 3;
+            eng.editOverlayGroup.add(selInst);
+          }
+
+          // Invisible click hit collider so thin 1px edges remain effortless to click
+          const hitCylGeo = new THREE.CylinderGeometry(
+            sizes.edgeHitRadius,
+            sizes.edgeHitRadius,
+            1,
+            6
+          );
+          const hitCylMat = new THREE.MeshBasicMaterial({
+            transparent: true,
+            opacity: 0,
+            depthWrite: false,
+            colorWrite: false,
+          });
+          const hitInst = new THREE.InstancedMesh(hitCylGeo, hitCylMat, cap);
+          hitInst.userData.isEdgeHandles = true;
+          const hitDummy = new THREE.Object3D();
           for (let i = 0; i < cap; i++) {
             const e = edges[i];
             _vec3A.copy(e.posA).applyMatrix4(mesh.matrixWorld);
             _vec3B.copy(e.posB).applyMatrix4(mesh.matrixWorld);
             _vec3C.subVectors(_vec3B, _vec3A);
             const len = Math.max(0.001, _vec3C.length());
-            dummy.position.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
+            hitDummy.position.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
             _vec3C.normalize();
             _quatA.setFromUnitVectors(_upAxis, _vec3C);
-            dummy.quaternion.copy(_quatA);
-            const isEdgeSel = selSet.has(e.clusterA) && selSet.has(e.clusterB);
-            dummy.scale.set(isEdgeSel ? 1.6 : 0.85, len, isEdgeSel ? 1.6 : 0.85);
-            dummy.updateMatrix();
-            inst.setMatrixAt(i, dummy.matrix);
-            inst.setColorAt(i, isEdgeSel ? _colorSel : _colorEdgeDef);
+            hitDummy.quaternion.copy(_quatA);
+            hitDummy.scale.set(1, len, 1);
+            hitDummy.updateMatrix();
+            hitInst.setMatrixAt(i, hitDummy.matrix);
           }
-          inst.instanceMatrix.needsUpdate = true;
-          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-          inst.computeBoundingSphere();
-          inst.frustumCulled = false;
-          eng.editOverlayGroup.add(inst);
+          hitInst.instanceMatrix.needsUpdate = true;
+          hitInst.computeBoundingSphere();
+          hitInst.frustumCulled = false;
+          hitInst.renderOrder = -1;
+          eng.editOverlayGroup.add(hitInst);
         }
       }
 
@@ -1728,7 +1844,295 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         }
       };
 
+      let marqueeDrag: {
+        startClientX: number;
+        startClientY: number;
+        curClientX: number;
+        curClientY: number;
+        mode: MarqueeSelectMode;
+        altHeld: boolean;
+        moved: boolean;
+      } | null = null;
+      let suppressNextClickUp = false;
+
+      const evaluateMarqueeSelection = (
+        rectPx: MarqueeRectPx,
+        mode: MarqueeSelectMode,
+        altHeld: boolean
+      ) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const containerRect = renderer.domElement.getBoundingClientRect();
+        if (containerRect.width < 2 || containerRect.height < 2) return;
+        const ndcBounds = screenRectToNdcBounds(rectPx, containerRect);
+        const p = propsRef.current;
+
+        camera.updateMatrixWorld(true);
+        camera.updateProjectionMatrix();
+
+        if (p.studioMode === 'model_edit' && p.selectedId) {
+          const mesh = findEditableMesh(eng.objectMap.get(p.selectedId) ?? null);
+          if (!mesh) return;
+          mesh.updateWorldMatrix(true, false);
+
+          if (p.editSubMode === 'vertex') {
+            const hitClusters: number[] = [];
+            const tmp = new THREE.Vector3();
+            for (let i = 0; i < eng.clusters.length; i++) {
+              tmp.copy(eng.clusters[i].position).applyMatrix4(mesh.matrixWorld).project(camera);
+              if (isPointInNdcRect(tmp.x, tmp.y, tmp.z, ndcBounds)) {
+                hitClusters.push(i);
+              }
+            }
+            const next = mergeMultiSelectIds(p.selectedVertexIds, hitClusters, mode);
+            p.onVertexIdsSelected(next);
+            return;
+          }
+
+          if (p.editSubMode === 'edge') {
+            const edges =
+              eng.edges.length > 0 ? eng.edges : getUniqueEdges(mesh.geometry, eng.clusters);
+            const projected = eng.clusters.map((c) => {
+              const v = c.position.clone().applyMatrix4(mesh.matrixWorld).project(camera);
+              return { x: v.x, y: v.y, z: v.z };
+            });
+            const hitClusterIds: number[] = [];
+            for (const e of edges) {
+              const pa = projected[e.clusterA];
+              const pb = projected[e.clusterB];
+              if (!pa || !pb) continue;
+              if (pa.z < -1 || pa.z > 1 || pb.z < -1 || pb.z > 1) continue;
+              if (segmentIntersectsRect2D(pa.x, pa.y, pb.x, pb.y, ndcBounds)) {
+                hitClusterIds.push(e.clusterA, e.clusterB);
+              }
+            }
+            const next = mergeMultiSelectIds(p.selectedVertexIds, hitClusterIds, mode);
+            p.onVertexIdsSelected(next);
+            return;
+          }
+
+          if (p.editSubMode === 'face') {
+            const posAttr = mesh.geometry.attributes.position as THREE.BufferAttribute;
+            const idxAttr = mesh.geometry.index;
+            const triCount = idxAttr
+              ? Math.floor(idxAttr.count / 3)
+              : Math.floor(posAttr.count / 3);
+            const va = new THREE.Vector3();
+            const vb = new THREE.Vector3();
+            const vc = new THREE.Vector3();
+            const centroid = new THREE.Vector3();
+            const hitFaceSet = new Set<number>();
+
+            for (let f = 0; f < triCount; f++) {
+              const ia = idxAttr ? idxAttr.getX(f * 3) : f * 3;
+              const ib = idxAttr ? idxAttr.getX(f * 3 + 1) : f * 3 + 1;
+              const ic = idxAttr ? idxAttr.getX(f * 3 + 2) : f * 3 + 2;
+              va.fromBufferAttribute(posAttr, ia).applyMatrix4(mesh.matrixWorld);
+              vb.fromBufferAttribute(posAttr, ib).applyMatrix4(mesh.matrixWorld);
+              vc.fromBufferAttribute(posAttr, ic).applyMatrix4(mesh.matrixWorld);
+              centroid.copy(va).add(vb).add(vc).divideScalar(3);
+
+              va.project(camera);
+              vb.project(camera);
+              vc.project(camera);
+              centroid.project(camera);
+
+              const hit =
+                isPointInNdcRect(centroid.x, centroid.y, centroid.z, ndcBounds) ||
+                isPointInNdcRect(va.x, va.y, va.z, ndcBounds) ||
+                isPointInNdcRect(vb.x, vb.y, vb.z, ndcBounds) ||
+                isPointInNdcRect(vc.x, vc.y, vc.z, ndcBounds);
+
+              if (hit && !hitFaceSet.has(f)) {
+                if (p.selectQuad) {
+                  for (const qf of getCoplanarQuadIndices(mesh.geometry, f)) {
+                    hitFaceSet.add(qf);
+                  }
+                } else {
+                  hitFaceSet.add(f);
+                }
+              }
+            }
+            const next = mergeMultiSelectIds(
+              p.selectedFaceIndices,
+              Array.from(hitFaceSet),
+              mode
+            );
+            p.onFacesSelected(next);
+            return;
+          }
+          return;
+        }
+
+        if (p.studioMode === 'animate') {
+          eng.userRoot.updateMatrixWorld(true);
+          const nodeMap = new Map(p.nodes.map((n) => [n.id, n]));
+          const hitNodeIds: string[] = [];
+          const hitSet = new Set<string>();
+          const box = new THREE.Box3();
+          const tmpVec = new THREE.Vector3();
+
+          const resolveTargetId = (nodeId: string): string => {
+            if (altHeld) return nodeId;
+            let outermostGroupId: string | null = null;
+            const visited = new Set<string>();
+            let curId: string | undefined = nodeId;
+            while (curId && !visited.has(curId)) {
+              visited.add(curId);
+              const meta = nodeMap.get(curId);
+              if (!meta) break;
+              if (meta.kind === 'group') {
+                outermostGroupId = meta.id;
+              }
+              curId = meta.parentId;
+            }
+            return outermostGroupId ?? nodeId;
+          };
+
+          for (const meta of p.nodes) {
+            if (!meta.visible || meta.kind === 'group') continue;
+            const obj = eng.objectMap.get(meta.id);
+            if (!obj || !obj.visible) continue;
+            obj.updateMatrixWorld(true);
+            box.setFromObject(obj);
+
+            let isHit = false;
+            if (!box.isEmpty()) {
+              const { min, max } = box;
+              const corners = [
+                new THREE.Vector3(min.x, min.y, min.z),
+                new THREE.Vector3(min.x, min.y, max.z),
+                new THREE.Vector3(min.x, max.y, min.z),
+                new THREE.Vector3(min.x, max.y, max.z),
+                new THREE.Vector3(max.x, min.y, min.z),
+                new THREE.Vector3(max.x, min.y, max.z),
+                new THREE.Vector3(max.x, max.y, min.z),
+                new THREE.Vector3(max.x, max.y, max.z),
+              ].map((c) => {
+                c.project(camera);
+                return { x: c.x, y: c.y, z: c.z };
+              });
+              box.getCenter(tmpVec).project(camera);
+              isHit = isProjectedBoxInMarquee(
+                corners,
+                { x: tmpVec.x, y: tmpVec.y, z: tmpVec.z },
+                ndcBounds
+              );
+            } else {
+              obj.getWorldPosition(tmpVec).project(camera);
+              isHit = isPointInNdcRect(tmpVec.x, tmpVec.y, tmpVec.z, ndcBounds);
+            }
+
+            if (isHit) {
+              const targetId = resolveTargetId(meta.id);
+              if (!hitSet.has(targetId)) {
+                hitSet.add(targetId);
+                hitNodeIds.push(targetId);
+              }
+            }
+          }
+
+          if (p.onSelectNodes) {
+            p.onSelectNodes(hitNodeIds, mode);
+          } else if (mode === 'replace') {
+            if (hitNodeIds.length === 0) {
+              p.onSelectNode(null, false);
+            } else {
+              p.onSelectNode(hitNodeIds[0], false);
+              for (let i = 1; i < hitNodeIds.length; i++) {
+                p.onSelectNode(hitNodeIds[i], true);
+              }
+            }
+          }
+        }
+      };
+
+      const onWindowPointerMoveMarquee = (ev: PointerEvent) => {
+        if (!marqueeDrag) return;
+        marqueeDrag.curClientX = ev.clientX;
+        marqueeDrag.curClientY = ev.clientY;
+        const dist = Math.hypot(
+          ev.clientX - marqueeDrag.startClientX,
+          ev.clientY - marqueeDrag.startClientY
+        );
+        if (dist > 4) {
+          marqueeDrag.moved = true;
+          const cRect = renderer.domElement.getBoundingClientRect();
+          const norm = normalizeMarqueeRect(
+            marqueeDrag.startClientX - cRect.left,
+            marqueeDrag.startClientY - cRect.top,
+            ev.clientX - cRect.left,
+            ev.clientY - cRect.top
+          );
+          setMarqueeUi({ rect: norm, mode: marqueeDrag.mode });
+        }
+      };
+
+      const onWindowPointerUpMarquee = (ev: PointerEvent) => {
+        if (!marqueeDrag) return;
+        const drag = marqueeDrag;
+        marqueeDrag = null;
+        window.removeEventListener('pointermove', onWindowPointerMoveMarquee);
+        window.removeEventListener('pointerup', onWindowPointerUpMarquee);
+        controls.enabled = true;
+        setMarqueeUi(null);
+
+        const dist = Math.hypot(
+          ev.clientX - drag.startClientX,
+          ev.clientY - drag.startClientY
+        );
+        if (drag.moved || dist > 5) {
+          suppressNextClickUp = true;
+          window.setTimeout(() => {
+            suppressNextClickUp = false;
+          }, 0);
+          const normClient = normalizeMarqueeRect(
+            drag.startClientX,
+            drag.startClientY,
+            ev.clientX,
+            ev.clientY
+          );
+          evaluateMarqueeSelection(normClient, drag.mode, drag.altHeld);
+        }
+      };
+
+      const onPointerDownCapture = (ev: PointerEvent) => {
+        const p = propsRef.current;
+        if (ev.button !== 0) return;
+        if (p.texturePaintActive || p.placeCursorMode || p.placeOrbitPivotMode) return;
+        if (p.studioMode !== 'animate' && p.studioMode !== 'model_edit') return;
+        if (transformControls.axis || transformControls.dragging) return;
+
+        const wantsMarquee = Boolean(p.boxSelectMode) || (ev.shiftKey && !ev.altKey);
+        if (!wantsMarquee) return;
+
+        const mode: MarqueeSelectMode = p.boxSelectMode
+          ? ev.altKey
+            ? 'subtract'
+            : ev.shiftKey
+            ? 'add'
+            : 'replace'
+          : 'add';
+
+        controls.enabled = false;
+        marqueeDrag = {
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
+          curClientX: ev.clientX,
+          curClientY: ev.clientY,
+          mode,
+          altHeld: ev.altKey,
+          moved: false,
+        };
+        window.addEventListener('pointermove', onWindowPointerMoveMarquee);
+        window.addEventListener('pointerup', onWindowPointerUpMarquee);
+      };
+
       const onPointerUp = (ev: PointerEvent) => {
+        if (suppressNextClickUp) {
+          suppressNextClickUp = false;
+          return;
+        }
         if (isTexturePainting) {
           isTexturePainting = false;
           activePaintMesh = null;
@@ -1938,6 +2342,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         }
       };
 
+      renderer.domElement.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
       renderer.domElement.addEventListener('pointerdown', onPointerDown);
       renderer.domElement.addEventListener('pointermove', onPointerMove);
       renderer.domElement.addEventListener('pointerup', onPointerUp);
@@ -2012,6 +2417,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         disposed = true;
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
+        window.removeEventListener('pointermove', onWindowPointerMoveMarquee);
+        window.removeEventListener('pointerup', onWindowPointerUpMarquee);
+        renderer.domElement.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
         renderer.domElement.removeEventListener('pointermove', onPointerMove);
         renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -2327,6 +2735,24 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       texturePaintActive,
     ]);
 
+    // Sync OrbitControls left mouse button when Box Select tool is active
+    useEffect(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const allowBoxLeftDrag =
+        Boolean(boxSelectMode) &&
+        !placeCursorMode &&
+        !placeOrbitPivotMode &&
+        !texturePaintActive &&
+        (studioMode === 'animate' || studioMode === 'model_edit');
+      eng.controls.mouseButtons.LEFT = allowBoxLeftDrag
+        ? (null as unknown as THREE.MOUSE)
+        : THREE.MOUSE.ROTATE;
+      if (!allowBoxLeftDrag) {
+        setMarqueeUi(null);
+      }
+    }, [boxSelectMode, placeCursorMode, placeOrbitPivotMode, texturePaintActive, studioMode]);
+
     // Apply keyframe timeline evaluation at currentTime
     useEffect(() => {
       const eng = engineRef.current;
@@ -2364,8 +2790,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
         const isStagedPose = !isPlaying && stagedPoseNodeIds.includes(node.id);
         const isStagedMaterial = !isPlaying && stagedMaterialNodeIds.includes(node.id);
+        let travelDistance = 0;
+        let steerAngle = 0;
         if (node.keyframes.length > 0 && studioMode === 'animate') {
           const ev = evaluateNodeAtTime(node, currentTime);
+          travelDistance = ev.travelDistance ?? 0;
+          steerAngle = ev.steerAngle ?? 0;
           if (!isStagedPose) {
             obj.position.set(ev.position[0], ev.position[1], ev.position[2]);
             obj.rotation.set(ev.rotation[0], ev.rotation[1], ev.rotation[2]);
@@ -2393,7 +2823,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                 node.assetKey !== 'callout_3d' &&
                 node.assetKey !== 'counter_3d' &&
                 node.assetKey !== 'flow_arrow_3d' &&
-                node.assetKey !== 'pie_chart_3d'
+                node.assetKey !== 'pie_chart_3d' &&
+                node.assetKey !== 'svg_extrude_3d' &&
+                !node.assetKey?.startsWith('explainer_kit_') &&
+                !isExplainerStoryPropId(node.assetKey) &&
+                !node.assetKey?.startsWith('diorama_')
             );
           }
 
@@ -2452,6 +2886,15 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             node.characterSpeed ?? 1,
             animT,
             lipAmp
+          );
+        }
+
+        if (obj.userData?.explainerAnimRig) {
+          updateExplainerDynamicRig(
+            obj,
+            studioMode === 'animate' ? currentTime : 0,
+            travelDistance,
+            steerAngle
           );
         }
 
@@ -3728,8 +4171,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             activeNodes.forEach((node) => {
               const obj = eng.objectMap.get(node.id);
               if (!obj) return;
+              let travelDistance = 0;
+              let steerAngle = 0;
               if (node.keyframes.length > 0) {
                 const ev = evaluateNodeAtTime(node, t);
+                travelDistance = ev.travelDistance ?? 0;
+                steerAngle = ev.steerAngle ?? 0;
                 obj.position.set(ev.position[0], ev.position[1], ev.position[2]);
                 obj.rotation.set(ev.rotation[0], ev.rotation[1], ev.rotation[2]);
                 obj.scale.set(ev.scale[0], ev.scale[1], ev.scale[2]);
@@ -3744,7 +4191,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                       node.assetKey !== 'callout_3d' &&
                       node.assetKey !== 'counter_3d' &&
                       node.assetKey !== 'flow_arrow_3d' &&
-                      node.assetKey !== 'pie_chart_3d'
+                      node.assetKey !== 'pie_chart_3d' &&
+                      node.assetKey !== 'svg_extrude_3d' &&
+                      !node.assetKey?.startsWith('explainer_kit_') &&
+                      !isExplainerStoryPropId(node.assetKey) &&
+                      !node.assetKey?.startsWith('diorama_')
                   );
                 }
                 if (node.kind === 'camera') {
@@ -3792,6 +4243,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                   t,
                   lipAmp
                 );
+              }
+              if (obj.userData?.explainerAnimRig) {
+                updateExplainerDynamicRig(obj, t, travelDistance, steerAngle);
               }
               if (node.assetKey === 'callout_3d' || node.customCallout) {
                 updateCallout3DTexture(obj, node.customCallout ?? DEFAULT_CALLOUT_CONFIG);
@@ -3952,7 +4406,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         data-testid="viewport-canvas-stage"
         data-webgl-status={webglInitError ? 'error' : contextLost ? 'lost' : 'ready'}
         className={`relative flex-1 h-full flex items-center justify-center bg-[#0b0d12] overflow-hidden ${
-          placeCursorMode || placeOrbitPivotMode || texturePaintActive ? 'cursor-crosshair' : ''
+          placeCursorMode || placeOrbitPivotMode || texturePaintActive || boxSelectMode
+            ? 'cursor-crosshair'
+            : ''
         }`}
         onContextMenu={(e) => {
           if (e.shiftKey) e.preventDefault();
@@ -4135,6 +4591,37 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
                 <span>Mouse: Orbit / Zoom / Pan · WASD / Panah / Q-E: Gerak · Shift: Cepat</span>
               </div>
             )}
+
+          {marqueeUi && marqueeUi.rect.width > 2 && marqueeUi.rect.height > 2 && (
+            <div
+              data-testid="viewport-marquee-box"
+              style={{
+                left: `${marqueeUi.rect.left}px`,
+                top: `${marqueeUi.rect.top}px`,
+                width: `${marqueeUi.rect.width}px`,
+                height: `${marqueeUi.rect.height}px`,
+              }}
+              className={`pointer-events-none absolute z-20 border-[1.5px] border-dashed ${
+                marqueeUi.mode === 'subtract'
+                  ? 'border-amber-400 bg-amber-500/15'
+                  : 'border-sky-400 bg-sky-400/15'
+              }`}
+            >
+              <span
+                className={`absolute -top-5 left-0 px-1.5 py-0.5 rounded text-[9px] font-mono whitespace-nowrap shadow ${
+                  marqueeUi.mode === 'subtract'
+                    ? 'bg-amber-500/90 text-slate-950'
+                    : 'bg-sky-500/90 text-slate-950'
+                }`}
+              >
+                {marqueeUi.mode === 'add'
+                  ? '+ Tambah Seleksi'
+                  : marqueeUi.mode === 'subtract'
+                  ? '- Kurangi Seleksi'
+                  : 'Seleksi Kotak'}
+              </span>
+            </div>
+          )}
 
           {isDragOver && (
             <div className="pointer-events-none absolute inset-0 border-2 border-dashed border-amber-400 bg-amber-500/10 flex items-center justify-center z-20">

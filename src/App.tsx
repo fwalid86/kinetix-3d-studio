@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
+  BookOpen,
   Camera,
   Clapperboard,
   Code2,
@@ -24,6 +25,7 @@ import {
   Tablet,
   Undo2,
   Redo2,
+  Zap,
 } from 'lucide-react';
 import {
   AudioClip,
@@ -64,6 +66,7 @@ import {
   sanitizeLightingConfig,
 } from './types/studio';
 import { areWebglCapsEqual } from './engine/reactStateGuards';
+import { MarqueeSelectMode, mergeMultiSelectIds } from './engine/marqueeSelection';
 import {
   BUILTIN_ASSET_CATALOG,
   DEFAULT_MATERIAL_CONFIG,
@@ -203,6 +206,11 @@ import {
   importProjectZipBundle,
 } from './engine/projectZipBundle';
 import { HomeScreen } from './components/HomeScreen';
+import { FarmerTutorialPage } from './components/FarmerTutorialPage';
+import {
+  TUTORIAL_ROUTE_PATH,
+  isTutorialLocation,
+} from './engine/farmerTutorialKinematics';
 import {
   ProjectLoadingOverlay,
   ProjectLoadingState,
@@ -230,6 +238,29 @@ import { GeneratedStoryboardPlan, StoryboardPanel } from './components/Storyboar
 import { ScriptEditorPanel } from './components/ScriptEditorPanel';
 import { AiPromptModal } from './components/AiPromptModal';
 import { UvEditorModal } from './components/UvEditorModal';
+import { ExplainerStudioPanel } from './components/ExplainerStudioPanel';
+import {
+  ExplainerPropKitId,
+  SmartLayoutMode,
+  buildAutoCameraFocusKeyframes,
+  buildExplainerPropKit,
+  buildExtrudedSvgGroup,
+  buildStaggerEntranceKeyframes,
+  computeAutoLayoutTransforms,
+  parseSvgMarkupToOutlines,
+} from './engine/explainerFastBuilder';
+import {
+  BulkDuplicatePattern,
+  EXPLAINER_DIORAMAS,
+  EXPLAINER_STORY_PROPS,
+  ExplainerDioramaId,
+  ExplainerStoryPropId,
+  ManualStoryboardSceneDraft,
+  buildExplainerDiorama,
+  buildExplainerStoryProp,
+  computeBulkDuplicateTransforms,
+  isExplainerStoryPropId,
+} from './engine/explainerDioramas';
 import { WorkspaceBar } from './components/WorkspaceBar';
 import { TexturePaintPanel } from './components/TexturePaintPanel';
 import { ShadingNodeEditor } from './components/ShadingNodeEditor';
@@ -591,6 +622,7 @@ export default function App() {
   const cursor3DRef = useRef<Vec3Tuple>([0, 0, 0]);
   cursor3DRef.current = cursor3D;
   const [placeCursorMode, setPlaceCursorMode] = useState(false);
+  const [boxSelectMode, setBoxSelectMode] = useState(false);
   const [orbitPivotMode, setOrbitPivotMode] = useState<OrbitPivotMode>('free');
   const [orbitTarget, setOrbitTarget] = useState<Vec3Tuple>([0, 0.9, 0]);
   const [placeOrbitPivotMode, setPlaceOrbitPivotMode] = useState(false);
@@ -627,9 +659,48 @@ export default function App() {
   const [currentProjectTitle, setCurrentProjectTitle] = useState('Workspace Kosong');
   const [savedProjects, setSavedProjects] = useState<KinetixProjectData[]>(() => loadSavedProjectsList());
   const [autosaveDraft, setAutosaveDraft] = useState<KinetixProjectData | null>(() => loadAutosaveDraft());
-  const [showHomeScreen, setShowHomeScreen] = useState<boolean>(
-    () => !(initialSessionRef.current?.inEditor)
+  const [showHomeScreen, setShowHomeScreen] = useState<boolean>(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('autostart') === '1') return false;
+    } catch {
+      // ignore URL parsing errors
+    }
+    return !(initialSessionRef.current?.inEditor);
+  });
+  const [showTutorialPage, setShowTutorialPage] = useState<boolean>(() =>
+    isTutorialLocation(window.location.pathname, window.location.search, window.location.hash)
   );
+  const openTutorialPage = useCallback(() => {
+    setIsPlaying(false);
+    setShowTutorialPage(true);
+    try {
+      if (window.location.pathname !== TUTORIAL_ROUTE_PATH) {
+        window.history.pushState({ page: 'tutorial-petani-sawah' }, '', TUTORIAL_ROUTE_PATH);
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+  const closeTutorialPage = useCallback(() => {
+    setShowTutorialPage(false);
+    try {
+      if (isTutorialLocation(window.location.pathname, window.location.search, window.location.hash)) {
+        window.history.pushState({ page: 'studio' }, '', '/');
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+  useEffect(() => {
+    const onPopState = () => {
+      setShowTutorialPage(
+        isTutorialLocation(window.location.pathname, window.location.search, window.location.hash)
+      );
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [projectModalTab, setProjectModalTab] = useState<ProjectModalTab>('load');
@@ -697,6 +768,8 @@ export default function App() {
   glbLibraryItemsRef.current = glbLibraryItems;
   const [glbLibraryLoading, setGlbLibraryLoading] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
+  const [explainerPanelOpen, setExplainerPanelOpen] = useState(false);
+  const spawnFocusTimerRef = useRef<number | null>(null);
   const [uvEditorOpen, setUvEditorOpen] = useState(false);
   const [activeWorkspace, setActiveWorkspace] = useState<BlenderWorkspaceId>('layout');
   const [compositingConfig, setCompositingConfig] = useState<CompositingConfig>(() => ({
@@ -955,6 +1028,510 @@ export default function App() {
       return id;
     },
     [applySelectionState, commitNodes, plugins, webglCaps]
+  );
+
+  // =========================================================================
+  // 100% AI-Free Explainer Fast-Builder Handlers
+  // =========================================================================
+  const handleSpawnSvgIcon3D = useCallback(
+    (opts: {
+      name: string;
+      svgMarkup: string;
+      depth: number;
+      bevel: boolean;
+      overrideColor?: string;
+    }) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const layers = parseSvgMarkupToOutlines(
+        opts.svgMarkup,
+        opts.overrideColor || '#f59e0b',
+        1.45
+      );
+      if (layers.length === 0) {
+        showToast('Kode SVG tidak memiliki path/bentuk yang dapat diekstrusi.');
+        return;
+      }
+      pushSceneHistory(`Tambah Ikon 3D: ${opts.name}`);
+      const { object, primaryProceduralSpec } = buildExtrudedSvgGroup(layers, {
+        depth: opts.depth,
+        bevel: opts.bevel,
+        overrideColor: opts.overrideColor,
+        name: opts.name,
+      });
+      const id = makeId('svg3d');
+      const pos: Vec3Tuple = [...cursor3D];
+      object.position.set(pos[0], pos[1], pos[2]);
+      vp.registerObject(id, object);
+
+      const baseColor = opts.overrideColor || layers[0]?.color || '#f59e0b';
+      const newNode: SceneNodeMeta = {
+        id,
+        name: opts.name,
+        kind: 'custom_mesh',
+        assetKey: 'svg_extrude_3d',
+        visible: true,
+        locked: false,
+        position: pos,
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: {
+          ...DEFAULT_MATERIAL_CONFIG,
+          color: baseColor,
+          roughness: 0.36,
+          metalness: 0.16,
+        },
+        proceduralGeometry: primaryProceduralSpec ?? undefined,
+        hasCustomGeometry: true,
+        keyframes: [],
+      };
+      commitNodes((prev) => [...prev, newNode]);
+      applySelectionState([id], id);
+      setCameraViewMode('orbit');
+      setIsPlaying(false);
+      if (spawnFocusTimerRef.current !== null) {
+        window.clearTimeout(spawnFocusTimerRef.current);
+      }
+      spawnFocusTimerRef.current = window.setTimeout(() => {
+        spawnFocusTimerRef.current = null;
+        viewportRef.current?.focusObject(id);
+      }, 40);
+      showToast(`Ikon 3D "${opts.name}" ditambahkan ke panggung`);
+    },
+    [applySelectionState, commitNodes, cursor3D, pushSceneHistory, showToast]
+  );
+
+  const handleSpawnExplainerPropKit = useCallback(
+    (kitId: ExplainerPropKitId, accentColor?: string) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      pushSceneHistory(`Tambah Kit Explainer: ${kitId}`);
+      const group = buildExplainerPropKit(kitId, accentColor);
+      const id = makeId('kit');
+      const pos: Vec3Tuple = [...cursor3D];
+      group.position.set(pos[0], pos[1], pos[2]);
+      vp.registerObject(id, group);
+
+      const newNode: SceneNodeMeta = {
+        id,
+        name: group.name || kitId,
+        kind: 'custom_mesh',
+        assetKey: `explainer_kit_${kitId}`,
+        visible: true,
+        locked: false,
+        position: pos,
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: { ...DEFAULT_MATERIAL_CONFIG, roughness: 0.42, metalness: 0.2 },
+        hasCustomGeometry: true,
+        keyframes: [],
+      };
+      commitNodes((prev) => [...prev, newNode]);
+      applySelectionState([id], id);
+      setCameraViewMode('orbit');
+      setIsPlaying(false);
+      if (spawnFocusTimerRef.current !== null) {
+        window.clearTimeout(spawnFocusTimerRef.current);
+      }
+      spawnFocusTimerRef.current = window.setTimeout(() => {
+        spawnFocusTimerRef.current = null;
+        viewportRef.current?.focusObject(id);
+      }, 40);
+      showToast(`"${newNode.name}" ditambahkan`);
+    },
+    [applySelectionState, commitNodes, cursor3D, pushSceneHistory, showToast]
+  );
+
+  const measureNodeRestBounds = useCallback(
+    (vp: ViewportHandle, node: SceneNodeMeta) => {
+      const obj = vp.getObject(node.id);
+      if (!obj) return null;
+      const prevPos = obj.position.clone();
+      const prevRot = obj.rotation.clone();
+      const prevScale = obj.scale.clone();
+      const prevVis = obj.visible;
+      obj.position.set(node.position[0], node.position[1], node.position[2]);
+      obj.rotation.set(node.rotation[0], node.rotation[1], node.rotation[2]);
+      obj.scale.set(node.scale[0], node.scale[1], node.scale[2]);
+      obj.visible = true;
+      const bounds = computeObjectWorldBounds(obj);
+      obj.position.copy(prevPos);
+      obj.rotation.copy(prevRot);
+      obj.scale.copy(prevScale);
+      obj.visible = prevVis;
+      obj.updateMatrixWorld(true);
+      return bounds;
+    },
+    []
+  );
+
+  const handleApplySmartLayout = useCallback(
+    (mode: SmartLayoutMode, spacing: number, targetNodeIds?: string[]) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const curNodes = nodesRef.current;
+      const targetSet = targetNodeIds && targetNodeIds.length > 0 ? new Set(targetNodeIds) : null;
+      const targets = curNodes.filter(
+        (n) =>
+          n.kind !== 'light' &&
+          n.kind !== 'camera' &&
+          n.visible &&
+          (!targetSet || targetSet.has(n.id))
+      );
+      if (targets.length === 0) return;
+
+      pushSceneHistory('Tata Rapi Otomatis');
+      const layoutInputs = targets.map((n) => {
+        const b = measureNodeRestBounds(vp, n);
+        return {
+          id: n.id,
+          position: n.position,
+          boundsMinY: b?.hasGeometry ? b.min[1] : n.position[1],
+          sizeX: b?.hasGeometry ? Math.max(0.5, b.size[0]) : 1,
+          sizeZ: b?.hasGeometry ? Math.max(0.5, b.size[2]) : 1,
+        };
+      });
+      const results = computeAutoLayoutTransforms(layoutInputs, mode, spacing);
+      const posMap = new Map(results.map((r) => [r.id, r.position]));
+      commitNodes((prev) =>
+        prev.map((n) => {
+          const nextPos = posMap.get(n.id);
+          if (!nextPos) return n;
+          const obj = vp.getObject(n.id);
+          if (obj) {
+            obj.position.set(nextPos[0], nextPos[1], nextPos[2]);
+            obj.updateMatrixWorld(true);
+          }
+          return { ...n, position: nextPos };
+        })
+      );
+
+      // Compute combined span so orbit camera frames all laid-out objects clearly
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      results.forEach((r) => {
+        if (r.position[0] < minX) minX = r.position[0];
+        if (r.position[0] > maxX) maxX = r.position[0];
+        if (r.position[2] < minZ) minZ = r.position[2];
+        if (r.position[2] > maxZ) maxZ = r.position[2];
+      });
+      const centerX = Number.isFinite(minX) ? (minX + maxX) * 0.5 : 0;
+      const centerZ = Number.isFinite(minZ) ? (minZ + maxZ) * 0.5 : 0;
+      const span = Math.max(2.2, Math.hypot(maxX - minX, maxZ - minZ) + 2.4);
+      if (spawnFocusTimerRef.current !== null) {
+        window.clearTimeout(spawnFocusTimerRef.current);
+        spawnFocusTimerRef.current = null;
+      }
+      setIsPlaying(false);
+      setCameraViewMode('orbit');
+      vp.setOrbitTarget([centerX, 0.85, centerZ], Math.max(7.2, span * 1.35));
+      vp.requestRender();
+      showToast(`${results.length} objek dirapikan (${mode})`);
+    },
+    [commitNodes, measureNodeRestBounds, pushSceneHistory, showToast]
+  );
+
+  const handleApplyMotionAtPlayhead = useCallback(
+    (nodeId: string, preset: MotionPresetId, startTime: number, animDur: number) => {
+      const target = nodesRef.current.find((n) => n.id === nodeId);
+      if (!target) return;
+      pushSceneHistory(`Animasi ${preset}`);
+      setStudioMode('animate');
+      setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
+      setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
+      const newKfs = generateMotionPresetKeyframes(target, preset, animDur, startTime);
+      const isPathChoreo =
+        preset === 'walk_a_to_b' ||
+        preset === 'drive_turn_curve' ||
+        preset === 'fly_passby' ||
+        preset === 'fly_orbit';
+      const isFlyingChoreo = preset === 'fly_passby' || preset === 'fly_orbit';
+      const isHumanoidTarget =
+        target.assetKey === 'realistic_human' || Boolean(target.autoRigHumanoid);
+
+      commitNodes((prev) =>
+        prev.map((n) => {
+          if (n.id !== nodeId) return n;
+          const endTime = newKfs[newKfs.length - 1]?.time ?? startTime + animDur;
+          const kept = n.keyframes.filter(
+            (k) => k.time < startTime - 0.05 || k.time > endTime + 0.05
+          );
+          return {
+            ...n,
+            ...(isPathChoreo
+              ? {
+                  smoothPath: true,
+                  autoOrientPath: true,
+                  autoBank: isFlyingChoreo,
+                  ...(preset === 'walk_a_to_b' && isHumanoidTarget
+                    ? { characterAction: 'walk' as const }
+                    : {}),
+                }
+              : {}),
+            keyframes: [...kept, ...newKfs].sort((a, b) => a.time - b.time),
+          };
+        })
+      );
+      const maxEnd = Math.max(duration, ...newKfs.map((k) => k.time));
+      if (maxEnd > duration) setDuration(Math.min(180, Math.ceil(maxEnd)));
+      setCurrentTime(startTime);
+      setIsPlaying(true);
+      showToast(`Animasi "${preset}" diterapkan mulai ${startTime.toFixed(2)}s`);
+    },
+    [commitNodes, duration, pushSceneHistory, showToast]
+  );
+
+  const handleApplyStaggerEntrance = useCallback(
+    (
+      nodeIds: string[],
+      preset: MotionPresetId,
+      startTime: number,
+      stepDelay: number,
+      animDuration: number,
+      customTimes?: number[]
+    ) => {
+      const targetSet = new Set(nodeIds);
+      const targets = nodesRef.current.filter((n) => targetSet.has(n.id));
+      if (targets.length === 0) return;
+
+      pushSceneHistory('Stagger Animasi Berurutan');
+      const targetIds = targets.map((t) => t.id);
+      setStagedPoseNodeIds((prev) => prev.filter((x) => !targetIds.includes(x)));
+      setStagedMaterialNodeIds((prev) => prev.filter((x) => !targetIds.includes(x)));
+
+      const kfMap = buildStaggerEntranceKeyframes(targets, {
+        preset,
+        startTime,
+        stepDelay,
+        animDuration,
+        customTimes,
+      });
+
+      let maxT = duration;
+      Object.values(kfMap).forEach((kfs) => {
+        kfs.forEach((k) => {
+          if (k.time > maxT) maxT = k.time;
+        });
+      });
+      if (maxT > duration) setDuration(Math.min(180, Math.ceil(maxT + 0.5)));
+
+      commitNodes((prev) =>
+        prev.map((n) => (kfMap[n.id] ? { ...n, keyframes: kfMap[n.id] } : n))
+      );
+      setCurrentTime(0);
+      setIsPlaying(true);
+      showToast(`${targets.length} objek dianimasikan berurutan`);
+    },
+    [commitNodes, duration, pushSceneHistory, showToast]
+  );
+
+  const handleApplyAutoCameraFocus = useCallback(
+    (stops: Array<{ nodeId: string; startTime: number; holdDuration: number }>, fov = 44) => {
+      const vp = viewportRef.current;
+      if (!vp || stops.length === 0) return;
+
+      pushSceneHistory('Buat Auto-Kamera Fokus');
+      const curNodes = nodesRef.current;
+      const focusStops = stops
+        .map((st) => {
+          const nd = curNodes.find((n) => n.id === st.nodeId);
+          if (!nd) return null;
+          const b = measureNodeRestBounds(vp, nd);
+          const center: Vec3Tuple = b?.hasGeometry
+            ? b.center
+            : [nd.position[0], nd.position[1] + 0.75, nd.position[2]];
+          const radius = b?.hasGeometry
+            ? Math.max(0.85, Math.hypot(b.size[0], b.size[1], b.size[2]) * 0.5)
+            : 1.2;
+          return {
+            nodeId: nd.id,
+            center,
+            radius,
+            startTime: st.startTime,
+            holdDuration: st.holdDuration,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      if (focusStops.length === 0) return;
+
+      const camKfs = buildAutoCameraFocusKeyframes(focusStops, { fov });
+      const lastCamTime = camKfs[camKfs.length - 1]?.time ?? duration;
+      if (lastCamTime > duration) setDuration(Math.min(180, Math.ceil(lastCamTime + 0.5)));
+
+      const existingCam = curNodes.find((n) => n.kind === 'camera');
+      if (existingCam) {
+        commitNodes((prev) =>
+          prev.map((n) =>
+            n.id === existingCam.id
+              ? {
+                  ...n,
+                  keyframes: camKfs,
+                  position: camKfs[0]?.position ?? n.position,
+                  cameraTarget: camKfs[0]?.cameraTarget ?? n.cameraTarget,
+                  cameraFov: fov,
+                }
+              : n
+          )
+        );
+      } else {
+        const camId = makeId('cam');
+        const built = buildBuiltinObject('director_camera', webglCaps.isSoftwareGl, webglCaps.maxAniso);
+        const startPos: Vec3Tuple = camKfs[0]?.position ?? [0, 2.2, 6];
+        built.object.position.set(startPos[0], startPos[1], startPos[2]);
+        vp.registerObject(camId, built.object);
+        const newCam: SceneNodeMeta = {
+          id: camId,
+          name: 'Kamera Sutradara',
+          kind: 'camera',
+          assetKey: 'director_camera',
+          visible: true,
+          locked: false,
+          position: startPos,
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          material: built.defaultMat,
+          cameraTarget: camKfs[0]?.cameraTarget ?? [0, 0.8, 0],
+          cameraFov: fov,
+          keyframes: camKfs,
+        };
+        commitNodes((prev) => [...prev, newCam]);
+      }
+
+      setCameraViewMode('director');
+      setCurrentTime(0);
+      setIsPlaying(true);
+      vp.requestRender();
+      showToast(`Kamera Sutradara otomatis menyusuri ${focusStops.length} objek`);
+    },
+    [commitNodes, duration, measureNodeRestBounds, pushSceneHistory, showToast, webglCaps]
+  );
+
+  const handleBuildVoiceDrivenTimeline = useCallback(
+    (opts: {
+      cues: SubtitleCue[];
+      audioClips: AudioClip[];
+      syncObjectsEntrance: boolean;
+      syncAutoCamera: boolean;
+      animatePresenter: boolean;
+      entrancePreset: MotionPresetId;
+    }) => {
+      const vp = viewportRef.current;
+      if (!vp || opts.cues.length === 0) return;
+
+      pushSceneHistory('Bangun Timeline Explainer Otomatis');
+      setSubtitles(opts.cues);
+      setSubtitleConfig((prev) => ({ ...prev, enabled: true }));
+
+      if (opts.audioClips.length > 0) {
+        setAudioClips((prev) => [
+          ...prev.filter((c) => c.kind !== 'voiceover'),
+          ...opts.audioClips,
+        ]);
+      }
+
+      const maxCueEnd = Math.max(...opts.cues.map((c) => c.endTime), 4);
+      setDuration(Math.min(180, Math.ceil(maxCueEnd + 0.6)));
+
+      const curNodes = nodesRef.current;
+      const stageObjs = curNodes.filter(
+        (n) => n.kind !== 'light' && n.kind !== 'camera' && n.visible && n.assetKey !== 'realistic_human'
+      );
+
+      let updatedNodes = curNodes.map((n) => {
+        if (opts.animatePresenter && n.assetKey === 'realistic_human') {
+          return {
+            ...n,
+            characterAction: 'talk' as const,
+            lipSyncEnabled: true,
+          };
+        }
+        return n;
+      });
+
+      if (opts.syncObjectsEntrance && stageObjs.length > 0) {
+        const customTimes = stageObjs.map((_, idx) => {
+          const cue = opts.cues[Math.min(idx, opts.cues.length - 1)];
+          return cue ? cue.startTime : idx * 1.5;
+        });
+        const kfMap = buildStaggerEntranceKeyframes(stageObjs, {
+          preset: opts.entrancePreset,
+          animDuration: 0.75,
+          customTimes,
+        });
+        updatedNodes = updatedNodes.map((n) =>
+          kfMap[n.id] ? { ...n, keyframes: kfMap[n.id] } : n
+        );
+      }
+
+      if (opts.syncAutoCamera && stageObjs.length > 0) {
+        const focusStops = opts.cues.map((cue, idx) => {
+          const nd = stageObjs[idx % stageObjs.length];
+          const b = measureNodeRestBounds(vp, nd);
+          const center: Vec3Tuple = b?.hasGeometry
+            ? b.center
+            : [nd.position[0], nd.position[1] + 0.75, nd.position[2]];
+          const radius = b?.hasGeometry
+            ? Math.max(0.85, Math.hypot(b.size[0], b.size[1], b.size[2]) * 0.5)
+            : 1.2;
+          return {
+            nodeId: nd.id,
+            center,
+            radius,
+            startTime: cue.startTime,
+            holdDuration: Math.max(0.8, cue.endTime - cue.startTime),
+          };
+        });
+        const camKfs = buildAutoCameraFocusKeyframes(focusStops, { fov: 44 });
+        const existingCam = updatedNodes.find((n) => n.kind === 'camera');
+        if (existingCam) {
+          updatedNodes = updatedNodes.map((n) =>
+            n.id === existingCam.id
+              ? {
+                  ...n,
+                  keyframes: camKfs,
+                  position: camKfs[0]?.position ?? n.position,
+                  cameraTarget: camKfs[0]?.cameraTarget ?? n.cameraTarget,
+                  cameraFov: 44,
+                }
+              : n
+          );
+        } else {
+          const camId = makeId('cam');
+          const built = buildBuiltinObject('director_camera', webglCaps.isSoftwareGl, webglCaps.maxAniso);
+          const startPos: Vec3Tuple = camKfs[0]?.position ?? [0, 2.2, 6];
+          built.object.position.set(startPos[0], startPos[1], startPos[2]);
+          vp.registerObject(camId, built.object);
+          updatedNodes.push({
+            id: camId,
+            name: 'Kamera Sutradara',
+            kind: 'camera',
+            assetKey: 'director_camera',
+            visible: true,
+            locked: false,
+            position: startPos,
+            rotation: [0, 0, 0],
+            scale: [1, 1, 1],
+            material: built.defaultMat,
+            cameraTarget: camKfs[0]?.cameraTarget ?? [0, 0.8, 0],
+            cameraFov: 44,
+            keyframes: camKfs,
+          });
+        }
+        setCameraViewMode('director');
+      }
+
+      commitNodes(updatedNodes);
+      setCurrentTime(0);
+      setIsPlaying(true);
+      vp.requestRender();
+      showToast(
+        `Timeline Explainer siap (${opts.cues.length} segmen${opts.audioClips.length > 0 ? ' + suara TTS' : ''})`
+      );
+    },
+    [commitNodes, measureNodeRestBounds, pushSceneHistory, showToast, webglCaps]
   );
 
   const clearProjectLoadDismissTimer = useCallback(() => {
@@ -5126,6 +5703,120 @@ export default function App() {
     [loadStoryboardSceneIntoViewport, showToast]
   );
 
+  const handleBuildManualStoryboard = useCallback(
+    (opts: {
+      projectTitle: string;
+      drafts: Array<ManualStoryboardSceneDraft & { audioClip?: AudioClip }>;
+      populateStarterStage: boolean;
+    }) => {
+      if (!opts.drafts || opts.drafts.length === 0) {
+        showToast('Tulis minimal 1 babak cerita untuk membuat storyboard.');
+        return;
+      }
+      setStoryboardPlayingAll(false);
+
+      const created: StoryboardSceneRecord[] = opts.drafts.map((d, idx) => {
+        const env: EnvironmentPreset = d.suggestedEnv || 'daylight_world';
+        const sceneNodes: SerializedProjectNode[] = [];
+
+        if (opts.populateStarterStage) {
+          const dioramaDef = EXPLAINER_DIORAMAS.find((item) => item.id === d.suggestedDiorama);
+          const dioramaGroup = buildExplainerDiorama(d.suggestedDiorama);
+          const dioramaId = makeId(`sb${idx}_dio`);
+          sceneNodes.push({
+            meta: {
+              id: dioramaId,
+              name: dioramaDef?.label || 'Latar Cerita',
+              kind: 'custom_mesh',
+              assetKey: d.suggestedDiorama,
+              visible: true,
+              locked: false,
+              position: [0, 0, 0],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+              material: { ...DEFAULT_MATERIAL_CONFIG, roughness: 0.6, metalness: 0.08 },
+              hasCustomGeometry: true,
+              keyframes: [],
+            },
+            serializedParts: serializeObjectParts(dioramaGroup),
+          });
+
+          const camBuilt = buildBuiltinObject(
+            'director_camera',
+            webglCaps.isSoftwareGl,
+            webglCaps.maxAniso
+          );
+          const startPos: Vec3Tuple = idx % 2 === 0 ? [-2.2, 3.6, 9.2] : [2.4, 3.4, 9.0];
+          const endPos: Vec3Tuple = idx % 2 === 0 ? [1.8, 3.2, 8.6] : [-1.8, 3.5, 8.8];
+          const camId = makeId(`sb${idx}_cam`);
+          sceneNodes.push({
+            meta: {
+              id: camId,
+              name: 'Kamera Sutradara',
+              kind: 'camera',
+              assetKey: 'director_camera',
+              visible: true,
+              locked: false,
+              position: startPos,
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+              material: camBuilt.defaultMat,
+              cameraTarget: [0, 1.0, 0],
+              cameraFov: 44,
+              keyframes: [
+                {
+                  id: makeId('kf'),
+                  time: 0,
+                  position: startPos,
+                  cameraTarget: [0, 1.0, 0],
+                  cameraFov: 44,
+                  easing: 'easeInOut',
+                },
+                {
+                  id: makeId('kf'),
+                  time: Math.max(2, d.duration || 6),
+                  position: endPos,
+                  cameraTarget: [0, 1.0, 0],
+                  cameraFov: 42,
+                  easing: 'easeInOut',
+                },
+              ],
+            },
+          });
+        }
+
+        return {
+          id: makeId(`sb${idx}`),
+          title: d.title,
+          duration: d.duration || 6,
+          narrationScript: d.narrationScript || '',
+          visualPrompt: '',
+          cameraViewMode: opts.populateStarterStage ? 'director' : 'orbit',
+          environmentPreset: env,
+          lightingConfig: { ...LIGHTING_PRESETS[env] },
+          effectsConfig: { ...DEFAULT_EFFECTS_CONFIG },
+          showGrid: env === 'studio_dark' || env === 'studio_light',
+          nodes: sceneNodes,
+          audioClips: d.audioClip ? [d.audioClip] : [],
+          subtitles: d.cues,
+          subtitleConfig: { ...DEFAULT_SUBTITLE_CONFIG, enabled: true },
+          updatedAt: new Date().toISOString(),
+        };
+      });
+
+      setCurrentProjectTitle(opts.projectTitle || 'Cerita Explainer');
+      setActiveSampleId('custom_project');
+      setStoryboardScenes(created);
+      if (created[0]) {
+        loadStoryboardSceneIntoViewport(created[0], false);
+      }
+      showToast(
+        `Storyboard "${opts.projectTitle}" (${created.length} babak) siap${opts.populateStarterStage ? ' + Latar 3D!' : '!'}`
+      );
+    },
+    [loadStoryboardSceneIntoViewport, showToast, webglCaps.isSoftwareGl, webglCaps.maxAniso]
+  );
+
   const handleGenerateStoryboardScene3D = useCallback(
     async (id: string) => {
       const synced = syncActiveStoryboardScene();
@@ -6282,6 +6973,25 @@ export default function App() {
     applySelectionState(allIds, primary);
     showToast(`${allIds.length} objek dipilih`);
   }, [nodes, selectedId, applySelectionState, showToast]);
+
+  const handleSelectNodes = useCallback(
+    (hitIds: string[], mode: MarqueeSelectMode) => {
+      setSelectedFaceIndices([]);
+      setSelectedVertexIds([]);
+      const merged = mergeMultiSelectIds(selectedIdsRef.current, hitIds, mode);
+      const nextPrimary =
+        merged.length === 0
+          ? null
+          : selectedIdRef.current && merged.includes(selectedIdRef.current)
+          ? selectedIdRef.current
+          : merged[merged.length - 1];
+      applySelectionState(merged, nextPrimary);
+      if (merged.length >= 2) {
+        showToast(`${merged.length} objek dipilih`);
+      }
+    },
+    [applySelectionState, showToast]
+  );
 
   const handleClearSelection = useCallback(() => {
     applySelectionState([], null);
@@ -7665,6 +8375,285 @@ export default function App() {
     duplicateNodeRoots(targets);
   }, [selectedIds, selectedId, duplicateNodeRoots]);
 
+  const handleSpawnDiorama = useCallback(
+    (dioramaId: ExplainerDioramaId) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const metaDef = EXPLAINER_DIORAMAS.find((d) => d.id === dioramaId);
+      const label = metaDef?.label || dioramaId;
+      pushSceneHistory(`Pasang Latar: ${label}`);
+
+      const oldDioramas = nodesRef.current.filter((n) => n.assetKey.startsWith('diorama_'));
+      const oldIds = new Set(oldDioramas.map((n) => n.id));
+      for (const old of oldDioramas) {
+        cacheObjectForUndo(old.id);
+        vp.removeObject(old.id);
+      }
+
+      const group = buildExplainerDiorama(dioramaId);
+      const id = makeId('diorama');
+      group.position.set(0, 0, 0);
+      vp.registerObject(id, group);
+
+      const newNode: SceneNodeMeta = {
+        id,
+        name: label,
+        kind: 'custom_mesh',
+        assetKey: dioramaId,
+        visible: true,
+        locked: false,
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: { ...DEFAULT_MATERIAL_CONFIG, roughness: 0.6, metalness: 0.08 },
+        hasCustomGeometry: true,
+        keyframes: [],
+      };
+      commitNodes((prev) => [...prev.filter((n) => !oldIds.has(n.id)), newNode]);
+      applySelectionState([id], id);
+
+      const env: EnvironmentPreset = metaDef?.recommendedEnv ?? 'daylight_world';
+      setEnvironmentPreset(env);
+      setLightingConfig({ ...LIGHTING_PRESETS[env] });
+      setShowGrid(env === 'studio_dark' || env === 'studio_light');
+
+      if (spawnFocusTimerRef.current !== null) {
+        window.clearTimeout(spawnFocusTimerRef.current);
+      }
+      setCameraViewMode('orbit');
+      setIsPlaying(false);
+      spawnFocusTimerRef.current = window.setTimeout(() => {
+        spawnFocusTimerRef.current = null;
+        viewportRef.current?.setOrbitTarget([0, 0.9, 0], 11.5);
+        viewportRef.current?.requestRender();
+      }, 40);
+      showToast(`Latar "${label}" siap di panggung!`);
+    },
+    [applySelectionState, cacheObjectForUndo, commitNodes, pushSceneHistory, showToast]
+  );
+
+  const handleSpawnStoryProp = useCallback(
+    (propId: ExplainerStoryPropId) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const propDef = EXPLAINER_STORY_PROPS.find((p) => p.id === propId);
+      const label = propDef?.label || propId;
+      pushSceneHistory(`Tambah Prop Cerita: ${label}`);
+      const group = buildExplainerStoryProp(propId);
+      const id = makeId('prop');
+      const pos: Vec3Tuple = [...cursor3D];
+      group.position.set(pos[0], pos[1], pos[2]);
+      vp.registerObject(id, group);
+
+      const newNode: SceneNodeMeta = {
+        id,
+        name: group.name || label,
+        kind: 'custom_mesh',
+        assetKey: propId,
+        visible: true,
+        locked: false,
+        position: pos,
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: { ...DEFAULT_MATERIAL_CONFIG, roughness: 0.5, metalness: 0.1 },
+        hasCustomGeometry: true,
+        keyframes: [],
+      };
+      commitNodes((prev) => [...prev, newNode]);
+      applySelectionState([id], id);
+      setCameraViewMode('orbit');
+      setIsPlaying(false);
+      if (spawnFocusTimerRef.current !== null) {
+        window.clearTimeout(spawnFocusTimerRef.current);
+      }
+      spawnFocusTimerRef.current = window.setTimeout(() => {
+        spawnFocusTimerRef.current = null;
+        viewportRef.current?.focusObject(id);
+      }, 40);
+      showToast(`Prop "${newNode.name}" ditambahkan ke panggung`);
+    },
+    [applySelectionState, commitNodes, cursor3D, pushSceneHistory, showToast]
+  );
+
+  const handleBulkDuplicatePattern = useCallback(
+    (opts: {
+      nodeId: string;
+      pattern: BulkDuplicatePattern;
+      rows: number;
+      cols: number;
+      count: number;
+      spacing: number;
+      radius: number;
+      organicVariation: boolean;
+      groupTogether: boolean;
+    }) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const orig = nodesRef.current.find((n) => n.id === opts.nodeId);
+      const origObj = vp.getObject(opts.nodeId);
+      if (!orig || !origObj) {
+        showToast('Pilih 1 objek prop atau model terlebih dahulu untuk digandakan.');
+        return;
+      }
+      if (orig.kind === 'group' || orig.kind === 'camera' || orig.kind === 'light') {
+        showToast('Pilih objek prop/model 3D (bukan grup/kamera/lampu) untuk digandakan massal.');
+        return;
+      }
+
+      const transforms = computeBulkDuplicateTransforms({
+        origin: orig.position,
+        pattern: opts.pattern,
+        rows: opts.rows,
+        cols: opts.cols,
+        count: opts.count,
+        spacing: opts.spacing,
+        radius: opts.radius,
+        organicVariation: opts.organicVariation,
+        seed: Math.round(Date.now() % 100000),
+      });
+      if (transforms.length === 0) return;
+
+      pushSceneHistory(`Gandakan Massal (${transforms.length + 1}x)`);
+
+      const canCloneLiveMesh =
+        orig.kind === 'imported' ||
+        orig.kind === 'custom_mesh' ||
+        orig.kind === 'shape2d' ||
+        orig.hasCustomGeometry;
+
+      const createdMetas: SceneNodeMeta[] = [];
+      const createdIds: string[] = [];
+
+      transforms.forEach((tf, idx) => {
+        const cloneId = makeId('dup');
+        const nextScale: Vec3Tuple = [
+          Number((orig.scale[0] * tf.scaleFactor).toFixed(3)),
+          Number((orig.scale[1] * tf.scaleFactor).toFixed(3)),
+          Number((orig.scale[2] * tf.scaleFactor).toFixed(3)),
+        ];
+        const nextRot: Vec3Tuple = [
+          orig.rotation[0],
+          Number((orig.rotation[1] + tf.rotationYDelta).toFixed(3)),
+          orig.rotation[2],
+        ];
+        const cloneMeta: SceneNodeMeta = {
+          ...orig,
+          id: cloneId,
+          parentId: undefined,
+          parentSocket: undefined,
+          name: `${orig.name} #${idx + 2}`,
+          position: tf.position,
+          rotation: nextRot,
+          scale: nextScale,
+          material: { ...orig.material },
+          keyframes: [],
+        };
+
+        const cloneObj = canCloneLiveMesh
+          ? cloneOwnObject3D(origObj)
+          : rebuildObjectFromProjectNode(
+              { meta: cloneMeta },
+              plugins,
+              webglCaps.isSoftwareGl,
+              webglCaps.maxAniso
+            );
+        cloneObj.position.set(tf.position[0], tf.position[1], tf.position[2]);
+        cloneObj.rotation.set(nextRot[0], nextRot[1], nextRot[2]);
+        cloneObj.scale.set(nextScale[0], nextScale[1], nextScale[2]);
+        cloneObj.visible = true;
+        vp.registerObject(cloneId, cloneObj);
+        createdMetas.push(cloneMeta);
+        createdIds.push(cloneId);
+      });
+
+      if (opts.groupTogether) {
+        const allMemberIds = [orig.id, ...createdIds];
+        const groupId = makeId('grp');
+        const groupName = `Grup ${orig.name} (${allMemberIds.length})`;
+        const groupObj = new THREE.Group();
+        groupObj.name = groupName;
+        groupObj.position.set(orig.position[0], orig.position[1], orig.position[2]);
+        vp.registerObject(groupId, groupObj);
+
+        const groupLocalTransforms = new Map<
+          string,
+          { position: Vec3Tuple; rotation: Vec3Tuple; scale: Vec3Tuple }
+        >();
+        for (const mid of allMemberIds) {
+          const localTf = vp.setObjectParent(mid, groupId, true);
+          if (localTf) {
+            groupLocalTransforms.set(mid, localTf);
+          }
+        }
+
+        const groupMeta: SceneNodeMeta = {
+          id: groupId,
+          name: groupName,
+          kind: 'group',
+          assetKey: 'group',
+          visible: true,
+          locked: false,
+          position: [...orig.position] as Vec3Tuple,
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          material: { ...DEFAULT_MATERIAL_CONFIG, color: '#38bdf8' },
+          keyframes: [],
+        };
+
+        commitNodes((prev) => [
+          ...prev.map((n) => {
+            if (n.id === orig.id) {
+              const ltf = groupLocalTransforms.get(orig.id);
+              return ltf
+                ? {
+                    ...n,
+                    parentId: groupId,
+                    position: ltf.position,
+                    rotation: ltf.rotation,
+                    scale: ltf.scale,
+                  }
+                : { ...n, parentId: groupId };
+            }
+            return n;
+          }),
+          ...createdMetas.map((cm) => {
+            const ltf = groupLocalTransforms.get(cm.id);
+            return ltf
+              ? {
+                  ...cm,
+                  parentId: groupId,
+                  position: ltf.position,
+                  rotation: ltf.rotation,
+                  scale: ltf.scale,
+                }
+              : { ...cm, parentId: groupId };
+          }),
+          groupMeta,
+        ]);
+        applySelectionState([groupId], groupId);
+      } else {
+        commitNodes((prev) => [...prev, ...createdMetas]);
+        applySelectionState([orig.id, ...createdIds], orig.id);
+      }
+
+      setCameraViewMode('orbit');
+      setIsPlaying(false);
+      vp.requestRender();
+      showToast(
+        `${transforms.length + 1} objek "${orig.name}" disusun (${opts.pattern}${opts.groupTogether ? ' · dalam 1 Grup' : ''})`
+      );
+    },
+    [
+      applySelectionState,
+      commitNodes,
+      plugins,
+      pushSceneHistory,
+      showToast,
+      webglCaps.isSoftwareGl,
+      webglCaps.maxAniso,
+    ]
+  );
+
   const handleBatchJoinMeshes = useCallback(() => {
     const targets = selectedIds.length >= 2 ? selectedIds : [];
     if (targets.length < 2) {
@@ -7821,6 +8810,11 @@ export default function App() {
           showToast('Pemilihan titik poros orbit dibatalkan');
           return;
         }
+        if (boxSelectMode) {
+          setBoxSelectMode(false);
+          showToast('Mode Seleksi Kotak dimatikan');
+          return;
+        }
         if (studioMode === 'poly_draw' && polyDrawPoints.length > 0) {
           setPolyDrawPoints([]);
           showToast('Gambar poligon dibatalkan');
@@ -7854,7 +8848,7 @@ export default function App() {
         return;
       }
 
-      if (showHomeScreen || shortcutsOpen) return;
+      if (showHomeScreen || showTutorialPage || shortcutsOpen) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && studioMode === 'animate') {
         e.preventDefault();
@@ -7901,6 +8895,21 @@ export default function App() {
         setTransformMode('rotate');
       } else if ((e.key === 's' || e.key === 'S') && cameraViewMode !== 'director') {
         setTransformMode('scale');
+      } else if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (studioMode === 'animate' || studioMode === 'model_edit') {
+          e.preventDefault();
+          setBoxSelectMode((prev) => {
+            const next = !prev;
+            if (next) {
+              setPlaceCursorMode(false);
+              setPlaceOrbitPivotMode(false);
+              showToast('Seleksi Kotak aktif — Seret kotak di viewport (Esc untuk keluar)');
+            } else {
+              showToast('Seleksi Kotak dimatikan');
+            }
+            return next;
+          });
+        }
       } else if (e.shiftKey && (e.key === 'c' || e.key === 'C')) {
         e.preventDefault();
         setCursor3D([0, 0, 0]);
@@ -7982,7 +8991,9 @@ export default function App() {
     polyDrawPoints.length,
     placeCursorMode,
     placeOrbitPivotMode,
+    boxSelectMode,
     showHomeScreen,
+    showTutorialPage,
     shortcutsOpen,
     aiPromptOpen,
     exportOpen,
@@ -8223,7 +9234,10 @@ export default function App() {
         prevNode?.assetKey === 'callout_3d' ||
         prevNode?.assetKey === 'counter_3d' ||
         prevNode?.assetKey === 'flow_arrow_3d' ||
-        prevNode?.assetKey === 'pie_chart_3d';
+        prevNode?.assetKey === 'pie_chart_3d' ||
+        Boolean(prevNode?.assetKey?.startsWith('diorama_')) ||
+        isExplainerStoryPropId(prevNode?.assetKey) ||
+        Boolean(prevNode?.assetKey?.startsWith('explainer_kit_'));
       const baseMaterial: StudioMaterialConfig | undefined = prevNode
         ? {
             ...prevNode.material,
@@ -8300,7 +9314,11 @@ export default function App() {
             const isSingleMeshNode =
               n.kind === 'primitive' ||
               n.kind === 'shape2d' ||
-              (n.kind === 'custom_mesh' && n.assetKey !== 'custom_split_part');
+              (n.kind === 'custom_mesh' &&
+                n.assetKey !== 'custom_split_part' &&
+                !n.assetKey.startsWith('diorama_') &&
+                !isExplainerStoryPropId(n.assetKey) &&
+                !n.assetKey.startsWith('explainer_kit_'));
             applyMaterialConfigToObject(
               obj,
               nextMat,
@@ -9255,7 +10273,17 @@ export default function App() {
           setTimelineCollapsed(false);
           setUvEditorOpen(false);
           setScriptOpen(false);
+          setExplainerPanelOpen(false);
           setInspectorTabSignal((s) => ({ tab: 'properties', seq: s.seq + 1 }));
+          break;
+        case 'explainer':
+          setStudioMode('animate');
+          setLeftCollapsed(false);
+          setRightCollapsed(false);
+          setTimelineCollapsed(false);
+          setUvEditorOpen(false);
+          setScriptOpen(false);
+          setExplainerPanelOpen(false);
           break;
         case 'modeling':
           ensureEditableSelected();
@@ -9270,6 +10298,7 @@ export default function App() {
           break;
         case 'sculpting':
           ensureEditableSelected();
+          setBoxSelectMode(false);
           setIsPlaying(false);
           setCameraViewMode('orbit');
           setStudioMode('sculpt');
@@ -9281,6 +10310,7 @@ export default function App() {
           break;
         case 'uv_editing':
           ensureEditableSelected();
+          setBoxSelectMode(false);
           setIsPlaying(false);
           setCameraViewMode('orbit');
           setStudioMode('animate');
@@ -9292,6 +10322,7 @@ export default function App() {
           break;
         case 'texture_paint':
           ensureEditableSelected();
+          setBoxSelectMode(false);
           setIsPlaying(false);
           setCameraViewMode('orbit');
           setStudioMode('animate');
@@ -9665,6 +10696,7 @@ export default function App() {
     transformMode,
     cameraViewMode,
     placeCursorMode,
+    boxSelectMode,
     sculptBrush,
     sculptRadius,
     sculptStrength,
@@ -9689,10 +10721,27 @@ export default function App() {
         const next = !m;
         if (next) {
           setPlaceOrbitPivotMode(false);
+          setBoxSelectMode(false);
           setCameraViewMode('orbit');
           showToast(
             'Klik di mana saja pada scene untuk memindahkan 3D Cursor (atau Shift+Klik Kanan)'
           );
+        }
+        return next;
+      });
+    },
+    onToggleBoxSelectMode: () => {
+      setBoxSelectMode((prev) => {
+        const next = !prev;
+        if (next) {
+          setPlaceCursorMode(false);
+          setPlaceOrbitPivotMode(false);
+          if (studioMode === 'sculpt' || studioMode === 'poly_draw') {
+            setStudioMode('model_edit');
+          }
+          showToast('Seleksi Kotak aktif — Seret kotak di viewport (atau Shift+Drag kapan saja)');
+        } else {
+          showToast('Seleksi Kotak dimatikan');
         }
         return next;
       });
@@ -9759,6 +10808,9 @@ export default function App() {
     },
     onChangeStudioMode: (mode) => {
       setStudioMode(mode);
+      if (mode === 'sculpt' || mode === 'poly_draw') {
+        setBoxSelectMode(false);
+      }
       if (mode !== 'animate') {
         setIsPlaying(false);
         setCameraViewMode('orbit');
@@ -9824,6 +10876,17 @@ export default function App() {
       if (!selectedId) return;
       const target = nodes.find((n) => n.id === selectedId);
       if (!target) return;
+      const isPlayheadExplainer =
+        preset === 'pop_in_elastic' ||
+        preset === 'pop_out_shrink' ||
+        preset === 'slide_in_left' ||
+        preset === 'slide_in_right' ||
+        preset === 'drop_squash' ||
+        preset === 'pulse_highlight';
+      if (isPlayheadExplainer) {
+        handleApplyMotionAtPlayhead(selectedId, preset, currentTime, 0.75);
+        return;
+      }
       pushSceneHistory('Terapkan preset gerak');
       setStagedPoseNodeIds((prev) => prev.filter((x) => x !== selectedId));
       setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== selectedId));
@@ -9947,9 +11010,9 @@ export default function App() {
       {/* Structured Two-Tier Studio Topbar */}
       <header className="shrink-0 bg-[#12161f] border-b border-white/10 z-20 flex flex-col">
         {/* Row 1: Brand, Active Project, File/History Actions, AI/Production Tools, Primary Export CTA */}
-        <div className="h-11 px-2.5 flex items-center justify-between gap-2 border-b border-white/5 overflow-x-auto [scrollbar-width:none]">
+        <div className="h-11 px-2.5 flex items-center justify-between gap-1.5 border-b border-white/5 overflow-x-auto [scrollbar-width:none]">
           {/* Left: Brand + Active Project + File & Undo/Redo */}
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -9958,11 +11021,11 @@ export default function App() {
                 setShowHomeScreen(true);
               }}
               title="Kembali ke Layar Utama (scene aktif tetap tersimpan sementara)"
-              className="inline-flex items-center gap-1.5 font-display text-sm xl:text-base font-bold tracking-tight text-slate-100 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 font-display text-sm font-bold tracking-tight text-slate-100 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0"
             >
               <Home className="w-3.5 h-3.5 text-amber-400" />
               <span>Kinetix</span>
-              <span className="hidden sm:inline">3D Studio</span>
+              <span className="hidden xl:inline">3D Studio</span>
             </button>
 
             <div className="h-4 w-px bg-white/10 shrink-0" />
@@ -9990,7 +11053,7 @@ export default function App() {
                 }
               }}
               title="Pilih Project Tersimpan (AI & Kustom) atau Contoh Proyek Studio"
-              className="px-2 py-1 rounded-md bg-[#0d1017] border border-sky-500/35 hover:border-sky-400/60 text-xs font-medium text-sky-100 focus:outline-none focus:border-amber-500 min-w-[110px] max-w-[140px] 2xl:max-w-[210px] truncate transition-colors"
+              className="px-2 py-1 rounded-md bg-[#0d1017] border border-sky-500/35 hover:border-sky-400/60 text-xs font-medium text-sky-100 focus:outline-none focus:border-amber-500 min-w-[96px] max-w-[128px] 2xl:max-w-[190px] truncate transition-colors"
             >
               {activeSampleId === 'custom_project' &&
                 !savedProjects.some((p) => p.id === currentProjectId) && (
@@ -10015,7 +11078,7 @@ export default function App() {
             </select>
 
             {/* File Actions */}
-            <div className="flex items-center gap-1 pl-2 border-l border-white/10 shrink-0">
+            <div className="flex items-center gap-1 pl-1.5 border-l border-white/10 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -10023,10 +11086,10 @@ export default function App() {
                   setProjectModalOpen(true);
                 }}
                 title="Buat Project Baru"
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
+                className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
               >
                 <FilePlus2 className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden lg:inline">Baru</span>
+                <span className="hidden xl:inline">Baru</span>
               </button>
               <button
                 type="button"
@@ -10035,10 +11098,10 @@ export default function App() {
                   setProjectModalOpen(true);
                 }}
                 title="Simpan Project ke Studio atau File .json"
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
+                className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
               >
                 <Save className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden lg:inline">Simpan</span>
+                <span className="hidden xl:inline">Simpan</span>
               </button>
               <button
                 type="button"
@@ -10048,15 +11111,15 @@ export default function App() {
                   setProjectModalOpen(true);
                 }}
                 title="Muat Project Tersimpan atau Contoh Studio"
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
+                className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
-                <span className="hidden lg:inline">Muat</span>
+                <span className="hidden xl:inline">Muat</span>
               </button>
             </div>
 
             {/* History Undo/Redo */}
-            <div className="flex items-center gap-0.5 pl-2 border-l border-white/10 shrink-0">
+            <div className="flex items-center gap-0.5 pl-1.5 border-l border-white/10 shrink-0">
               <button
                 type="button"
                 disabled={historyCounts.undo === 0}
@@ -10079,7 +11142,7 @@ export default function App() {
           </div>
 
           {/* Right: Creative Tools Group + AI Studio + Shortcuts + Export CTA */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0c0f15] border border-white/10">
               <button
                 type="button"
@@ -10088,7 +11151,7 @@ export default function App() {
                   setGlbLibraryOpen(true);
                 }}
                 title="Pustaka Model 3D & Pencarian GLB Gratis Online (CC0) + Upload GLB/FBX/OBJ/STL/PLY"
-                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-1.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   glbLibraryOpen
                     ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
                     : 'text-emerald-300 hover:bg-white/5 border border-transparent'
@@ -10109,14 +11172,14 @@ export default function App() {
                   setAiPromptOpen(true);
                 }}
                 title="Preview & Download Raw Prompt untuk AI Eksternal (Full Project & Script)"
-                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-1.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   aiPromptOpen
                     ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
                     : 'text-cyan-300 hover:bg-white/5 border border-transparent'
                 }`}
               >
                 <FileText className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Prompt AI</span>
+                <span className="hidden lg:inline">Prompt</span>
               </button>
               <button
                 type="button"
@@ -10129,17 +11192,18 @@ export default function App() {
                   setAudioPanelOpen(false);
                   setStoryboardOpen(false);
                   setUvEditorOpen(false);
+                  setExplainerPanelOpen(false);
                   setScriptOpen((o) => !o);
                 }}
                 title="Scripting Editor (JavaScript / bpy + THREE) seperti di Blender"
-                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-1.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   scriptOpen || activeWorkspace === 'scripting'
                     ? 'bg-violet-500/20 text-violet-200 border border-violet-400/50'
                     : 'text-violet-300 hover:bg-white/5 border border-transparent'
                 }`}
               >
                 <Code2 className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Script</span>
+                <span className="hidden lg:inline">Script</span>
               </button>
               <button
                 type="button"
@@ -10152,17 +11216,18 @@ export default function App() {
                   setAudioPanelOpen(false);
                   setStoryboardOpen(false);
                   setScriptOpen(false);
+                  setExplainerPanelOpen(false);
                   setUvEditorOpen((o) => !o);
                 }}
                 title="UV Editor — Atur mapping tekstur, proyeksi Box/Planar/Silinder & layout UV"
-                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-1.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   uvEditorOpen || activeWorkspace === 'uv_editing'
                     ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
                     : 'text-amber-300 hover:bg-white/5 border border-transparent'
                 }`}
               >
                 <Grid3X3 className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">UV Editor</span>
+                <span className="hidden lg:inline">UV</span>
               </button>
               <button
                 type="button"
@@ -10171,10 +11236,11 @@ export default function App() {
                   setAudioPanelOpen(false);
                   setScriptOpen(false);
                   setUvEditorOpen(false);
+                  setExplainerPanelOpen(false);
                   setStoryboardOpen((o) => !o);
                 }}
                 title="Multi-Scene Storyboard & AI Script-to-Storyboard untuk Reels/Shorts"
-                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-1.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   storyboardOpen
                     ? 'bg-sky-500/20 text-sky-200 border border-sky-400/50'
                     : 'text-sky-300 hover:bg-white/5 border border-transparent'
@@ -10196,21 +11262,37 @@ export default function App() {
                   setScriptOpen(false);
                   setUvEditorOpen(false);
                   setAudioPanelOpen((o) => !o);
+                  setExplainerPanelOpen(false);
                 }}
                 title="Voiceover TTS (Gratis & Premium), Audio BGM/SFX, dan Subtitle Animasi"
-                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
+                className={`flex items-center gap-1 px-1.5 py-1 rounded-md font-medium text-[11px] whitespace-nowrap transition-colors ${
                   audioPanelOpen
                     ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
                     : 'text-emerald-300 hover:bg-white/5 border border-transparent'
                 }`}
               >
                 <Mic className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Audio & Sub</span>
+                <span className="hidden md:inline">Audio</span>
                 {(audioClips.length > 0 || subtitles.length > 0) && (
                   <span className="text-[10px] font-bold text-emerald-200">
                     ({audioClips.length + subtitles.length})
                   </span>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  switchWorkspace(activeWorkspace === 'explainer' ? 'layout' : 'explainer');
+                }}
+                title="Explainer Workspace — Diorama Latar, Prop Cerita, SVG 3D, Scatter & Storyboard (100% Tanpa AI)"
+                className={`flex items-center gap-1 px-2 py-1 rounded-md font-semibold text-[11px] whitespace-nowrap transition-colors ${
+                  activeWorkspace === 'explainer'
+                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/60'
+                    : 'text-amber-300 hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Explainer</span>
               </button>
             </div>
 
@@ -10221,10 +11303,11 @@ export default function App() {
                 setStoryboardOpen(false);
                 setScriptOpen(false);
                 setUvEditorOpen(false);
+                setExplainerPanelOpen(false);
                 setAiOpen((o) => !o);
               }}
               title="Buka AI Studio Director untuk membuat & mengedit scene 3D/2D otomatis"
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold text-xs whitespace-nowrap transition-colors ${
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border font-semibold text-[11px] whitespace-nowrap transition-colors ${
                 aiOpen
                   ? 'bg-amber-500/25 border-amber-400 text-amber-200'
                   : 'bg-[#1a202e] hover:bg-[#242c3f] border-amber-500/40 text-amber-300'
@@ -10232,6 +11315,16 @@ export default function App() {
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>AI Studio</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openTutorialPage}
+              title="Buka Halaman Tutorial Membuat Animasi Petani Menyangkul di Sawah"
+              className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#1a202e] hover:bg-[#242c3f] border border-white/10 text-[11px] font-medium text-slate-200 whitespace-nowrap transition-colors"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden xl:inline">Tutorial</span>
             </button>
 
             <button
@@ -10248,11 +11341,10 @@ export default function App() {
               type="button"
               onClick={() => setExportOpen(true)}
               title="Export Video Animasi (WebM / MP4)"
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs whitespace-nowrap transition-colors shadow-sm"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[11px] whitespace-nowrap transition-colors shadow-sm"
             >
               <Film className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Export WebM / MP4</span>
-              <span className="lg:hidden">Export</span>
+              <span>Export Video</span>
             </button>
           </div>
         </div>
@@ -10403,7 +11495,7 @@ export default function App() {
                     {activeWorkspace === 'texture_paint'
                       ? 'Mode Texture Paint — Klik & seret kuas langsung di atas model 3D atau kanvas UV 2D'
                       : studioMode === 'model_edit'
-                      ? `Mode Edit Manual (${editSubMode.toUpperCase()}) — Klik / Shift+Klik elemen mesh · G/R/S untuk ubah`
+                      ? `Mode Edit Manual (${editSubMode.toUpperCase()}) — Klik atau seret kotak (Kotak B / Shift+Drag) · G/R/S untuk ubah`
                       : studioMode === 'poly_draw'
                       ? 'Mode Poly-Pen 3D — Klik langsung di viewport untuk menambah titik 3D'
                       : 'Mode Sculpting 3D — Seret kuas langsung di atas permukaan mesh'}
@@ -10463,6 +11555,7 @@ export default function App() {
                       const next = !prev;
                       if (next) {
                         setPlaceCursorMode(false);
+                        setBoxSelectMode(false);
                         setCameraViewMode('orbit');
                         showToast('Klik permukaan objek atau lantai untuk menetapkan titik orbit');
                       }
@@ -10565,6 +11658,8 @@ export default function App() {
                 onSelectNode={(id, additive) => {
                   handleSelectNode(id, { toggle: Boolean(additive) });
                 }}
+                onSelectNodes={handleSelectNodes}
+                boxSelectMode={boxSelectMode}
                 onTransformCommit={handleTransformCommit}
                 onMultiTransformCommit={handleMultiTransformCommit}
                 onDropAssetKey={(key, pos) => {
@@ -10731,6 +11826,52 @@ export default function App() {
             }}
             onRunScript={handleRunStudioScript}
             onAutoHeal={() => handleRunStudioScript('kx.autoHeal();')}
+          />
+        ) : activeWorkspace === 'explainer' ? (
+          <ExplainerStudioPanel
+            open={true}
+            dockedSplit={true}
+            onClose={() => switchWorkspace('layout')}
+            currentTime={currentTime}
+            duration={duration}
+            nodes={nodes}
+            selectedId={selectedId}
+            selectedIds={selectedIds}
+            subtitles={subtitles}
+            effectsConfig={effectsConfig}
+            storyboardCount={storyboardScenes.length}
+            isPlayingAllStoryboard={storyboardPlayingAll}
+            onSpawnDiorama={handleSpawnDiorama}
+            onSpawnStoryProp={handleSpawnStoryProp}
+            onSpawnSvgIcon3D={handleSpawnSvgIcon3D}
+            onSpawnPropKit={handleSpawnExplainerPropKit}
+            onSpawnWidget={(widgetKey) => {
+              pushSceneHistory(`Tambah widget ${widgetKey}`);
+              spawnAsset(widgetKey, [...cursor3D]);
+            }}
+            onBulkDuplicatePattern={handleBulkDuplicatePattern}
+            onApplySmartLayout={handleApplySmartLayout}
+            onApplyMotionAtPlayhead={handleApplyMotionAtPlayhead}
+            onUpdateNodeMotionFlags={handleUpdateNodeMeta}
+            onUpdateEffectsConfig={(patch) => {
+              pushSceneHistory('Ubah efek sinema', 400);
+              setEffectsConfig((prev) => ({ ...prev, ...patch }));
+            }}
+            onApplyStaggerEntrance={handleApplyStaggerEntrance}
+            onApplyAutoCameraFocus={handleApplyAutoCameraFocus}
+            onBuildVoiceDrivenTimeline={handleBuildVoiceDrivenTimeline}
+            onBuildManualStoryboard={handleBuildManualStoryboard}
+            onOpenStoryboardModal={() => setStoryboardOpen(true)}
+            onTogglePlayAllStoryboard={handleTogglePlayAllStoryboard}
+            onOpenExportVideo={() => {
+              if (storyboardScenes.length >= 2) {
+                syncActiveStoryboardScene();
+                setExportInitialScope('storyboard');
+              } else {
+                setExportInitialScope('active');
+              }
+              setExportOpen(true);
+            }}
           />
         ) : (
           <InspectorSidebar
@@ -10988,6 +12129,17 @@ export default function App() {
           onApplyPreset={(nodeId, preset) => {
             const target = nodes.find((n) => n.id === nodeId);
             if (!target) return;
+            const isPlayheadExplainer =
+              preset === 'pop_in_elastic' ||
+              preset === 'pop_out_shrink' ||
+              preset === 'slide_in_left' ||
+              preset === 'slide_in_right' ||
+              preset === 'drop_squash' ||
+              preset === 'pulse_highlight';
+            if (isPlayheadExplainer) {
+              handleApplyMotionAtPlayhead(nodeId, preset, currentTime, 0.75);
+              return;
+            }
             pushSceneHistory('Terapkan preset gerak');
             setStagedPoseNodeIds((prev) => prev.filter((x) => x !== nodeId));
             setStagedMaterialNodeIds((prev) => prev.filter((x) => x !== nodeId));
@@ -11325,6 +12477,30 @@ export default function App() {
             }
           }}
           onOpenShortcutsModal={() => setShortcutsOpen(true)}
+          onOpenFarmerTutorial={openTutorialPage}
+        />
+      )}
+
+      {/* Dedicated Tutorial Page: Animasi Petani Menyangkul di Sawah */}
+      {showTutorialPage && (
+        <FarmerTutorialPage
+          hasActiveEditorScene={nodes.length > 0 || activeSampleId !== 'custom_project'}
+          onBackToHome={() => {
+            closeTutorialPage();
+            setShowHomeScreen(true);
+          }}
+          onBackToEditor={() => {
+            closeTutorialPage();
+            setShowHomeScreen(false);
+          }}
+          onOpenFarmerTemplateIn3DEditor={() => {
+            if (nodes.length > 0 && activeSampleId === 'custom_project') {
+              autoSaveActiveCustomProject();
+            }
+            loadSampleProject('rig_petani_mencangkul_sawah');
+            closeTutorialPage();
+            setShowHomeScreen(false);
+          }}
         />
       )}
 
@@ -11526,6 +12702,7 @@ export default function App() {
         }}
         onTogglePlayAll={handleTogglePlayAllStoryboard}
         onApplyGeneratedStoryboard={handleApplyGeneratedStoryboard}
+        onBuildManualStoryboard={handleBuildManualStoryboard}
         onGenerateScene3D={handleGenerateStoryboardScene3D}
         onGenerateSceneVoiceover={handleGenerateStoryboardSceneVoiceover}
         onExportFullStoryboard={() => {
@@ -11563,6 +12740,54 @@ export default function App() {
         screenPreview={screenPreview}
         onClose={() => setAiPromptOpen(false)}
       />
+
+      {/* 100% AI-Free Explainer Fast-Builder Panel (only when not docked in explainer workspace) */}
+      {activeWorkspace !== 'explainer' && (
+        <ExplainerStudioPanel
+          open={explainerPanelOpen}
+          onClose={() => setExplainerPanelOpen(false)}
+          currentTime={currentTime}
+          duration={duration}
+          nodes={nodes}
+          selectedId={selectedId}
+          selectedIds={selectedIds}
+          subtitles={subtitles}
+          effectsConfig={effectsConfig}
+          storyboardCount={storyboardScenes.length}
+          isPlayingAllStoryboard={storyboardPlayingAll}
+          onSpawnDiorama={handleSpawnDiorama}
+          onSpawnStoryProp={handleSpawnStoryProp}
+          onSpawnSvgIcon3D={handleSpawnSvgIcon3D}
+          onSpawnPropKit={handleSpawnExplainerPropKit}
+          onSpawnWidget={(widgetKey) => {
+            pushSceneHistory(`Tambah widget ${widgetKey}`);
+            spawnAsset(widgetKey, [...cursor3D]);
+          }}
+          onBulkDuplicatePattern={handleBulkDuplicatePattern}
+          onApplySmartLayout={handleApplySmartLayout}
+          onApplyMotionAtPlayhead={handleApplyMotionAtPlayhead}
+          onUpdateNodeMotionFlags={handleUpdateNodeMeta}
+          onUpdateEffectsConfig={(patch) => {
+            pushSceneHistory('Ubah efek sinema', 400);
+            setEffectsConfig((prev) => ({ ...prev, ...patch }));
+          }}
+          onApplyStaggerEntrance={handleApplyStaggerEntrance}
+          onApplyAutoCameraFocus={handleApplyAutoCameraFocus}
+          onBuildVoiceDrivenTimeline={handleBuildVoiceDrivenTimeline}
+          onBuildManualStoryboard={handleBuildManualStoryboard}
+          onOpenStoryboardModal={() => setStoryboardOpen(true)}
+          onTogglePlayAllStoryboard={handleTogglePlayAllStoryboard}
+          onOpenExportVideo={() => {
+            if (storyboardScenes.length >= 2) {
+              syncActiveStoryboardScene();
+              setExportInitialScope('storyboard');
+            } else {
+              setExportInitialScope('active');
+            }
+            setExportOpen(true);
+          }}
+        />
+      )}
 
       {/* Project Loading Progress Overlay */}
       <ProjectLoadingOverlay state={projectLoading} onDismiss={dismissProjectLoading} />

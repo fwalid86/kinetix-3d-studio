@@ -121,6 +121,9 @@ export interface SceneNodeMeta {
     height?: number;
   };
   smoothPath?: boolean;
+  autoOrientPath?: boolean;
+  autoBank?: boolean;
+  pathForwardAxis?: '+z' | '+x' | '-z' | '-x';
   jointLimits?: {
     min: Vec3Tuple;
     max: Vec3Tuple;
@@ -613,6 +616,7 @@ export const DEFAULT_EFFECTS_CONFIG: SceneEffectsConfig = {
 
 export type BlenderWorkspaceId =
   | 'layout'
+  | 'explainer'
   | 'modeling'
   | 'sculpting'
   | 'uv_editing'

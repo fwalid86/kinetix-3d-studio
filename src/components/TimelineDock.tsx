@@ -282,11 +282,21 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   </>
                 ) : (
                   <>
-                    <option value="turntable">Putar 360° (Turntable)</option>
-                    <option value="hover_float">Melayang Halus (Hover)</option>
-                    <option value="bounce_pop">Jatuh Memantul (Bounce)</option>
-                    <option value="pendulum">Ayunan Pendulum</option>
-                    <option value="orbit_path">Orbit Melingkar</option>
+                    <optgroup label="Animasi Explainer (di Playhead)">
+                      <option value="pop_in_elastic">Pop-In Elastic</option>
+                      <option value="pop_out_shrink">Pop-Out Hilang</option>
+                      <option value="slide_in_left">Slide Dari Kiri</option>
+                      <option value="slide_in_right">Slide Dari Kanan</option>
+                      <option value="drop_squash">Jatuh & Squash</option>
+                      <option value="pulse_highlight">Sorot Pulse Glow</option>
+                    </optgroup>
+                    <optgroup label="Gerak Berulang (Loop)">
+                      <option value="turntable">Putar 360° (Turntable)</option>
+                      <option value="hover_float">Melayang Halus (Hover)</option>
+                      <option value="bounce_pop">Jatuh Memantul (Bounce)</option>
+                      <option value="pendulum">Ayunan Pendulum</option>
+                      <option value="orbit_path">Orbit Melingkar</option>
+                    </optgroup>
                   </>
                 )}
               </select>

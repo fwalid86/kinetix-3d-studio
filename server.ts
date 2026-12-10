@@ -2325,6 +2325,36 @@ const ID_TO_EN_3D_KEYWORDS: Record<string, string> = {
   bulan: 'moon',
   astronot: 'astronaut',
   dinosaurus: 'dinosaur',
+  padi: 'rice',
+  beras: 'rice',
+  sawah: 'field',
+  petani: 'farmer',
+  traktor: 'tractor',
+  cangkul: 'spade',
+  bibit: 'sprout',
+  benih: 'seed',
+  tunas: 'sprout',
+  panen: 'wheat',
+  pupuk: 'fertilizer',
+  hujan: 'rain',
+  awan: 'cloud',
+  matahari: 'sun',
+  air: 'water',
+  sungai: 'river',
+  irigasi: 'water',
+  gubuk: 'cabin',
+  desa: 'village',
+  kota: 'city',
+  sekolah: 'school',
+  dokter: 'doctor',
+  medis: 'medical',
+  toko: 'store',
+  pasar: 'shop',
+  pabrik: 'factory',
+  uang: 'money',
+  daun: 'leaf',
+  api: 'fire',
+  bumi: 'earth',
 };
 
 function translateSearchKeywordsIdToEn(rawQ: string): string {
@@ -4908,6 +4938,109 @@ Format JSON output:
       const e = err as { statusCode?: number; message?: string };
       const status = safeClientErrorStatus(e?.statusCode ?? 500);
       res.status(status).json({ error: e?.message || 'Gagal mengunduh model 3D online.' });
+    }
+  });
+
+  // =========================================================================
+  // Online Free SVG Icon Search (Iconify Open API, 100% Manual / No AI)
+  // =========================================================================
+  const svgSearchCache = new Map<
+    string,
+    {
+      ts: number;
+      items: Array<{ id: string; title: string; prefix: string; name: string; svgMarkup: string }>;
+      translatedQuery?: string;
+    }
+  >();
+
+  app.get('/api/online-svg/search', async (req, res) => {
+    try {
+      const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (!rawQ) {
+        return res.json({ items: [], source: 'iconify' });
+      }
+      const translated = translateSearchKeywordsIdToEn(rawQ) || rawQ;
+      const cacheKey = translated.toLowerCase();
+      const cached = svgSearchCache.get(cacheKey);
+      if (cached && Date.now() - cached.ts < 1000 * 60 * 15) {
+        return res.json({
+          items: cached.items,
+          translatedQuery: cached.translatedQuery,
+          source: 'iconify',
+        });
+      }
+
+      const searchUrl = new URL('https://api.iconify.design/search');
+      searchUrl.searchParams.set('query', translated);
+      searchUrl.searchParams.set('prefixes', 'mdi,fa6-solid,bi,game-icons');
+      searchUrl.searchParams.set('limit', '12');
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      let searchResp: Response;
+      try {
+        searchResp = await fetch(searchUrl.toString(), {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'Kinetix3DStudio/1.0', Accept: 'application/json' },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!searchResp.ok) {
+        return res.json({ items: [], translatedQuery: translated, source: 'iconify' });
+      }
+
+      const data = (await searchResp.json()) as { icons?: string[] };
+      const icons = Array.isArray(data.icons) ? data.icons.slice(0, 10) : [];
+      const fetched = await Promise.all(
+        icons.map(async (fullId) => {
+          const [prefix, name] = String(fullId).split(':');
+          if (!prefix || !name || !/^[a-z0-9-]+$/i.test(prefix) || !/^[a-z0-9-]+$/i.test(name)) {
+            return null;
+          }
+          const iconCtrl = new AbortController();
+          const iconTimer = setTimeout(() => iconCtrl.abort(), 6000);
+          try {
+            const svgRes = await fetch(
+              `https://api.iconify.design/${encodeURIComponent(prefix)}/${encodeURIComponent(name)}.svg`,
+              { signal: iconCtrl.signal, headers: { 'User-Agent': 'Kinetix3DStudio/1.0' } }
+            );
+            if (!svgRes.ok) return null;
+            const rawSvg = await svgRes.text();
+            if (!rawSvg.includes('<svg') || rawSvg.length > 65000) return null;
+            const safeSvg = rawSvg
+              .replace(/<script[\s\S]*?<\/script>/gi, '')
+              .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+              .replace(/currentColor/gi, '#f59e0b');
+            const prettyTitle = name
+              .split('-')
+              .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+              .join(' ');
+            return {
+              id: fullId,
+              title: prettyTitle || fullId,
+              prefix,
+              name,
+              svgMarkup: safeSvg,
+            };
+          } catch {
+            return null;
+          } finally {
+            clearTimeout(iconTimer);
+          }
+        })
+      );
+
+      const items = fetched.filter((x): x is NonNullable<typeof x> => Boolean(x));
+      const translatedQuery =
+        translated.toLowerCase() !== rawQ.toLowerCase() ? translated : undefined;
+      if (items.length > 0) {
+        svgSearchCache.set(cacheKey, { ts: Date.now(), items, translatedQuery });
+      }
+      return res.json({ items, translatedQuery, source: 'iconify' });
+    } catch {
+      return res.json({ items: [], source: 'iconify' });
     }
   });
 

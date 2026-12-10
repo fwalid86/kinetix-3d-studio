@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Clapperboard,
   Copy,
+  FileText,
   Film,
   Loader2,
   Mic,
@@ -17,8 +18,14 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { EnvironmentPreset } from '../types/studio';
+import { AudioClip, EnvironmentPreset } from '../types/studio';
 import { StoryboardSceneRecord } from '../engine/projectStorage';
+import {
+  EXPLAINER_DIORAMAS,
+  ExplainerDioramaId,
+  ManualStoryboardSceneDraft,
+  buildStoryboardScenesFromScript,
+} from '../engine/explainerDioramas';
 
 export interface GeneratedStoryboardPlan {
   projectTitle: string;
@@ -53,6 +60,11 @@ interface StoryboardPanelProps {
   onMoveScene: (id: string, direction: 'up' | 'down') => void;
   onTogglePlayAll: () => void;
   onApplyGeneratedStoryboard: (plan: GeneratedStoryboardPlan, switchToVertical: boolean) => void;
+  onBuildManualStoryboard?: (opts: {
+    projectTitle: string;
+    drafts: Array<ManualStoryboardSceneDraft & { audioClip?: AudioClip }>;
+    populateStarterStage: boolean;
+  }) => void;
   onGenerateScene3D: (id: string) => Promise<void>;
   onGenerateSceneVoiceover: (id: string, voice: string) => Promise<void>;
   onExportFullStoryboard?: () => void;
@@ -96,11 +108,12 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
   onMoveScene,
   onTogglePlayAll,
   onApplyGeneratedStoryboard,
+  onBuildManualStoryboard,
   onGenerateScene3D,
   onGenerateSceneVoiceover,
   onExportFullStoryboard,
 }) => {
-  const [tab, setTab] = useState<'scenes' | 'ai'>('scenes');
+  const [tab, setTab] = useState<'scenes' | 'manual' | 'ai'>('scenes');
   const [topic, setTopic] = useState('');
   const [sceneCount, setSceneCount] = useState(4);
   const [durationPerScene, setDurationPerScene] = useState(6);
@@ -111,7 +124,19 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
   const [planError, setPlanError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
+  const [manualTitle, setManualTitle] = useState('Cerita Menanam Padi di Sawah');
+  const [manualScript, setManualScript] = useState(
+    'Babak 1: Pengolahan Sawah\nPetani mencangkul dan meratakan tanah sawah berair.\n\nBabak 2: Tanam Bibit Padi\nBibit padi ditanam berbaris rapi di petak terasering.\n\nBabak 3: Panen Raya\nRumpun padi menguning siap dipanen menjadi beras.'
+  );
+  const [manualDefaultDiorama, setManualDefaultDiorama] = useState<ExplainerDioramaId>('diorama_sawah');
+  const [manualPopulateStage, setManualPopulateStage] = useState(true);
+
   if (!open) return null;
+
+  const manualPreviewDrafts = buildStoryboardScenesFromScript(manualScript, {
+    defaultDiorama: manualDefaultDiorama,
+    autoDetectDiorama: true,
+  });
 
   const totalDuration = scenes.reduce((sum, s) => sum + (s.duration || 0), 0);
 
@@ -173,30 +198,44 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
       </div>
 
       {/* Tabs */}
-      <div className="px-3 pt-2.5 pb-2 border-b border-white/10 flex gap-1.5 bg-[#10141d]">
+      <div className="px-3 pt-2.5 pb-2 border-b border-white/10 flex gap-1 bg-[#10141d]">
         <button
           type="button"
           onClick={() => setTab('scenes')}
-          className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+          className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
             tab === 'scenes'
               ? 'bg-sky-500/20 text-sky-200 border border-sky-400/50'
               : 'text-slate-400 hover:text-slate-200 border border-transparent hover:bg-white/5'
           }`}
         >
           <Clapperboard className="w-3.5 h-3.5" />
-          Daftar Scene ({scenes.length})
+          Scene ({scenes.length})
         </button>
+        {onBuildManualStoryboard && (
+          <button
+            type="button"
+            onClick={() => setTab('manual')}
+            className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+              tab === 'manual'
+                ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent hover:bg-white/5'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            Manual (Tanpa AI)
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setTab('ai')}
-          className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+          className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
             tab === 'ai'
               ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
               : 'text-slate-400 hover:text-slate-200 border border-transparent hover:bg-white/5'
           }`}
         >
           <Sparkles className="w-3.5 h-3.5" />
-          AI Script → Storyboard
+          AI Script
         </button>
       </div>
 
@@ -482,6 +521,99 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
               </div>
             )}
           </>
+        ) : tab === 'manual' && onBuildManualStoryboard ? (
+          <div className="space-y-3">
+            <div className="p-3 rounded-xl bg-[#171c28] border border-emerald-500/30 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                <FileText className="w-3.5 h-3.5" />
+                Bagi Naskah Cerita Manual (100% Tanpa AI)
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Pisahkan paragraf dengan <strong className="text-slate-200">baris kosong</strong>{' '}
+                atau awali dengan <strong className="text-slate-200">Babak 1: Judul</strong>.
+                Setiap babak otomatis menjadi scene berisi subtitle, durasi, dan latar diorama.
+              </p>
+
+              <input
+                type="text"
+                value={manualTitle}
+                onChange={(e) => setManualTitle(e.target.value)}
+                placeholder="Judul Proyek Cerita"
+                className="w-full bg-[#0d1017] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-400/60"
+              />
+
+              <textarea
+                rows={7}
+                value={manualScript}
+                onChange={(e) => setManualScript(e.target.value)}
+                placeholder="Babak 1: Judul Babak&#10;Kalimat narasi babak pertama..."
+                className="w-full bg-[#0d1017] border border-white/10 rounded-lg p-2.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-400/60 resize-none font-mono"
+              />
+
+              <div className="space-y-1.5">
+                <label className="block text-[10px] text-slate-400">
+                  Latar Bawaan (jika kata kunci topik tidak terdeteksi)
+                </label>
+                <select
+                  value={manualDefaultDiorama}
+                  onChange={(e) => setManualDefaultDiorama(e.target.value as ExplainerDioramaId)}
+                  className="w-full bg-[#0d1017] border border-white/10 rounded-lg px-2 py-1.5 text-xs text-slate-200"
+                >
+                  {EXPLAINER_DIORAMAS.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={manualPopulateStage}
+                  onChange={(e) => setManualPopulateStage(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                Otomatis isi Latar Diorama &amp; Kamera Sutradara per babak
+              </label>
+
+              {manualPreviewDrafts.length > 0 && (
+                <div className="p-2 rounded-lg bg-[#0d1017] border border-white/10 space-y-1">
+                  <div className="text-[10px] font-semibold text-emerald-300">
+                    Pratinjau: {manualPreviewDrafts.length} Babak Scene
+                  </div>
+                  {manualPreviewDrafts.map((d, i) => (
+                    <div
+                      key={i}
+                      className="flex items-center justify-between text-[10px] text-slate-300"
+                    >
+                      <span className="truncate pr-2">
+                        {i + 1}. {d.title}
+                      </span>
+                      <span className="font-mono text-amber-300 shrink-0">{d.duration}s</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={manualPreviewDrafts.length === 0}
+                onClick={() => {
+                  onBuildManualStoryboard({
+                    projectTitle: manualTitle.trim() || 'Cerita Explainer',
+                    drafts: manualPreviewDrafts,
+                    populateStarterStage: manualPopulateStage,
+                  });
+                  setTab('scenes');
+                }}
+                className="w-full py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 disabled:opacity-40 transition-colors"
+              >
+                <Clapperboard className="w-4 h-4" />
+                Buat {manualPreviewDrafts.length} Babak Storyboard (Tanpa AI)
+              </button>
+            </div>
+          </div>
         ) : (
           /* AI Script-to-Storyboard Tab */
           <div className="space-y-3">

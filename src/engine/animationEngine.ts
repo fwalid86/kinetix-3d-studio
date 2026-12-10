@@ -106,6 +106,21 @@ const _rotEulerA = new THREE.Euler(0, 0, 0, 'XYZ');
 const _rotEulerB = new THREE.Euler(0, 0, 0, 'XYZ');
 const _rotQuatA = new THREE.Quaternion();
 const _rotQuatB = new THREE.Quaternion();
+const _pathEulerYXZ = new THREE.Euler(0, 0, 0, 'YXZ');
+const _pathEulerXYZ = new THREE.Euler(0, 0, 0, 'XYZ');
+const _pathQuat = new THREE.Quaternion();
+const _axisOffsetQuat = new THREE.Quaternion();
+const _axisOffsetEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+
+function getForwardYawOffset(node: SceneNodeMeta): number {
+  const axis =
+    node.pathForwardAxis ??
+    (node.assetKey === 'sports_coupe' || node.assetKey === 'traktor_sawah' ? '+x' : '+z');
+  if (axis === '+x') return -Math.PI / 2;
+  if (axis === '-x') return Math.PI / 2;
+  if (axis === '-z') return Math.PI;
+  return 0;
+}
 
 /**
  * Interpolates between two XYZ Euler rotations using shortest-arc Quaternion SLERP
@@ -141,6 +156,8 @@ export interface EvaluatedTransform {
   visible?: boolean;
   cameraTarget?: Vec3Tuple;
   cameraFov?: number;
+  travelDistance?: number;
+  steerAngle?: number;
 }
 
 function findChannelBracket<T>(
@@ -285,6 +302,74 @@ export function evaluateNodeAtTime(node: SceneNodeMeta, time: number): Evaluated
       : rotBr.kind === 'single'
       ? rotBr.value
       : interpolateRotationEuler(rotBr.prevVal, rotBr.nextVal, rotBr.alpha);
+
+  let travelDistance = 0;
+  let steerAngle = 0;
+  const posKfs = kfs.filter((k) => k.position !== undefined);
+
+  if (posKfs.length >= 2) {
+    const tMin = posKfs[0].time;
+    const tMax = posKfs[posKfs.length - 1].time;
+    const tClamped = Math.max(tMin, Math.min(tMax, time));
+
+    // Accumulate deterministic arc distance along path for rolling wheels
+    if (node.assetKey === 'truk_kargo' || node.assetKey === 'traktor_sawah' || node.assetKey === 'sports_coupe') {
+      const steps = 20;
+      const dtSpan = tClamped - tMin;
+      if (dtSpan > 0.001) {
+        let prevP = evaluateVec3Channel(kfs, tMin, node.position, (k) => k.position, useSmooth);
+        for (let s = 1; s <= steps; s++) {
+          const st = tMin + (dtSpan * s) / steps;
+          const curP = evaluateVec3Channel(kfs, st, node.position, (k) => k.position, useSmooth);
+          travelDistance += Math.hypot(curP[0] - prevP[0], curP[2] - prevP[2]);
+          prevP = curP;
+        }
+      }
+    }
+
+    if (node.autoOrientPath && node.kind !== 'camera' && tMax - tMin > 0.01) {
+      const eps = Math.min(0.06, (tMax - tMin) * 0.12);
+      const tA = Math.max(tMin, Math.min(tMax - eps, tClamped - eps));
+      const tB = Math.min(tMax, Math.max(tMin + eps, tClamped + eps));
+      const pA = evaluateVec3Channel(kfs, tA, node.position, (k) => k.position, useSmooth);
+      const pB = evaluateVec3Channel(kfs, tB, node.position, (k) => k.position, useSmooth);
+      const tx = pB[0] - pA[0];
+      const ty = pB[1] - pA[1];
+      const tz = pB[2] - pA[2];
+      const horiz = Math.hypot(tx, tz);
+      if (horiz > 1e-4 || Math.abs(ty) > 1e-4) {
+        const yaw = horiz > 1e-4 ? Math.atan2(tx, tz) : finalRot[1];
+        const pitch = node.autoBank ? -Math.atan2(ty, Math.max(0.08, horiz)) : 0;
+
+        // Compute horizontal turn rate between (pA->pMid) and (pMid->pB) for wheel steer & aerial roll banking
+        const tMid = (tA + tB) * 0.5;
+        const pMid = evaluateVec3Channel(kfs, tMid, node.position, (k) => k.position, useSmooth);
+        const h1 = Math.hypot(pMid[0] - pA[0], pMid[2] - pA[2]);
+        const h2 = Math.hypot(pB[0] - pMid[0], pB[2] - pMid[2]);
+        let turnRate = 0;
+        if (h1 > 1e-4 && h2 > 1e-4) {
+          const y1 = Math.atan2(pMid[0] - pA[0], pMid[2] - pA[2]);
+          const y2 = Math.atan2(pB[0] - pMid[0], pB[2] - pMid[2]);
+          const dYaw = Math.atan2(Math.sin(y2 - y1), Math.cos(y2 - y1));
+          turnRate = dYaw / Math.max(0.02, (tB - tA) * 0.5);
+        }
+        steerAngle = Math.max(-0.5, Math.min(0.5, turnRate * 0.42));
+        const roll = node.autoBank ? Math.max(-0.52, Math.min(0.52, -turnRate * 0.34)) : 0;
+
+        _pathEulerYXZ.set(pitch, yaw, roll, 'YXZ');
+        _pathQuat.setFromEuler(_pathEulerYXZ);
+        const yawOff = getForwardYawOffset(node);
+        if (Math.abs(yawOff) > 1e-4) {
+          _axisOffsetEuler.set(0, yawOff, 0, 'XYZ');
+          _axisOffsetQuat.setFromEuler(_axisOffsetEuler);
+          _pathQuat.multiply(_axisOffsetQuat);
+        }
+        _pathEulerXYZ.setFromQuaternion(_pathQuat, 'XYZ');
+        finalRot = [_pathEulerXYZ.x, _pathEulerXYZ.y, _pathEulerXYZ.z];
+      }
+    }
+  }
+
   if (node.jointLimits) {
     finalRot = clampRotationToLimits(finalRot, node.jointLimits);
   }
@@ -337,6 +422,8 @@ export function evaluateNodeAtTime(node: SceneNodeMeta, time: number): Evaluated
     visible: finalVisible,
     cameraTarget: finalTarget,
     cameraFov: finalFov,
+    travelDistance,
+    steerAngle,
   };
 }
 
@@ -346,6 +433,16 @@ export type MotionPresetId =
   | 'bounce_pop'
   | 'pendulum'
   | 'orbit_path'
+  | 'pop_in_elastic'
+  | 'pop_out_shrink'
+  | 'slide_in_left'
+  | 'slide_in_right'
+  | 'drop_squash'
+  | 'pulse_highlight'
+  | 'walk_a_to_b'
+  | 'drive_turn_curve'
+  | 'fly_passby'
+  | 'fly_orbit'
   | 'cam_cinematic_orbit'
   | 'cam_dolly_zoom'
   | 'cam_crane_sweep';
@@ -353,14 +450,195 @@ export type MotionPresetId =
 export function generateMotionPresetKeyframes(
   node: SceneNodeMeta,
   preset: MotionPresetId,
-  duration: number
+  duration: number,
+  startTime = 0
 ): Keyframe[] {
   const [px, py, pz] = node.position;
   const [rx, ry, rz] = node.rotation;
   const [sx, sy, sz] = node.scale;
   const tgt = node.cameraTarget ?? [0, 0.9, 0];
   const [tx, ty, tz] = tgt;
+  const t0 = Math.max(0, Number(startTime.toFixed(2)));
+  const span = Math.max(0.3, duration);
   const mkId = (i: number) => `kf_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+
+  if (preset === 'pop_in_elastic') {
+    const seg = Math.min(0.95, Math.max(0.45, span));
+    return [
+      {
+        id: mkId(0),
+        time: t0,
+        position: [px, py, pz],
+        rotation: [rx, ry, rz],
+        scale: [0.001, 0.001, 0.001],
+        opacity: 0,
+        easing: 'linear',
+      },
+      {
+        id: mkId(1),
+        time: Number((t0 + seg * 0.62).toFixed(2)),
+        position: [px, py + 0.14, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx * 1.14, sy * 1.14, sz * 1.14],
+        opacity: 1,
+        easing: 'custom',
+        cubicBezier: [0.34, 1.56, 0.64, 1],
+      },
+      {
+        id: mkId(2),
+        time: Number((t0 + seg).toFixed(2)),
+        position: [px, py, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx, sy, sz],
+        opacity: 1,
+        easing: 'easeOut',
+      },
+    ];
+  }
+
+  if (preset === 'pop_out_shrink') {
+    const seg = Math.min(0.85, Math.max(0.4, span));
+    return [
+      {
+        id: mkId(0),
+        time: t0,
+        position: [px, py, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx, sy, sz],
+        opacity: 1,
+        easing: 'easeInOut',
+      },
+      {
+        id: mkId(1),
+        time: Number((t0 + seg * 0.28).toFixed(2)),
+        position: [px, py + 0.08, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx * 1.1, sy * 1.1, sz * 1.1],
+        opacity: 1,
+        easing: 'easeOut',
+      },
+      {
+        id: mkId(2),
+        time: Number((t0 + seg).toFixed(2)),
+        position: [px, py, pz],
+        rotation: [rx, ry, rz],
+        scale: [0.001, 0.001, 0.001],
+        opacity: 0,
+        easing: 'easeIn',
+      },
+    ];
+  }
+
+  if (preset === 'slide_in_left' || preset === 'slide_in_right') {
+    const offsetX = preset === 'slide_in_left' ? -3.4 : 3.4;
+    const tiltZ = preset === 'slide_in_left' ? -0.14 : 0.14;
+    const seg = Math.min(1.05, Math.max(0.5, span));
+    return [
+      {
+        id: mkId(0),
+        time: t0,
+        position: [px + offsetX, py, pz],
+        rotation: [rx, ry, rz + tiltZ],
+        scale: [sx * 0.85, sy * 0.85, sz * 0.85],
+        opacity: 0,
+        easing: 'linear',
+      },
+      {
+        id: mkId(1),
+        time: Number((t0 + seg * 0.72).toFixed(2)),
+        position: [px - offsetX * 0.04, py, pz],
+        rotation: [rx, ry, rz - tiltZ * 0.25],
+        scale: [sx, sy, sz],
+        opacity: 1,
+        easing: 'easeOut',
+      },
+      {
+        id: mkId(2),
+        time: Number((t0 + seg).toFixed(2)),
+        position: [px, py, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx, sy, sz],
+        opacity: 1,
+        easing: 'easeInOut',
+      },
+    ];
+  }
+
+  if (preset === 'drop_squash') {
+    const seg = Math.min(1.1, Math.max(0.55, span));
+    return [
+      {
+        id: mkId(0),
+        time: t0,
+        position: [px, py + 2.6, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx * 0.88, sy * 1.18, sz * 0.88],
+        opacity: 0,
+        easing: 'linear',
+      },
+      {
+        id: mkId(1),
+        time: Number((t0 + seg * 0.55).toFixed(2)),
+        position: [px, py, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx * 1.18, sy * 0.78, sz * 1.18],
+        opacity: 1,
+        easing: 'easeIn',
+      },
+      {
+        id: mkId(2),
+        time: Number((t0 + seg * 0.78).toFixed(2)),
+        position: [px, py + 0.22, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx * 0.95, sy * 1.07, sz * 0.95],
+        opacity: 1,
+        easing: 'easeOut',
+      },
+      {
+        id: mkId(3),
+        time: Number((t0 + seg).toFixed(2)),
+        position: [px, py, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx, sy, sz],
+        opacity: 1,
+        easing: 'easeInOut',
+      },
+    ];
+  }
+
+  if (preset === 'pulse_highlight') {
+    const seg = Math.min(1.3, Math.max(0.6, span));
+    const baseEmissive = node.material?.emissiveIntensity ?? 0;
+    return [
+      {
+        id: mkId(0),
+        time: t0,
+        position: [px, py, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx, sy, sz],
+        emissiveIntensity: baseEmissive,
+        easing: 'easeInOut',
+      },
+      {
+        id: mkId(1),
+        time: Number((t0 + seg * 0.45).toFixed(2)),
+        position: [px, py + 0.18, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx * 1.22, sy * 1.22, sz * 1.22],
+        emissiveIntensity: Math.max(0.65, baseEmissive + 0.55),
+        easing: 'easeOut',
+      },
+      {
+        id: mkId(2),
+        time: Number((t0 + seg).toFixed(2)),
+        position: [px, py, pz],
+        rotation: [rx, ry, rz],
+        scale: [sx, sy, sz],
+        emissiveIntensity: baseEmissive,
+        easing: 'easeInOut',
+      },
+    ];
+  }
 
   if (preset === 'cam_cinematic_orbit') {
     const r = Math.max(4.5, Math.hypot(px - tx, pz - tz));
@@ -423,6 +701,53 @@ export function generateMotionPresetKeyframes(
       { id: mkId(1), time: Number((duration * 0.5).toFixed(2)), position: [px, py, pz], rotation: [rx, ry, rz + 0.55], scale: [sx, sy, sz], easing: 'easeInOut' },
       { id: mkId(2), time: duration, position: [px, py, pz], rotation: [rx, ry, rz - 0.55], scale: [sx, sy, sz], easing: 'easeInOut' },
     ];
+  }
+
+  if (preset === 'walk_a_to_b') {
+    const seg = Math.max(2.6, Math.min(6.0, span));
+    return [
+      { id: mkId(0), time: t0, position: [px, py, pz], scale: [sx, sy, sz], easing: 'easeInOut' },
+      { id: mkId(1), time: Number((t0 + seg * 0.45).toFixed(2)), position: [px + 2.4, py, pz + 0.85], scale: [sx, sy, sz], easing: 'linear' },
+      { id: mkId(2), time: Number((t0 + seg).toFixed(2)), position: [px + 5.2, py, pz - 0.55], scale: [sx, sy, sz], easing: 'easeOut' },
+    ];
+  }
+
+  if (preset === 'drive_turn_curve') {
+    const seg = Math.max(3.2, Math.min(7.0, span));
+    return [
+      { id: mkId(0), time: t0, position: [px - 3.6, py, pz + 1.8], scale: [sx, sy, sz], easing: 'easeInOut' },
+      { id: mkId(1), time: Number((t0 + seg * 0.35).toFixed(2)), position: [px - 0.8, py, pz + 1.5], scale: [sx, sy, sz], easing: 'linear' },
+      { id: mkId(2), time: Number((t0 + seg * 0.68).toFixed(2)), position: [px + 1.4, py, pz - 0.9], scale: [sx, sy, sz], easing: 'linear' },
+      { id: mkId(3), time: Number((t0 + seg).toFixed(2)), position: [px + 4.4, py, pz - 1.4], scale: [sx, sy, sz], easing: 'easeOut' },
+    ];
+  }
+
+  if (preset === 'fly_passby') {
+    const seg = Math.max(3.4, Math.min(7.5, span));
+    return [
+      { id: mkId(0), time: t0, position: [px - 5.2, Math.max(0.25, py), pz + 2.2], scale: [sx, sy, sz], easing: 'easeIn' },
+      { id: mkId(1), time: Number((t0 + seg * 0.34).toFixed(2)), position: [px - 1.2, py + 2.1, pz + 0.8], scale: [sx, sy, sz], easing: 'linear' },
+      { id: mkId(2), time: Number((t0 + seg * 0.68).toFixed(2)), position: [px + 2.2, py + 2.75, pz - 1.1], scale: [sx, sy, sz], easing: 'linear' },
+      { id: mkId(3), time: Number((t0 + seg).toFixed(2)), position: [px + 5.8, py + 3.1, pz + 1.6], scale: [sx, sy, sz], easing: 'easeOut' },
+    ];
+  }
+
+  if (preset === 'fly_orbit') {
+    const r = Math.max(3.2, Math.hypot(px, pz));
+    const flyY = Math.max(2.2, py + 1.8);
+    const theta0 = Math.hypot(px, pz) > 0.3 ? Math.atan2(pz, px) : 0;
+    const seg = Math.max(4.0, span);
+    const fpt = (frac: number, altBoost: number): Keyframe => {
+      const a = theta0 + frac * Math.PI * 2;
+      return {
+        id: mkId(Math.round(frac * 4)),
+        time: Number((t0 + seg * frac).toFixed(2)),
+        position: [Number((r * Math.cos(a)).toFixed(3)), flyY + altBoost, Number((r * Math.sin(a)).toFixed(3))],
+        scale: [sx, sy, sz],
+        easing: 'linear',
+      };
+    };
+    return [fpt(0, 0), fpt(0.25, 0.45), fpt(0.5, 0.1), fpt(0.75, -0.25), fpt(1, 0)];
   }
 
   // orbit_path: start from object's current polar angle so t=0 does not jump/teleport

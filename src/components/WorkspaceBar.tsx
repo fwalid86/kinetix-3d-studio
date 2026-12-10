@@ -3,6 +3,7 @@ import {
   Box,
   Brush,
   Camera,
+  Clapperboard,
   Code2,
   Film,
   Grid3X3,
@@ -29,6 +30,13 @@ export const BLENDER_WORKSPACES: WorkspaceMeta[] = [
     tooltip: 'Ruang kerja umum untuk menata posisi objek, kamera, dan pencahayaan (Object Mode)',
     accent: 'text-amber-300 border-amber-400 bg-amber-500/15',
     icon: LayoutGrid,
+  },
+  {
+    id: 'explainer',
+    label: 'Explainer',
+    tooltip: 'Ruang kerja khusus video explainer & storytelling cepat 100% tanpa AI (diorama, ikon SVG, stagger & naskah)',
+    accent: 'text-amber-300 border-amber-400 bg-amber-500/20',
+    icon: Clapperboard,
   },
   {
     id: 'modeling',
