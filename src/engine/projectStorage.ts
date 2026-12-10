@@ -30,6 +30,7 @@ import {
   buildPluginAssetObject,
 } from './realisticModels';
 import { createCustomBannerMesh } from './aiDirectorClient';
+import { createSculptDemoObject } from './sculptDemoRig';
 import {
   createAnimatedCounterObject,
   createCallout3DObject,
@@ -291,6 +292,9 @@ export function rebuildObjectFromProjectNode(
   }
   if (meta.assetKey.startsWith('diorama_') && (!serializedParts || serializedParts.length === 0)) {
     return buildExplainerDiorama(meta.assetKey as ExplainerDioramaId);
+  }
+  if (meta.sculptTimelineSpec) {
+    return createSculptDemoObject(meta.sculptTimelineSpec, isSoftwareGl, maxAnisotropy);
   }
 
   if (meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry) {

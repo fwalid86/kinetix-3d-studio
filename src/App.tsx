@@ -105,6 +105,7 @@ import {
   findEditableMesh,
   flipFaceNormals,
   insetFaces,
+  loopCutGeometry,
   mergeObjectsToGeometry,
   mergeSelectedVertices,
   mirrorXGeometry,
@@ -112,7 +113,9 @@ import {
   smoothGeometry,
   solidifyGeometry,
   subdivideGeometry,
+  subdivideLocalBrushArea,
   subdivideSelectedFaces,
+  subdivideSmoothGeometry,
   taperGeometry,
   twistGeometry,
 } from './engine/modelerGeometry';
@@ -137,6 +140,7 @@ import {
   SampleProjectAudioPreset,
   SampleProjectId,
 } from './engine/sampleProjects';
+import { createSculptDemoObject } from './engine/sculptDemoRig';
 import {
   UvProjectionMode,
   applyUvProjection,
@@ -598,9 +602,10 @@ export default function App() {
   }));
   lightingConfigHistoryRef.current = lightingConfig;
   const [activeSampleId, setActiveSampleId] = useState<SampleProjectId>('custom_project');
-  const [sculptBrush, setSculptBrush] = useState<SculptBrushMode>('inflate');
+  const [sculptBrush, setSculptBrush] = useState<SculptBrushMode>('grab');
   const [sculptRadius, setSculptRadius] = useState(0.45);
   const [sculptStrength, setSculptStrength] = useState(0.06);
+  const [sculptDyntopo, setSculptDyntopo] = useState(true);
   const [proportionalRadius, setProportionalRadius] = useState(0.35);
   const [selectedFaceIndices, setSelectedFaceIndices] = useState<number[]>([]);
   const [selectedVertexIds, setSelectedVertexIds] = useState<number[]>([]);
@@ -1865,6 +1870,18 @@ export default function App() {
                 object: new THREE.Group(),
                 defaultMat: { ...DEFAULT_MATERIAL_CONFIG },
               }
+            : item.sculptTimelineSpec
+            ? {
+                object: createSculptDemoObject(
+                  item.sculptTimelineSpec,
+                  webglCaps.isSoftwareGl,
+                  webglCaps.maxAniso
+                ),
+                defaultMat: {
+                  ...DEFAULT_MATERIAL_CONFIG,
+                  ...item.sculptTimelineSpec.baseMaterial,
+                },
+              }
             : buildBuiltinObject(item.assetKey, webglCaps.isSoftwareGl, webglCaps.maxAniso);
         if (isGroup || isBundledGlb) built.object.name = item.name;
         const id = makeId('obj');
@@ -1891,13 +1908,16 @@ export default function App() {
           : item.uvEdits
           ? { ...built.defaultMat, uvAutoScale: false }
           : built.defaultMat;
-        if ((item.materialOverride || item.uvEdits) && !isGroup && !isBundledGlb) {
+        if ((item.materialOverride || item.uvEdits) && !isGroup && !isBundledGlb && !item.sculptTimelineSpec) {
+          const preserveMultiPartColors =
+            item.kind === 'realistic' && item.materialOverride?.color === undefined && !item.uvEdits;
           applyMaterialConfigToObject(
             built.object,
             nextMat,
             webglCaps.isSoftwareGl,
             webglCaps.maxAniso,
-            true
+            !preserveMultiPartColors,
+            preserveMultiPartColors ? item.materialOverride : undefined
           );
         }
 
@@ -2023,6 +2043,7 @@ export default function App() {
           lipSyncEnabled: item.lipSyncEnabled,
           customCallout: item.customCallout ? { ...item.customCallout } : undefined,
           customCounter: item.customCounter ? { ...item.customCounter } : undefined,
+          sculptTimelineSpec: item.sculptTimelineSpec,
           keyframes: kfs,
         };
         builtNodes.push(node);
@@ -2057,6 +2078,10 @@ export default function App() {
           ? refToNodeId.get('comp_plasma_core')
           : projectId === 'sculpting_clay_showcase'
           ? refToNodeId.get('sculpt_creature_head')
+          : projectId === 'sculpting_process_demo'
+          ? refToNodeId.get('sculpt_demo_hero')
+          : projectId === 'cartoon_2d_in_3d_world'
+          ? refToNodeId.get('cartoon_hero')
           : undefined;
       setNodes(builtNodes);
       setSelectedId(preferredHeroId || camNodeId || builtNodes[0]?.id || null);
@@ -7070,6 +7095,14 @@ export default function App() {
       'uvRotationDeg',
       'bumpScale',
       'uvAutoScale',
+      'subsurface',
+      'subsurfaceColor',
+      'sheen',
+      'celShading',
+      'celBands',
+      'celRim',
+      'outlineWidth',
+      'outlineColor',
     ];
     for (const k of keys) {
       if (prevMat[k] !== nextMat[k]) {
@@ -8939,10 +8972,13 @@ export default function App() {
         setTransformMode('scale');
       } else if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         setTransformSpace((prev) => {
-          const next = prev === 'world' ? 'local' : 'world';
+          const next: TransformSpace =
+            prev === 'world' ? 'local' : prev === 'local' ? 'normal' : 'world';
           showToast(
             next === 'local'
               ? 'Sumbu Transform: Lokal Objek (L)'
+              : next === 'normal'
+              ? 'Sumbu Transform: Normal Permukaan (L)'
               : 'Sumbu Transform: Global Dunia (L)'
           );
           return next;
@@ -9586,9 +9622,9 @@ export default function App() {
       };
       const matCfg: StudioMaterialConfig = {
         ...DEFAULT_MATERIAL_CONFIG,
-        color: '#e2e8f0',
-        roughness: 0.35,
-        metalness: 0.15,
+        color: '#9aa4b2',
+        roughness: 0.62,
+        metalness: 0.06,
         doubleSided: starter === 'plane',
       };
       const mat = new THREE.MeshPhysicalMaterial({
@@ -10047,6 +10083,66 @@ export default function App() {
         mesh.geometry.dispose();
         mesh.geometry = nextGeo;
         showToast('Mesh disubdivisi (×4 segitiga)');
+      } else if (op === 'subdivide_smooth') {
+        commitGeoHistory('Subdivisi halus organik');
+        const nextGeo = subdivideSmoothGeometry(mesh.geometry, 0.52);
+        mesh.geometry.dispose();
+        mesh.geometry = nextGeo;
+        showToast('Subdivisi Halus Organik (×4 + relaksasi) diterapkan');
+      } else if (op === 'subdivide_local') {
+        commitGeoHistory('Subdivisi area lokal');
+        const box = new THREE.Box3();
+        const posAttr = mesh.geometry.attributes.position as THREE.BufferAttribute;
+        const idxAttr = mesh.geometry.index;
+        if (selectedFaceIndices.length > 0) {
+          const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(posAttr.count / 3);
+          for (const fi of selectedFaceIndices) {
+            if (fi < 0 || fi >= triCount) continue;
+            for (let k = 0; k < 3; k++) {
+              const vi = idxAttr ? idxAttr.getX(fi * 3 + k) : fi * 3 + k;
+              box.expandByPoint(new THREE.Vector3().fromBufferAttribute(posAttr, vi));
+            }
+          }
+        }
+        if (box.isEmpty()) {
+          mesh.geometry.computeBoundingBox();
+          if (mesh.geometry.boundingBox) box.copy(mesh.geometry.boundingBox);
+        }
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        const rad = Math.max(0.25, size.length() * 0.45);
+        const nextGeo =
+          subdivideLocalBrushArea(mesh.geometry, center, rad, 36000) ??
+          subdivideGeometry(mesh.geometry);
+        mesh.geometry.dispose();
+        mesh.geometry = nextGeo;
+        setSelectedFaceIndices([]);
+        showToast('Detail poligon area lokal ditambahkan');
+      } else if (op === 'loop_cut_x' || op === 'loop_cut_y' || op === 'loop_cut_z') {
+        const axis = op === 'loop_cut_x' ? 'x' : op === 'loop_cut_y' ? 'y' : 'z';
+        let planeCoord: number | undefined;
+        if (selectedFaceIndices.length > 0) {
+          const box = new THREE.Box3();
+          const posAttr = mesh.geometry.attributes.position as THREE.BufferAttribute;
+          const idxAttr = mesh.geometry.index;
+          const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(posAttr.count / 3);
+          for (const fi of selectedFaceIndices) {
+            if (fi < 0 || fi >= triCount) continue;
+            for (let k = 0; k < 3; k++) {
+              const vi = idxAttr ? idxAttr.getX(fi * 3 + k) : fi * 3 + k;
+              box.expandByPoint(new THREE.Vector3().fromBufferAttribute(posAttr, vi));
+            }
+          }
+          if (!box.isEmpty()) {
+            planeCoord = box.getCenter(new THREE.Vector3())[axis];
+          }
+        }
+        commitGeoHistory(`Loop Cut ${axis.toUpperCase()}`);
+        const nextGeo = loopCutGeometry(mesh.geometry, axis, planeCoord);
+        mesh.geometry.dispose();
+        mesh.geometry = nextGeo;
+        setSelectedFaceIndices([]);
+        showToast(`Loop Cut sumbu ${axis.toUpperCase()} diterapkan`);
       } else if (op === 'smooth') {
         commitGeoHistory('Haluskan mesh');
         smoothGeometry(mesh.geometry, 0.42);
@@ -10759,6 +10855,7 @@ export default function App() {
     sculptBrush,
     sculptRadius,
     sculptStrength,
+    sculptDyntopo,
     mirrorX,
     snapGrid,
     extrudeDist,
@@ -10899,6 +10996,7 @@ export default function App() {
     onChangeSculptBrush: setSculptBrush,
     onChangeSculptRadius: setSculptRadius,
     onChangeSculptStrength: setSculptStrength,
+    onToggleSculptDyntopo: () => setSculptDyntopo((d) => !d),
     onUvProjection: handleToolbarUvProjection,
     onUvPack: handleToolbarUvPack,
     onUvFit: handleToolbarUvFit,
@@ -11679,6 +11777,7 @@ export default function App() {
                 sculptBrush={sculptBrush}
                 sculptRadius={sculptRadius}
                 sculptStrength={sculptStrength}
+                sculptDyntopo={sculptDyntopo}
                 proportionalRadius={proportionalRadius}
                 selectedFaceIndices={selectedFaceIndices}
                 selectedVertexIds={selectedVertexIds}
@@ -11947,6 +12046,7 @@ export default function App() {
             sculptBrush={sculptBrush}
             sculptRadius={sculptRadius}
             sculptStrength={sculptStrength}
+            sculptDyntopo={sculptDyntopo}
             proportionalRadius={proportionalRadius}
             selectedFaceIndices={selectedFaceIndices}
             selectedVertexIds={selectedVertexIds}
@@ -11978,6 +12078,7 @@ export default function App() {
             onChangeSculptBrush={setSculptBrush}
             onChangeSculptRadius={setSculptRadius}
             onChangeSculptStrength={setSculptStrength}
+            onToggleSculptDyntopo={() => setSculptDyntopo((d) => !d)}
             onChangeProportionalRadius={setProportionalRadius}
             onToggleSelectQuad={() => setSelectQuad((q) => !q)}
             onToggleMirrorX={() => setMirrorX((m) => !m)}

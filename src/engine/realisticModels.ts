@@ -16,6 +16,7 @@ import {
   getProceduralTexture,
 } from './proceduralTextures';
 import { tryBuildWorldAsset } from './worldModels';
+import { tryBuildCartoonAsset } from './cartoonAssets';
 import { buildRealisticTreeHD } from './realisticTree';
 import { HumanRigRefs } from './characterAnimation';
 import { PivotAnchorMode } from '../types/aiDirector';
@@ -34,6 +35,14 @@ export const DEFAULT_MATERIAL_CONFIG: StudioMaterialConfig = {
   doubleSided: false,
   texturePreset: 'none',
   uvAutoScale: true,
+  subsurface: 0,
+  subsurfaceColor: '#e06253',
+  sheen: 0,
+  celShading: false,
+  celBands: 3,
+  celRim: 0.55,
+  outlineWidth: 0,
+  outlineColor: '#111827',
 };
 
 export const BUILTIN_ASSET_CATALOG: AssetCatalogItem[] = [
@@ -43,6 +52,24 @@ export const BUILTIN_ASSET_CATALOG: AssetCatalogItem[] = [
     name: 'Karakter Manusia Realistis',
     category: 'realistic',
     description: 'Figur manusia anatomis lengkap (wajah, mata iris, rambut, jaket kain, tangan berjari & sepatu)',
+  },
+  {
+    key: 'cartoon_kid_hero',
+    name: 'Karakter Kartun 2D/3D (Anime)',
+    category: 'realistic',
+    description: 'Karakter kartun cel-shaded bergaya 2D dengan garis tepi tinta, mata ekspresif & rig animasi lengkap',
+  },
+  {
+    key: 'cartoon_companion_bot',
+    name: 'Robot Maskot Kartun 2D/3D',
+    category: 'realistic',
+    description: 'Maskot drone kartun melayang dengan visor mata menyala, cel-shading & ink outline',
+  },
+  {
+    key: 'cartoon_village_island',
+    name: 'Pulau Desa Kartun 3D (Cel)',
+    category: 'realistic',
+    description: 'Lingkungan 3D penuh bergaya ilustrasi 2D: pondok, pohon gemuk, kolam, pagar, bunga & awan parallax',
   },
   {
     key: 'cinema_camera',
@@ -277,6 +304,9 @@ function buildBuiltinObjectInner(
 
   const worldAsset = tryBuildWorldAsset(key, isSoftwareGl, maxAnisotropy, matConfig);
   if (worldAsset) return worldAsset;
+
+  const cartoonAsset = tryBuildCartoonAsset(key, matConfig);
+  if (cartoonAsset) return cartoonAsset;
 
   if (key === 'cinema_camera') {
     const group = new THREE.Group();
@@ -2195,19 +2225,388 @@ function syncMaterialTriplanarState(
   configureScaleAdaptiveTriplanarShader(rawMat, shouldEnable, 1.2);
 }
 
+const SSS_SHADER_KEY_ON = 'kx-sss-on';
+const SSS_SHADER_KEY_OFF = 'kx-sss-off';
+
+function configureSubsurfaceSkinShader(
+  rawMat: THREE.Material,
+  subsurface: number,
+  subsurfaceColorHex: string,
+  sheen: number
+): void {
+  const mat = rawMat as THREE.MeshPhysicalMaterial;
+  const sssStrength = Number.isFinite(subsurface) ? Math.max(0, Math.min(1, subsurface)) : 0;
+  const sheenVal = Number.isFinite(sheen) ? Math.max(0, Math.min(1, sheen)) : 0;
+  const sssColorHex =
+    typeof subsurfaceColorHex === 'string' && subsurfaceColorHex.trim()
+      ? subsurfaceColorHex
+      : '#e06253';
+
+  if (typeof mat.sheen === 'number') {
+    mat.sheen = sheenVal;
+    mat.sheenRoughness = 0.55;
+    if (mat.sheenColor?.isColor) {
+      mat.sheenColor.set(sssColorHex);
+    }
+  }
+
+  const prevEnabled = Boolean(mat.userData.__kxSssEnabled);
+  const enabled = sssStrength > 0.004;
+  mat.userData.__kxSssEnabled = enabled;
+
+  if (!mat.userData.__kxSssUniforms) {
+    mat.userData.__kxSssUniforms = {
+      uKxSssStrength: { value: sssStrength },
+      uKxSssColor: { value: new THREE.Color(sssColorHex) },
+    };
+  } else {
+    mat.userData.__kxSssUniforms.uKxSssStrength.value = sssStrength;
+    mat.userData.__kxSssUniforms.uKxSssColor.value.set(sssColorHex);
+  }
+
+  if (enabled && !mat.userData.__kxSssHookInstalled) {
+    mat.userData.__kxSssHookInstalled = true;
+    const prevCustomKey =
+      typeof mat.customProgramCacheKey === 'function'
+        ? mat.customProgramCacheKey.bind(mat)
+        : null;
+    const prevOnBeforeCompile =
+      typeof mat.onBeforeCompile === 'function'
+        ? mat.onBeforeCompile.bind(mat)
+        : null;
+
+    mat.customProgramCacheKey = () => {
+      const base = prevCustomKey ? prevCustomKey() : '';
+      return `${base}|${mat.userData.__kxSssEnabled ? SSS_SHADER_KEY_ON : SSS_SHADER_KEY_OFF}`;
+    };
+
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (prevOnBeforeCompile) {
+        prevOnBeforeCompile(shader, renderer);
+      }
+      if (!mat.userData.__kxSssEnabled) return;
+
+      const uniforms = mat.userData.__kxSssUniforms;
+      shader.uniforms.uKxSssStrength = uniforms.uKxSssStrength;
+      shader.uniforms.uKxSssColor = uniforms.uKxSssColor;
+
+      if (!shader.fragmentShader.includes('uKxSssStrength')) {
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+uniform float uKxSssStrength;
+uniform vec3 uKxSssColor;`
+          )
+          .replace(
+            '#include <lights_fragment_end>',
+            `#include <lights_fragment_end>
+if ( uKxSssStrength > 0.001 ) {
+  float kxSssNdotV = clamp( 1.0 - abs( dot( geometryNormal, geometryViewDir ) ), 0.0, 1.0 );
+  float kxSssRim = pow( kxSssNdotV, 2.0 );
+  vec3 kxSssTint = uKxSssColor * diffuseColor.rgb;
+  reflectedLight.directDiffuse += kxSssTint * uKxSssStrength * ( 0.32 + 0.68 * kxSssRim );
+  reflectedLight.indirectDiffuse += kxSssTint * uKxSssStrength * 0.24;
+}`
+          );
+      }
+    };
+  }
+
+  if (prevEnabled !== enabled) {
+    mat.needsUpdate = true;
+  }
+}
+
+const CEL_SHADER_KEY_ON = 'kx-cel-on';
+const CEL_SHADER_KEY_OFF = 'kx-cel-off';
+
+export function configureCelToonShader(
+  rawMat: THREE.Material,
+  celShading: boolean,
+  celBands = 3,
+  celRim = 0.55
+): void {
+  if (!rawMat || rawMat.userData?.isInkOutlineMat || rawMat.userData?.skipCelShading) return;
+  // Only hook lit standard/physical materials that include <lights_fragment_end>
+  if (
+    !('roughness' in rawMat) &&
+    rawMat.type !== 'MeshStandardMaterial' &&
+    rawMat.type !== 'MeshPhysicalMaterial'
+  ) {
+    return;
+  }
+  const mat = rawMat as THREE.MeshPhysicalMaterial;
+
+  const enabled = Boolean(celShading);
+  const bands = Number.isFinite(celBands) ? Math.max(2, Math.min(5, Math.round(celBands))) : 3;
+  const rim = Number.isFinite(celRim) ? Math.max(0, Math.min(1, celRim)) : 0.55;
+
+  const prevEnabled = Boolean(mat.userData.__kxCelEnabled);
+  mat.userData.__kxCelEnabled = enabled;
+
+  if (!mat.userData.__kxCelUniforms) {
+    mat.userData.__kxCelUniforms = {
+      uKxCelEnabled: { value: enabled ? 1 : 0 },
+      uKxCelBands: { value: bands },
+      uKxCelRim: { value: rim },
+    };
+  } else {
+    mat.userData.__kxCelUniforms.uKxCelEnabled.value = enabled ? 1 : 0;
+    mat.userData.__kxCelUniforms.uKxCelBands.value = bands;
+    mat.userData.__kxCelUniforms.uKxCelRim.value = rim;
+  }
+
+  if (enabled && !mat.userData.__kxCelHookInstalled) {
+    mat.userData.__kxCelHookInstalled = true;
+    const prevCustomKey =
+      typeof mat.customProgramCacheKey === 'function'
+        ? mat.customProgramCacheKey.bind(mat)
+        : null;
+    const prevOnBeforeCompile =
+      typeof mat.onBeforeCompile === 'function'
+        ? mat.onBeforeCompile.bind(mat)
+        : null;
+
+    mat.customProgramCacheKey = () => {
+      const base = prevCustomKey ? prevCustomKey() : '';
+      return `${base}|${mat.userData.__kxCelEnabled ? CEL_SHADER_KEY_ON : CEL_SHADER_KEY_OFF}`;
+    };
+
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (prevOnBeforeCompile) {
+        prevOnBeforeCompile(shader, renderer);
+      }
+      if (!mat.userData.__kxCelEnabled) return;
+
+      const uniforms = mat.userData.__kxCelUniforms;
+      shader.uniforms.uKxCelEnabled = uniforms.uKxCelEnabled;
+      shader.uniforms.uKxCelBands = uniforms.uKxCelBands;
+      shader.uniforms.uKxCelRim = uniforms.uKxCelRim;
+
+      if (!shader.fragmentShader.includes('uKxCelEnabled')) {
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+uniform float uKxCelEnabled;
+uniform float uKxCelBands;
+uniform float uKxCelRim;`
+          )
+          .replace(
+            '#include <lights_fragment_end>',
+            `#include <lights_fragment_end>
+if ( uKxCelEnabled > 0.5 ) {
+  vec3 kxCelTotal = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+  float kxCelLum = dot( kxCelTotal, vec3( 0.299, 0.587, 0.114 ) );
+  float kxCelSteps = max( 2.0, uKxCelBands );
+  float kxCelNorm = clamp( kxCelLum / 1.15, 0.0, 1.0 );
+  float kxCelScaled = kxCelNorm * kxCelSteps;
+  float kxCelFloor = floor( kxCelScaled );
+  float kxCelEdge = smoothstep( 0.43, 0.57, fract( kxCelScaled ) );
+  float kxCelQuant = clamp( ( kxCelFloor + kxCelEdge ) / kxCelSteps, 0.0, 1.0 );
+  vec3 kxCelBase = max( diffuseColor.rgb, vec3( 0.001 ) );
+  vec3 kxCelLightTint = kxCelLum > 0.005 ? mix( vec3( 1.0 ), kxCelTotal / max( kxCelLum, 0.005 ), 0.22 ) : vec3( 1.0 );
+  vec3 kxCelShadow = kxCelBase * vec3( 0.45, 0.50, 0.64 );
+  vec3 kxCelLit = kxCelBase * kxCelLightTint * mix( 0.56, 1.16, kxCelQuant );
+  reflectedLight.directDiffuse = mix( kxCelShadow, kxCelLit, clamp( kxCelQuant * 1.15, 0.0, 1.0 ) );
+  reflectedLight.indirectDiffuse = vec3( 0.0 );
+  float kxCelSpecLum = dot( reflectedLight.directSpecular, vec3( 0.299, 0.587, 0.114 ) );
+  reflectedLight.directSpecular = vec3( smoothstep( 0.15, 0.19, kxCelSpecLum ) * 0.42 );
+  reflectedLight.indirectSpecular *= 0.05;
+  float kxCelNdotV = clamp( 1.0 - abs( dot( geometryNormal, geometryViewDir ) ), 0.0, 1.0 );
+  float kxCelRimMask = smoothstep( 0.68, 0.73, kxCelNdotV ) * uKxCelRim;
+  reflectedLight.directDiffuse += mix( kxCelBase, vec3( 1.0 ), 0.48 ) * kxCelRimMask * 0.34;
+}`
+          );
+      }
+    };
+  }
+
+  if (prevEnabled !== enabled) {
+    mat.needsUpdate = true;
+  }
+}
+
+export function buildSmoothOutlineGeometry(srcGeo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  const srcPos = srcGeo.attributes.position as THREE.BufferAttribute | undefined;
+  if (!srcPos || srcPos.count === 0) return geo;
+
+  if (!srcGeo.attributes.normal) {
+    srcGeo.computeVertexNormals();
+  }
+  const srcNorm = srcGeo.attributes.normal as THREE.BufferAttribute;
+
+  geo.setAttribute('position', srcPos.clone());
+  if (srcGeo.index) {
+    geo.setIndex(srcGeo.index.clone());
+  }
+
+  const acc = new Map<string, [number, number, number]>();
+  for (let i = 0; i < srcPos.count; i++) {
+    const key = `${Math.round(srcPos.getX(i) * 10000)},${Math.round(srcPos.getY(i) * 10000)},${Math.round(
+      srcPos.getZ(i) * 10000
+    )}`;
+    const prev = acc.get(key);
+    const nx = srcNorm.getX(i);
+    const ny = srcNorm.getY(i);
+    const nz = srcNorm.getZ(i);
+    if (prev) {
+      prev[0] += nx;
+      prev[1] += ny;
+      prev[2] += nz;
+    } else {
+      acc.set(key, [nx, ny, nz]);
+    }
+  }
+
+  const smoothArr = new Float32Array(srcPos.count * 3);
+  for (let i = 0; i < srcPos.count; i++) {
+    const key = `${Math.round(srcPos.getX(i) * 10000)},${Math.round(srcPos.getY(i) * 10000)},${Math.round(
+      srcPos.getZ(i) * 10000
+    )}`;
+    const sum = acc.get(key);
+    let nx = sum ? sum[0] : srcNorm.getX(i);
+    let ny = sum ? sum[1] : srcNorm.getY(i);
+    let nz = sum ? sum[2] : srcNorm.getZ(i);
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-6) {
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    } else {
+      nx = 0;
+      ny = 1;
+      nz = 0;
+    }
+    smoothArr[i * 3] = nx;
+    smoothArr[i * 3 + 1] = ny;
+    smoothArr[i * 3 + 2] = nz;
+  }
+
+  geo.setAttribute('normal', new THREE.BufferAttribute(smoothArr, 3));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+export function syncMeshInkOutline(
+  mesh: THREE.Mesh,
+  outlineWidth: number,
+  outlineColorHex = '#111827'
+): void {
+  if (!mesh || !mesh.isMesh || mesh.userData.isHelperMesh) return;
+  const existing = mesh.children.find((c) => c.userData?.isInkOutlineMesh) as THREE.Mesh | undefined;
+  const width = Number.isFinite(outlineWidth) ? Math.max(0, Math.min(0.12, outlineWidth)) : 0;
+
+  const firstMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  const phys = firstMat as THREE.MeshPhysicalMaterial | undefined;
+  const isTranslucent =
+    Boolean(phys?.transparent && (phys.opacity ?? 1) < 0.92) ||
+    Boolean(typeof phys?.transmission === 'number' && phys.transmission > 0.1);
+
+  if (width <= 0.0005 || mesh.userData.skipInkOutline || isTranslucent) {
+    if (existing) existing.visible = false;
+    return;
+  }
+
+  const srcGeo = mesh.geometry;
+  const srcPos = srcGeo?.attributes?.position as THREE.BufferAttribute | undefined;
+  if (!srcGeo || !srcPos || srcPos.count === 0) {
+    if (existing) existing.visible = false;
+    return;
+  }
+
+  if (!srcGeo.boundingSphere) {
+    srcGeo.computeBoundingSphere();
+  }
+  const boundRadius = srcGeo.boundingSphere?.radius ?? 0.5;
+  const effectiveWidth =
+    boundRadius > 4
+      ? width * Math.min(2.4, 1 + (boundRadius - 4) * 0.08)
+      : Math.min(width, Math.max(0.0025, boundRadius * 0.085));
+
+  const safeColor =
+    typeof outlineColorHex === 'string' && outlineColorHex.trim() ? outlineColorHex : '#111827';
+
+  if (existing) {
+    if (existing.userData.__kxOutlineVertCount !== srcPos.count) {
+      existing.geometry.dispose();
+      existing.geometry = buildSmoothOutlineGeometry(srcGeo);
+      existing.userData.__kxOutlineVertCount = srcPos.count;
+    }
+    const oMat = existing.material as THREE.MeshBasicMaterial;
+    if (oMat?.color) oMat.color.set(safeColor);
+    if (oMat?.userData?.__kxOutlineUniform) {
+      oMat.userData.__kxOutlineUniform.value = effectiveWidth;
+    }
+    existing.visible = true;
+    return;
+  }
+
+  const outlineGeo = buildSmoothOutlineGeometry(srcGeo);
+  const outlineUniform = { value: effectiveWidth };
+  const outlineMat = new THREE.MeshBasicMaterial({
+    color: safeColor,
+    side: THREE.BackSide,
+    depthWrite: true,
+  });
+  outlineMat.userData.isInkOutlineMat = true;
+  outlineMat.userData.__kxOutlineUniform = outlineUniform;
+  outlineMat.customProgramCacheKey = () => 'kx-ink-outline';
+  outlineMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uKxOutlineWidth = outlineUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uKxOutlineWidth;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+float kxNormLen = length( normal );
+if ( kxNormLen > 0.0001 ) {
+  transformed += ( normal / kxNormLen ) * uKxOutlineWidth;
+}`
+      );
+  };
+
+  const outlineMesh = new THREE.Mesh(outlineGeo, outlineMat);
+  outlineMesh.name = `${mesh.name || 'Mesh'}_InkOutline`;
+  outlineMesh.castShadow = false;
+  outlineMesh.receiveShadow = false;
+  outlineMesh.userData.isHelperMesh = true;
+  outlineMesh.userData.isInkOutlineMesh = true;
+  outlineMesh.userData.__kxOutlineVertCount = srcPos.count;
+  mesh.add(outlineMesh);
+}
+
 export function buildBuiltinObject(
   key: string,
   isSoftwareGl: boolean,
   maxAnisotropy = 4
 ): { object: THREE.Object3D; defaultMat: StudioMaterialConfig } {
   const built = buildBuiltinObjectInner(key, isSoftwareGl, maxAnisotropy);
-  if (built.defaultMat.uvAutoScale !== false) {
+  const autoScale = built.defaultMat.uvAutoScale !== false;
+  const useCel = Boolean(built.defaultMat.celShading);
+  const celBands = built.defaultMat.celBands ?? 3;
+  const celRim = built.defaultMat.celRim ?? 0.55;
+  const outlineW = built.defaultMat.outlineWidth ?? 0;
+  const outlineC = built.defaultMat.outlineColor ?? '#111827';
+  if (autoScale || useCel || outlineW > 0.0005) {
     traverseOwnSubtree(built.object, (child) => {
       const mesh = child as THREE.Mesh;
       if (!mesh.isMesh || mesh.userData.isHelperMesh) return;
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const rawMat of mats) {
-        if (rawMat) syncMaterialTriplanarState(rawMat, true);
+        if (!rawMat) continue;
+        if (autoScale) syncMaterialTriplanarState(rawMat, true);
+        if (useCel) configureCelToonShader(rawMat, true, celBands, celRim);
+      }
+      if (outlineW > 0.0005) {
+        syncMeshInkOutline(mesh, outlineW, outlineC);
       }
     });
   }
@@ -2473,7 +2872,28 @@ export function applyMaterialConfigToObject(
           ? THREE.DoubleSide
           : THREE.FrontSide;
       syncMaterialTriplanarState(rawMat, cfg.uvAutoScale !== false);
+      configureSubsurfaceSkinShader(
+        rawMat,
+        cfg.subsurface ?? 0,
+        cfg.subsurfaceColor ?? '#e06253',
+        cfg.sheen ?? 0
+      );
+      configureCelToonShader(
+        rawMat,
+        Boolean(cfg.celShading),
+        cfg.celBands ?? 3,
+        cfg.celRim ?? 0.55
+      );
       mat.needsUpdate = true;
+    }
+    if (
+      isSingleMeshOverride ||
+      !patch ||
+      patch.outlineWidth !== undefined ||
+      patch.outlineColor !== undefined ||
+      patch.celShading !== undefined
+    ) {
+      syncMeshInkOutline(mesh, cfg.outlineWidth ?? 0, cfg.outlineColor ?? '#111827');
     }
   });
 }

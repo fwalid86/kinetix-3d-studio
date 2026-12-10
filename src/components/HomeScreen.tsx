@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
+  Brush,
   Clock,
   Film,
   FolderOpen,
@@ -50,7 +51,13 @@ const TEMPLATE_IMAGES: Partial<Record<SampleProjectId, string>> = {
 function classifyTemplate(id: SampleProjectId): Exclude<TemplateCategory, 'all'> {
   if (id.startsWith('reels_')) return 'reels';
   if (id.includes('explainer') || id === 'demo_pergantian_scene') return 'explainer';
-  if (id.includes('human') || id.includes('2d') || id.includes('parallax') || id.includes('rig')) {
+  if (
+    id.includes('human') ||
+    id.includes('2d') ||
+    id.includes('parallax') ||
+    id.includes('rig') ||
+    id.includes('cartoon')
+  ) {
     return 'character_2d';
   }
   return 'cinematic';
@@ -128,6 +135,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const quickReelsTemplate = SAMPLE_PROJECTS.find((sp) => sp.id.startsWith('reels_'));
   const quickExplainerTemplate = SAMPLE_PROJECTS.find((sp) => sp.id === 'explainer_sumur_air_tanah');
+  const quickSculptDemoTemplate = SAMPLE_PROJECTS.find((sp) => sp.id === 'sculpting_process_demo');
+  const quickCartoonDemoTemplate = SAMPLE_PROJECTS.find((sp) => sp.id === 'cartoon_2d_in_3d_world');
 
   return (
     <div className="fixed inset-0 z-50 bg-[#0d1016] text-slate-100 flex flex-col overflow-hidden">
@@ -416,6 +425,28 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       >
                         <Layers className="w-3.5 h-3.5 text-sky-400" />
                         Template Explainer 3D
+                      </button>
+                    )}
+
+                    {quickSculptDemoTemplate && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSampleProject(quickSculptDemoTemplate.id)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#181e2b] hover:bg-[#21293a] border border-rose-500/35 text-rose-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Brush className="w-3.5 h-3.5 text-rose-400" />
+                        Demo Animasi Sculpting
+                      </button>
+                    )}
+
+                    {quickCartoonDemoTemplate && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSampleProject(quickCartoonDemoTemplate.id)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#181e2b] hover:bg-[#21293a] border border-cyan-500/35 text-cyan-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Layers className="w-3.5 h-3.5 text-cyan-400" />
+                        Contoh Kartun 2D→3D
                       </button>
                     )}
 

@@ -617,6 +617,288 @@ export function subdivideGeometry(sourceGeo: THREE.BufferGeometry): THREE.Buffer
   return out;
 }
 
+/**
+ * Smooth Organic Subdivide (Loop/Catmull-style): subdivides x4 and relaxes vertices
+ * into smooth organic curvature without sharp faceted corners.
+ */
+export function subdivideSmoothGeometry(
+  sourceGeo: THREE.BufferGeometry,
+  smoothFactor = 0.52
+): THREE.BufferGeometry {
+  const out = subdivideGeometry(sourceGeo);
+  smoothGeometry(out, Math.max(0.1, Math.min(0.85, smoothFactor)));
+  smoothGeometry(out, Math.max(0.08, Math.min(0.65, smoothFactor * 0.55)));
+  return out;
+}
+
+/**
+ * Loop Cut / Bisect Plane: slices every triangle intersecting axis = planeCoord
+ * cleanly into watertight sub-triangles while preserving winding and UVs.
+ */
+export function loopCutGeometry(
+  sourceGeo: THREE.BufferGeometry,
+  axis: 'x' | 'y' | 'z',
+  planeCoord?: number
+): THREE.BufferGeometry {
+  const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const uvAttr = geo.attributes.uv as THREE.BufferAttribute | undefined;
+  const triCount = Math.floor(posAttr.count / 3);
+  if (triCount === 0) return geo;
+
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const cutCoord =
+    typeof planeCoord === 'number' && Number.isFinite(planeCoord)
+      ? planeCoord
+      : bb
+      ? (bb.min[axis] + bb.max[axis]) * 0.5
+      : 0;
+
+  const outPositions: number[] = [];
+  const outUvs: number[] = [];
+
+  const pushTri = (
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    c: THREE.Vector3,
+    ua?: THREE.Vector2,
+    ub?: THREE.Vector2,
+    uc?: THREE.Vector2
+  ) => {
+    outPositions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    if (uvAttr && ua && ub && uc) {
+      outUvs.push(ua.x, ua.y, ub.x, ub.y, uc.x, uc.y);
+    }
+  };
+
+  const eps = 1e-5;
+  for (let t = 0; t < triCount; t++) {
+    const i = t * 3;
+    const pts = [
+      new THREE.Vector3().fromBufferAttribute(posAttr, i),
+      new THREE.Vector3().fromBufferAttribute(posAttr, i + 1),
+      new THREE.Vector3().fromBufferAttribute(posAttr, i + 2),
+    ];
+    const uvs = uvAttr
+      ? [
+          new THREE.Vector2().fromBufferAttribute(uvAttr, i),
+          new THREE.Vector2().fromBufferAttribute(uvAttr, i + 1),
+          new THREE.Vector2().fromBufferAttribute(uvAttr, i + 2),
+        ]
+      : [new THREE.Vector2(), new THREE.Vector2(), new THREE.Vector2()];
+
+    const d = pts.map((p) => {
+      const dist = p[axis] - cutCoord;
+      return Math.abs(dist) < eps ? 0 : dist;
+    });
+
+    const posCount = d.filter((v) => v > 0).length;
+    const negCount = d.filter((v) => v < 0).length;
+    if (posCount === 0 || negCount === 0) {
+      pushTri(pts[0], pts[1], pts[2], uvs[0], uvs[1], uvs[2]);
+      continue;
+    }
+
+    // Find the lone vertex on one side (either 1 positive + 2 negative, or 1 negative + 2 positive)
+    const loneIdx =
+      posCount === 1
+        ? d.findIndex((v) => v > 0)
+        : d.findIndex((v) => v < 0);
+    const i1 = (loneIdx + 1) % 3;
+    const i2 = (loneIdx + 2) % 3;
+
+    const v0 = pts[loneIdx];
+    const v1 = pts[i1];
+    const v2 = pts[i2];
+    const u0 = uvs[loneIdx];
+    const u1 = uvs[i1];
+    const u2 = uvs[i2];
+
+    const t01 = d[loneIdx] / (d[loneIdx] - d[i1]);
+    const t02 = d[loneIdx] / (d[loneIdx] - d[i2]);
+
+    const p01 = new THREE.Vector3().lerpVectors(v0, v1, t01);
+    const p02 = new THREE.Vector3().lerpVectors(v0, v2, t02);
+    const uv01 = new THREE.Vector2().lerpVectors(u0, u1, t01);
+    const uv02 = new THREE.Vector2().lerpVectors(u0, u2, t02);
+
+    pushTri(v0, p01, p02, u0, uv01, uv02);
+    pushTri(p01, v1, v2, uv01, u1, u2);
+    pushTri(p01, v2, p02, uv01, u2, uv02);
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(outPositions), 3));
+  if (uvAttr && outUvs.length > 0) {
+    out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(outUvs), 2));
+  }
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+/**
+ * Crack-free local adaptive subdivision (Dyntopo-style red-green triangulation)
+ * inside a sculpting brush radius so detail is added only where needed.
+ */
+export function subdivideLocalBrushArea(
+  sourceGeo: THREE.BufferGeometry,
+  localCenter: THREE.Vector3,
+  radius: number,
+  maxTriangles = 36000,
+  mirrorCenter?: THREE.Vector3
+): THREE.BufferGeometry | null {
+  const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo;
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const uvAttr = geo.attributes.uv as THREE.BufferAttribute | undefined;
+  const triCount = Math.floor(posAttr.count / 3);
+  if (triCount === 0 || triCount >= maxTriangles) return null;
+
+  const minEdgeLen = Math.max(0.028, radius * 0.28);
+  const minEdgeLenSq = minEdgeLen * minEdgeLen;
+  const radSq = radius * radius;
+
+  const quantKey = (v: THREE.Vector3) =>
+    `${Math.round(v.x * 1e4)}_${Math.round(v.y * 1e4)}_${Math.round(v.z * 1e4)}`;
+  const edgeKey = (k1: string, k2: string) => (k1 < k2 ? `${k1}|${k2}` : `${k2}|${k1}`);
+
+  const triVerts: Array<[THREE.Vector3, THREE.Vector3, THREE.Vector3]> = new Array(triCount);
+  const triUvs: Array<[THREE.Vector2, THREE.Vector2, THREE.Vector2]> = new Array(triCount);
+  const triKeys: Array<[string, string, string]> = new Array(triCount);
+  const splitEdges = new Set<string>();
+
+  const centroid = new THREE.Vector3();
+  for (let t = 0; t < triCount; t++) {
+    const i = t * 3;
+    const a = new THREE.Vector3().fromBufferAttribute(posAttr, i);
+    const b = new THREE.Vector3().fromBufferAttribute(posAttr, i + 1);
+    const c = new THREE.Vector3().fromBufferAttribute(posAttr, i + 2);
+    triVerts[t] = [a, b, c];
+    triKeys[t] = [quantKey(a), quantKey(b), quantKey(c)];
+    triUvs[t] = uvAttr
+      ? [
+          new THREE.Vector2().fromBufferAttribute(uvAttr, i),
+          new THREE.Vector2().fromBufferAttribute(uvAttr, i + 1),
+          new THREE.Vector2().fromBufferAttribute(uvAttr, i + 2),
+        ]
+      : [new THREE.Vector2(), new THREE.Vector2(), new THREE.Vector2()];
+
+    centroid.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+    const nearPrimary =
+      centroid.distanceToSquared(localCenter) <= radSq ||
+      a.distanceToSquared(localCenter) <= radSq ||
+      b.distanceToSquared(localCenter) <= radSq ||
+      c.distanceToSquared(localCenter) <= radSq;
+    const nearMirror =
+      mirrorCenter !== undefined &&
+      (centroid.distanceToSquared(mirrorCenter) <= radSq ||
+        a.distanceToSquared(mirrorCenter) <= radSq ||
+        b.distanceToSquared(mirrorCenter) <= radSq ||
+        c.distanceToSquared(mirrorCenter) <= radSq);
+
+    if (nearPrimary || nearMirror) {
+      const ab = a.distanceToSquared(b);
+      const bc = b.distanceToSquared(c);
+      const ca = c.distanceToSquared(a);
+      if (Math.max(ab, bc, ca) > minEdgeLenSq) {
+        const [ka, kb, kc] = triKeys[t];
+        if (ab > minEdgeLenSq) splitEdges.add(edgeKey(ka, kb));
+        if (bc > minEdgeLenSq) splitEdges.add(edgeKey(kb, kc));
+        if (ca > minEdgeLenSq) splitEdges.add(edgeKey(kc, ka));
+      }
+    }
+  }
+
+  if (splitEdges.size === 0) return null;
+
+  const outPositions: number[] = [];
+  const outUvs: number[] = [];
+  const pushTri = (
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    c: THREE.Vector3,
+    ua: THREE.Vector2,
+    ub: THREE.Vector2,
+    uc: THREE.Vector2
+  ) => {
+    outPositions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    if (uvAttr) outUvs.push(ua.x, ua.y, ub.x, ub.y, uc.x, uc.y);
+  };
+
+  for (let t = 0; t < triCount; t++) {
+    const [a, b, c] = triVerts[t];
+    const [ua, ub, uc] = triUvs[t];
+    const [ka, kb, kc] = triKeys[t];
+
+    const sAB = splitEdges.has(edgeKey(ka, kb));
+    const sBC = splitEdges.has(edgeKey(kb, kc));
+    const sCA = splitEdges.has(edgeKey(kc, ka));
+    const count = (sAB ? 1 : 0) + (sBC ? 1 : 0) + (sCA ? 1 : 0);
+
+    if (count === 0) {
+      pushTri(a, b, c, ua, ub, uc);
+    } else if (count === 3) {
+      const mAB = a.clone().add(b).multiplyScalar(0.5);
+      const mBC = b.clone().add(c).multiplyScalar(0.5);
+      const mCA = c.clone().add(a).multiplyScalar(0.5);
+      const uAB = ua.clone().add(ub).multiplyScalar(0.5);
+      const uBC = ub.clone().add(uc).multiplyScalar(0.5);
+      const uCA = uc.clone().add(ua).multiplyScalar(0.5);
+      pushTri(a, mAB, mCA, ua, uAB, uCA);
+      pushTri(mAB, b, mBC, uAB, ub, uBC);
+      pushTri(mCA, mBC, c, uCA, uBC, uc);
+      pushTri(mAB, mBC, mCA, uAB, uBC, uCA);
+    } else if (count === 2) {
+      // Rotate so the UNSPLIT edge is (v1, v2) and v0 has both incident edges split
+      const pts = [a, b, c];
+      const uvs = [ua, ub, uc];
+      const splits = [sBC, sCA, sAB]; // opposite edge to vertex 0, 1, 2
+      const oppIdx = splits.findIndex((s) => !s);
+      const v0 = pts[oppIdx];
+      const v1 = pts[(oppIdx + 1) % 3];
+      const v2 = pts[(oppIdx + 2) % 3];
+      const u0 = uvs[oppIdx];
+      const u1 = uvs[(oppIdx + 1) % 3];
+      const u2 = uvs[(oppIdx + 2) % 3];
+      const m01 = v0.clone().add(v1).multiplyScalar(0.5);
+      const m02 = v0.clone().add(v2).multiplyScalar(0.5);
+      const um01 = u0.clone().add(u1).multiplyScalar(0.5);
+      const um02 = u0.clone().add(u2).multiplyScalar(0.5);
+      pushTri(v0, m01, m02, u0, um01, um02);
+      pushTri(m01, v1, v2, um01, u1, u2);
+      pushTri(m01, v2, m02, um01, u2, um02);
+    } else {
+      // count === 1: rotate so the single split edge is (v1, v2) opposite v0
+      const pts = [a, b, c];
+      const uvs = [ua, ub, uc];
+      const splits = [sBC, sCA, sAB];
+      const oppIdx = splits.findIndex((s) => s);
+      const v0 = pts[oppIdx];
+      const v1 = pts[(oppIdx + 1) % 3];
+      const v2 = pts[(oppIdx + 2) % 3];
+      const u0 = uvs[oppIdx];
+      const u1 = uvs[(oppIdx + 1) % 3];
+      const u2 = uvs[(oppIdx + 2) % 3];
+      const m12 = v1.clone().add(v2).multiplyScalar(0.5);
+      const um12 = u1.clone().add(u2).multiplyScalar(0.5);
+      pushTri(v0, v1, m12, u0, u1, um12);
+      pushTri(v0, m12, v2, u0, um12, u2);
+    }
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(outPositions), 3));
+  if (uvAttr && outUvs.length > 0) {
+    out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(outUvs), 2));
+  }
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
 export function smoothGeometry(geo: THREE.BufferGeometry, factor = 0.4): void {
   const clusters = getVertexClusters(geo);
   if (clusters.length === 0) return;
@@ -1913,6 +2195,103 @@ export function mergeObjectsToGeometry(
   return out;
 }
 
+export interface GrabSculptSession {
+  clusters: VertexCluster[];
+  basePositions: THREE.Vector3[];
+  primaryHits: Array<{ clusterId: number; falloff: number }>;
+  mirrorHits: Array<{ clusterId: number; falloff: number }>;
+  dragPlane: THREE.Plane;
+  startLocalPoint: THREE.Vector3;
+}
+
+export function createGrabSculptSession(
+  geo: THREE.BufferGeometry,
+  localHitPoint: THREE.Vector3,
+  worldHitPoint: THREE.Vector3,
+  cameraDirection: THREE.Vector3,
+  radius = 0.45,
+  mirrorX = false
+): GrabSculptSession | null {
+  const clusters = getVertexClusters(geo);
+  if (clusters.length === 0) return null;
+
+  const basePositions = clusters.map((c) => c.position.clone());
+  const collectHits = (pt: THREE.Vector3) => {
+    const hits: Array<{ clusterId: number; falloff: number }> = [];
+    for (const c of clusters) {
+      const dist = c.position.distanceTo(pt);
+      if (dist <= radius) {
+        const t = 1 - dist / radius;
+        const falloff = t * t * (3 - 2 * t);
+        hits.push({ clusterId: c.id, falloff });
+      }
+    }
+    return hits;
+  };
+
+  const primaryHits = collectHits(localHitPoint);
+  const mirrorHits =
+    mirrorX && Math.abs(localHitPoint.x) > 0.02
+      ? collectHits(new THREE.Vector3(-localHitPoint.x, localHitPoint.y, localHitPoint.z))
+      : [];
+
+  if (primaryHits.length === 0 && mirrorHits.length === 0) return null;
+
+  const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+    cameraDirection.clone().normalize(),
+    worldHitPoint
+  );
+
+  return {
+    clusters,
+    basePositions,
+    primaryHits,
+    mirrorHits,
+    dragPlane,
+    startLocalPoint: localHitPoint.clone(),
+  };
+}
+
+export function applyGrabSculptDelta(
+  geo: THREE.BufferGeometry,
+  session: GrabSculptSession,
+  currentLocalPoint: THREE.Vector3
+): void {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const dx = currentLocalPoint.x - session.startLocalPoint.x;
+  const dy = currentLocalPoint.y - session.startLocalPoint.y;
+  const dz = currentLocalPoint.z - session.startLocalPoint.z;
+
+  for (const { clusterId, falloff } of session.primaryHits) {
+    const base = session.basePositions[clusterId];
+    const cluster = session.clusters[clusterId];
+    const nx = base.x + dx * falloff;
+    const ny = base.y + dy * falloff;
+    const nz = base.z + dz * falloff;
+    cluster.position.set(nx, ny, nz);
+    for (const vi of cluster.indices) {
+      pos.setXYZ(vi, nx, ny, nz);
+    }
+  }
+
+  for (const { clusterId, falloff } of session.mirrorHits) {
+    const base = session.basePositions[clusterId];
+    const cluster = session.clusters[clusterId];
+    const nx = base.x - dx * falloff;
+    const ny = base.y + dy * falloff;
+    const nz = base.z + dz * falloff;
+    cluster.position.set(nx, ny, nz);
+    for (const vi of cluster.indices) {
+      pos.setXYZ(vi, nx, ny, nz);
+    }
+  }
+
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+}
+
 export function applySculptBrush(
   geo: THREE.BufferGeometry,
   localHitPoint: THREE.Vector3,
@@ -1922,30 +2301,41 @@ export function applySculptBrush(
   strength = 0.06,
   mirrorX = false
 ): void {
+  if (mode === 'grab') return;
   const clusters = getVertexClusters(geo);
   if (clusters.length === 0) return;
 
   const pos = geo.attributes.position;
   const norm = geo.attributes.normal;
   const vNorm = new THREE.Vector3();
+  const radial = new THREE.Vector3();
+  const tangent = new THREE.Vector3();
 
   const runAtPoint = (pt: THREE.Vector3, nrm: THREE.Vector3) => {
-    const affected: Array<{ cluster: VertexCluster; falloff: number }> = [];
+    const affected: Array<{ cluster: VertexCluster; falloff: number; t: number }> = [];
     const avgCenter = new THREE.Vector3();
+    const avgNormal = new THREE.Vector3();
 
     for (const c of clusters) {
       const dist = c.position.distanceTo(pt);
       if (dist <= radius) {
         const t = 1 - dist / radius;
         const falloff = t * t * (3 - 2 * t);
-        affected.push({ cluster: c, falloff });
+        affected.push({ cluster: c, falloff, t });
         avgCenter.add(c.position);
+        if (norm && c.indices.length > 0) {
+          avgNormal.x += norm.getX(c.indices[0]);
+          avgNormal.y += norm.getY(c.indices[0]);
+          avgNormal.z += norm.getZ(c.indices[0]);
+        }
       }
     }
     if (affected.length === 0) return;
     avgCenter.divideScalar(affected.length);
+    if (avgNormal.lengthSq() > 1e-6) avgNormal.normalize();
+    else avgNormal.copy(nrm);
 
-    for (const { cluster, falloff } of affected) {
+    for (const { cluster, falloff, t } of affected) {
       if (mode === 'inflate' || mode === 'carve') {
         vNorm.set(0, 0, 0);
         if (norm) {
@@ -1960,6 +2350,31 @@ export function applySculptBrush(
 
         const sign = mode === 'inflate' ? 1 : -1;
         cluster.position.addScaledVector(vNorm, sign * strength * falloff);
+      } else if (mode === 'clay') {
+        // Clay Strips: raises vertices smoothly toward a target plateau height above hit plane
+        const toPlane = radial.copy(cluster.position).sub(pt);
+        const curH = toPlane.dot(avgNormal);
+        const targetH = strength * 1.15;
+        if (curH < targetH) {
+          const delta = (targetH - curH) * Math.min(0.65, strength * 5) * falloff;
+          cluster.position.addScaledVector(avgNormal, delta);
+        }
+      } else if (mode === 'crease') {
+        // Crease: pinches toward center + carves deep sharp anatomical fold along -normal
+        radial.copy(pt).sub(cluster.position);
+        const normalComp = radial.dot(avgNormal);
+        tangent.copy(radial).addScaledVector(avgNormal, -normalComp);
+        const pinchAmt = Math.min(0.45, strength * 2.4) * falloff;
+        cluster.position.addScaledVector(tangent, pinchAmt);
+        const sharpT = t * t * t;
+        cluster.position.addScaledVector(avgNormal, -strength * 1.25 * sharpT);
+      } else if (mode === 'pinch') {
+        // Pinch: pulls vertices radially along surface tangent to sharpen ridges (nose bridge, rims)
+        radial.copy(pt).sub(cluster.position);
+        const normalComp = radial.dot(avgNormal);
+        tangent.copy(radial).addScaledVector(avgNormal, -normalComp);
+        const pinchAmt = Math.min(0.55, strength * 2.8) * falloff;
+        cluster.position.addScaledVector(tangent, pinchAmt);
       } else if (mode === 'flatten') {
         const toPlane = cluster.position.clone().sub(pt);
         const planeDist = toPlane.dot(nrm);

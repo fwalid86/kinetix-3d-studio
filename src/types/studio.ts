@@ -45,6 +45,14 @@ export interface StudioMaterialConfig {
   uvRotationDeg?: number;
   bumpScale?: number;
   uvAutoScale?: boolean;
+  subsurface?: number; // 0..1 skin/organic subsurface scattering
+  subsurfaceColor?: string;
+  sheen?: number; // 0..1 velvety grazing sheen
+  celShading?: boolean; // 2D cartoon / anime cel-shading stepped lighting
+  celBands?: number; // 2..5 quantized tone bands
+  celRim?: number; // 0..1 crisp cartoon rim highlight
+  outlineWidth?: number; // 0..0.08 inverted-hull ink outline width
+  outlineColor?: string; // ink outline hex color
 }
 
 export type ProceduralTextureId =
@@ -135,6 +143,7 @@ export interface SceneNodeMeta {
   customCounter?: Counter3DConfig;
   customFlowArrow?: FlowArrow3DConfig;
   customPieChart?: PieChart3DConfig;
+  sculptTimelineSpec?: SculptTimelineDemoSpec;
 }
 
 export type ProceduralGeometrySpec =
@@ -424,12 +433,25 @@ export type PolyDrawOutputMode = 'tube' | 'wall' | 'polygon' | 'lathe';
 
 export type TransformMode = 'translate' | 'rotate' | 'scale';
 
-export type TransformSpace = 'world' | 'local';
+export type TransformSpace = 'world' | 'local' | 'normal';
 
-export type SculptBrushMode = 'inflate' | 'carve' | 'flatten' | 'smooth';
+export type SculptBrushMode =
+  | 'inflate'
+  | 'carve'
+  | 'flatten'
+  | 'smooth'
+  | 'grab'
+  | 'crease'
+  | 'pinch'
+  | 'clay';
 
 export type MeshOperationId =
   | 'subdivide'
+  | 'subdivide_smooth'
+  | 'subdivide_local'
+  | 'loop_cut_x'
+  | 'loop_cut_y'
+  | 'loop_cut_z'
   | 'smooth'
   | 'noise'
   | 'twist'
@@ -773,4 +795,47 @@ export const DEFAULT_GEOMETRY_NODES_CONFIG: GeometryNodesGraphConfig = {
   gradientColorLow: '#1e3a8a',
   gradientColorHigh: '#38bdf8',
 };
+
+export interface SculptDemoStrokeStep {
+  mode: SculptBrushMode;
+  point: Vec3Tuple;
+  normal: Vec3Tuple;
+  radius: number;
+  strength: number;
+  mirrorX?: boolean;
+  repeat?: number;
+  grabDelta?: Vec3Tuple;
+  snapToSurface?: boolean;
+}
+
+export interface SculptDemoStageSpec {
+  id: string;
+  label: string;
+  startTime: number;
+  endTime: number;
+  brushMode: SculptBrushMode;
+  smoothAfter?: { factor: number; iterations?: number };
+  strokes: SculptDemoStrokeStep[];
+  materialTarget?: {
+    color: string;
+    roughness?: number;
+    subsurface?: number;
+    subsurfaceColor?: string;
+    sheen?: number;
+  };
+}
+
+export interface SculptTimelineDemoSpec {
+  baseGeometry: 'head_clay_sphere';
+  baseMaterial: {
+    color: string;
+    roughness: number;
+    metalness: number;
+    clearcoat?: number;
+    subsurface?: number;
+    subsurfaceColor?: string;
+    sheen?: number;
+  };
+  stages: SculptDemoStageSpec[];
+}
 

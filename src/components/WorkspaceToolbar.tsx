@@ -115,6 +115,7 @@ export interface WorkspaceToolbarProps {
   sculptBrush: SculptBrushMode;
   sculptRadius: number;
   sculptStrength: number;
+  sculptDyntopo?: boolean;
   mirrorX: boolean;
   snapGrid: boolean;
   extrudeDist: number;
@@ -154,6 +155,7 @@ export interface WorkspaceToolbarProps {
   onChangeSculptBrush: (b: SculptBrushMode) => void;
   onChangeSculptRadius: (v: number) => void;
   onChangeSculptStrength: (v: number) => void;
+  onToggleSculptDyntopo?: () => void;
   onUvProjection: (mode: UvProjectionMode) => void;
   onUvPack: () => void;
   onUvFit: () => void;
@@ -219,6 +221,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
     placeCursorMode,
     boxSelectMode,
     sculptBrush,
+    sculptDyntopo = true,
     mirrorX,
     snapGrid,
     showGrid,
@@ -627,16 +630,33 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
           },
           {
             id: 'mod_axis_space',
-            label: transformSpace === 'local' ? 'Sumbu Objek' : 'Sumbu Global',
+            label:
+              transformSpace === 'normal'
+                ? 'Sumbu Normal'
+                : transformSpace === 'local'
+                  ? 'Sumbu Objek'
+                  : 'Sumbu Global',
             shortcut: 'L',
             tooltip:
-              transformSpace === 'local'
-                ? 'Orientasi Gizmo: Sumbu Lokal Objek (klik atau L untuk Global)'
-                : 'Orientasi Gizmo: Sumbu Dunia Global (klik atau L untuk Objek)',
-            icon: transformSpace === 'local' ? Box : Globe,
-            active: transformSpace === 'local',
-            accent: 'bg-cyan-500/25 border-cyan-400 text-cyan-200',
-            onClick: () => props.onChangeTransformSpace(transformSpace === 'local' ? 'world' : 'local'),
+              transformSpace === 'normal'
+                ? 'Orientasi Gizmo: Sumbu Normal Permukaan Face/Vertex (klik atau L untuk Global)'
+                : transformSpace === 'local'
+                  ? 'Orientasi Gizmo: Sumbu Lokal Objek (klik atau L untuk Normal)'
+                  : 'Orientasi Gizmo: Sumbu Dunia Global (klik atau L untuk Objek)',
+            icon: transformSpace === 'normal' ? Crosshair : transformSpace === 'local' ? Box : Globe,
+            active: transformSpace !== 'world',
+            accent:
+              transformSpace === 'normal'
+                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                : 'bg-cyan-500/25 border-cyan-400 text-cyan-200',
+            onClick: () =>
+              props.onChangeTransformSpace(
+                transformSpace === 'world'
+                  ? 'local'
+                  : transformSpace === 'local'
+                    ? 'normal'
+                    : 'world'
+              ),
           },
           { divider: true, key: 'm2' },
           {
@@ -666,8 +686,24 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             onClick: () => props.onMeshOp('bevel'),
           },
           {
+            id: 'loop_cut_y',
+            label: 'Loop Cut',
+            tooltip: 'Potong cincin edge di tengah / area face terpilih (sumbu Y)',
+            icon: Activity,
+            disabled: !isMeshSelected,
+            onClick: () => props.onMeshOp('loop_cut_y'),
+          },
+          {
+            id: 'subdiv_smooth',
+            label: 'Subdiv Halus',
+            tooltip: 'Subdivide Halus Organik (×4 + relaksasi bentuk untuk wajah/organik)',
+            icon: Sparkles,
+            disabled: !isMeshSelected,
+            onClick: () => props.onMeshOp('subdivide_smooth'),
+          },
+          {
             id: 'subdiv',
-            label: 'Subdivide',
+            label: 'Subdivide ×4',
             tooltip: 'Pecah segitiga mesh ×4 untuk detail lebih rapat',
             icon: Grid3X3,
             disabled: !isMeshSelected,
@@ -743,8 +779,17 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
       case 'sculpting':
         return [
           {
+            id: 'sc_grab',
+            label: 'Grab (Tarik)',
+            tooltip: 'Grab / Tarik — Seret & tarik bentuk anatomi besar (seperti batang/cuping hidung)',
+            icon: Move,
+            active: sculptBrush === 'grab',
+            accent: 'bg-rose-500/25 border-rose-400 text-rose-200',
+            onClick: () => props.onChangeSculptBrush('grab'),
+          },
+          {
             id: 'sc_inflate',
-            label: 'Kuas Inflate',
+            label: 'Inflate',
             tooltip: 'Draw / Inflate — Menggembungkan permukaan ke arah normal',
             icon: Plus,
             active: sculptBrush === 'inflate',
@@ -752,17 +797,44 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             onClick: () => props.onChangeSculptBrush('inflate'),
           },
           {
+            id: 'sc_clay',
+            label: 'Clay Buildup',
+            tooltip: 'Clay Buildup — Menumpuk volume tanah liat halus (bagus untuk bentuk wajah)',
+            icon: Layers,
+            active: sculptBrush === 'clay',
+            accent: 'bg-rose-500/25 border-rose-400 text-rose-200',
+            onClick: () => props.onChangeSculptBrush('clay'),
+          },
+          {
             id: 'sc_carve',
-            label: 'Kuas Carve',
-            tooltip: 'Carve / Clay Dig — Memahat cekungan ke dalam mesh',
+            label: 'Carve',
+            tooltip: 'Carve / Clay Dig — Memahat cekungan ke dalam mesh (lubang hidung/soket)',
             icon: Hammer,
             active: sculptBrush === 'carve',
             accent: 'bg-rose-500/25 border-rose-400 text-rose-200',
             onClick: () => props.onChangeSculptBrush('carve'),
           },
           {
+            id: 'sc_crease',
+            label: 'Crease',
+            tooltip: 'Crease — Mengukir lipatan tajam (lipatan cuping hidung, kelopak mata, bibir)',
+            icon: PenTool,
+            active: sculptBrush === 'crease',
+            accent: 'bg-rose-500/25 border-rose-400 text-rose-200',
+            onClick: () => props.onChangeSculptBrush('crease'),
+          },
+          {
+            id: 'sc_pinch',
+            label: 'Pinch',
+            tooltip: 'Pinch — Mencubit & menajamkan tepi punggung atau garis lipatan',
+            icon: Minimize2,
+            active: sculptBrush === 'pinch',
+            accent: 'bg-rose-500/25 border-rose-400 text-rose-200',
+            onClick: () => props.onChangeSculptBrush('pinch'),
+          },
+          {
             id: 'sc_flatten',
-            label: 'Kuas Flatten',
+            label: 'Flatten',
             tooltip: 'Flatten — Meratakan permukaan menjadi bidang datar',
             icon: Square,
             active: sculptBrush === 'flatten',
@@ -771,7 +843,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
           },
           {
             id: 'sc_smooth',
-            label: 'Kuas Smooth',
+            label: 'Smooth',
             tooltip: 'Smooth — Menghaluskan detail pahatan yang tajam',
             icon: Waves,
             active: sculptBrush === 'smooth',
@@ -780,12 +852,29 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
           },
           { divider: true, key: 's1' },
           {
+            id: 'sc_dyntopo',
+            label: 'Dyntopo',
+            tooltip: 'Dynamic Topology — Tambah kepadatan poligon otomatis di area kuas saat memahat',
+            icon: Zap,
+            active: sculptDyntopo,
+            accent: 'bg-amber-500/25 border-amber-400 text-amber-200',
+            onClick: () => props.onToggleSculptDyntopo?.(),
+          },
+          {
             id: 'sc_mirror',
             label: 'Simetri X',
             tooltip: 'Mirror X — Memahat kiri & kanan secara simetris bersamaan',
             icon: Combine,
             active: mirrorX,
             onClick: props.onToggleMirrorX,
+          },
+          {
+            id: 'sc_subdiv_smooth',
+            label: 'Subdiv Halus',
+            tooltip: 'Subdivide Halus Organik (×4 + relaksasi bentuk)',
+            icon: Sparkles,
+            disabled: !isMeshSelected,
+            onClick: () => props.onMeshOp('subdivide_smooth'),
           },
           {
             id: 'sc_subdiv',
@@ -799,7 +888,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = (props) => {
             id: 'sc_gsmooth',
             label: 'Smooth Global',
             tooltip: 'Haluskan seluruh permukaan mesh sekaligus',
-            icon: Sparkles,
+            icon: Droplet,
             disabled: !isMeshSelected,
             onClick: () => props.onMeshOp('smooth'),
           },
@@ -1789,25 +1878,43 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
             <button
               type="button"
               onClick={() =>
-                props.onChangeTransformSpace(transformSpace === 'local' ? 'world' : 'local')
+                props.onChangeTransformSpace(
+                  transformSpace === 'world'
+                    ? 'local'
+                    : transformSpace === 'local'
+                      ? 'normal'
+                      : 'world'
+                )
               }
               title={
-                transformSpace === 'local'
-                  ? 'Orientasi Sumbu: Lokal Objek (L)'
-                  : 'Orientasi Sumbu: Global Dunia (L)'
+                transformSpace === 'normal'
+                  ? 'Orientasi Sumbu: Normal Permukaan (L)'
+                  : transformSpace === 'local'
+                    ? 'Orientasi Sumbu: Lokal Objek (L)'
+                    : 'Orientasi Sumbu: Global Dunia (L)'
               }
               className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors whitespace-nowrap ${
-                transformSpace === 'local'
-                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200 font-semibold'
-                  : 'bg-[#1a202e] border-white/10 text-slate-200 hover:bg-white/10'
+                transformSpace === 'normal'
+                  ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200 font-semibold'
+                  : transformSpace === 'local'
+                    ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200 font-semibold'
+                    : 'bg-[#1a202e] border-white/10 text-slate-200 hover:bg-white/10'
               }`}
             >
-              {transformSpace === 'local' ? (
+              {transformSpace === 'normal' ? (
+                <Crosshair className="w-3 h-3" />
+              ) : transformSpace === 'local' ? (
                 <Box className="w-3 h-3" />
               ) : (
                 <Globe className="w-3 h-3" />
               )}
-              <span>{transformSpace === 'local' ? 'Objek' : 'Global'}</span>
+              <span>
+                {transformSpace === 'normal'
+                  ? 'Normal'
+                  : transformSpace === 'local'
+                    ? 'Objek'
+                    : 'Global'}
+              </span>
             </button>
             <button
               type="button"
@@ -1855,6 +1962,20 @@ export const WorkspaceToolHeader: React.FC<WorkspaceToolbarProps> = (props) => {
               />
               <span className="font-mono text-rose-200 w-7">{sculptStrength.toFixed(2)}</span>
             </label>
+            {props.onToggleSculptDyntopo && (
+              <button
+                type="button"
+                onClick={props.onToggleSculptDyntopo}
+                title="Dynamic Topology — tambah detail poligon otomatis di area kuas"
+                className={`px-2 py-0.5 rounded border ${
+                  props.sculptDyntopo
+                    ? 'bg-amber-500/25 border-amber-400 text-amber-200 font-semibold'
+                    : 'bg-[#1a202e] border-white/10 text-slate-300'
+                }`}
+              >
+                Dyntopo
+              </button>
+            )}
             <button
               type="button"
               onClick={props.onToggleMirrorX}

@@ -2,14 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
+  applyGrabSculptDelta,
+  applySculptBrush,
   buildLoftBufferGeometry,
   buildParametricSurfaceGeometry,
+  createGrabSculptSession,
   extrudeFaces,
   extrudeFacesWithInfo,
   flipFaceNormals,
   getClusterIdsForFaces,
   getVertexClusters,
   insetFaces,
+  loopCutGeometry,
+  subdivideLocalBrushArea,
+  subdivideSmoothGeometry,
   transformClusterGroup,
   validateAndRepairMeshTopology,
 } from './modelerGeometry';
@@ -379,5 +385,92 @@ test('2D shape and extruded star primitives normalize initial UVs into [0..1]', 
     assert.ok(maxU - minU > 0.9 && maxV - minV > 0.9, `${key} UVs should span [0..1]`);
   }
 });
+
+test('subdivideSmoothGeometry multiplies triangles x4 and rounds out sharp box corners', () => {
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  const smoothed = subdivideSmoothGeometry(box, 0.52);
+  const triCount = Math.floor(smoothed.attributes.position.count / 3);
+  assert.equal(triCount, 12 * 4);
+
+  const report = validateAndRepairMeshTopology(smoothed, { autoRepair: false });
+  assert.equal(report.valid, true, `Expected valid smooth subdiv mesh: ${JSON.stringify(report.issues)}`);
+  // Corner relaxation should shrink the sharp +/-0.5 cube corner radius inward slightly
+  smoothed.computeBoundingBox();
+  assert.ok(smoothed.boundingBox!.max.x < 0.495, 'Expected smooth subdivision to round sharp corners inward');
+});
+
+test('loopCutGeometry slices mesh watertight along X/Y/Z while preserving winding and UVs', () => {
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  for (const axis of ['x', 'y', 'z'] as const) {
+    const cut = loopCutGeometry(box, axis, 0.1);
+    const triCount = Math.floor(cut.attributes.position.count / 3);
+    assert.ok(triCount > 12, `Expected loopCutGeometry(${axis}) to add triangles, got ${triCount}`);
+
+    const report = validateAndRepairMeshTopology(cut, { autoRepair: false });
+    assert.equal(report.valid, true, `Expected watertight loop cut along ${axis}: ${JSON.stringify(report.issues)}`);
+    assert.ok(Math.abs(report.signedVolume - 1.0) < 1e-3, `Expected volume ~1.0 after ${axis} cut, got ${report.signedVolume}`);
+    assert.ok(cut.attributes.uv, 'Expected UVs preserved after loopCutGeometry');
+  }
+});
+
+test('subdivideLocalBrushArea performs crack-free red-green local subdivision only near brush center', () => {
+  const sphere = new THREE.SphereGeometry(1, 12, 8);
+  const baseTriCount = Math.floor((sphere.index ? sphere.index.count : sphere.attributes.position.count) / 3);
+  const center = new THREE.Vector3(0, 0, 1);
+  const sub = subdivideLocalBrushArea(sphere, center, 0.55, 36000);
+  assert.ok(sub !== null, 'Expected local subdivision to refine coarse sphere triangles');
+
+  const subTriCount = Math.floor(sub.attributes.position.count / 3);
+  assert.ok(subTriCount > baseTriCount && subTriCount < baseTriCount * 4, `Expected partial refinement, got ${subTriCount} vs base ${baseTriCount}`);
+
+  const report = validateAndRepairMeshTopology(sub, { autoRepair: false });
+  assert.equal(report.valid, true, `Expected crack-free watertight local subdiv: ${JSON.stringify(report.issues)}`);
+});
+
+test('createGrabSculptSession + applyGrabSculptDelta pulls vertices along drag delta with optional Mirror X', () => {
+  const sphere = new THREE.SphereGeometry(1, 16, 12).toNonIndexed();
+  const hitLocal = new THREE.Vector3(0.45, 0, Math.sqrt(1 - 0.45 * 0.45));
+  const session = createGrabSculptSession(
+    sphere,
+    hitLocal,
+    hitLocal.clone(),
+    new THREE.Vector3(0, 0, -1),
+    0.5,
+    true
+  );
+  assert.ok(session !== null);
+  assert.ok(session.primaryHits.length > 0);
+  assert.ok(session.mirrorHits.length > 0);
+
+  const dragged = hitLocal.clone().add(new THREE.Vector3(0.15, 0.05, 0.25));
+  applyGrabSculptDelta(sphere, session, dragged);
+
+  sphere.computeBoundingBox();
+  assert.ok(sphere.boundingBox!.max.z > 1.15, 'Expected Grab sculpt to pull +Z surface outward');
+});
+
+test('applySculptBrush supports clay, crease, and pinch modes safely', () => {
+  for (const mode of ['clay', 'crease', 'pinch'] as const) {
+    const sphere = new THREE.SphereGeometry(1, 16, 12).toNonIndexed();
+    const beforePos = new Float32Array(sphere.attributes.position.array as Float32Array);
+    applySculptBrush(
+      sphere,
+      new THREE.Vector3(0, 0, 1),
+      new THREE.Vector3(0, 0, 1),
+      mode,
+      0.55,
+      0.08,
+      false
+    );
+    const afterPos = sphere.attributes.position.array as Float32Array;
+    let maxDiff = 0;
+    for (let i = 0; i < afterPos.length; i++) {
+      assert.ok(Number.isFinite(afterPos[i]), `Expected finite vertex coordinate for ${mode}`);
+      maxDiff = Math.max(maxDiff, Math.abs(afterPos[i] - beforePos[i]));
+    }
+    assert.ok(maxDiff > 1e-4, `Expected ${mode} sculpt brush to displace vertices`);
+  }
+});
+
 
 

@@ -52,6 +52,7 @@ import {
 } from '../engine/spatialPlacement';
 import { updateRealisticTreeWind } from '../engine/realisticTree';
 import { isExplainerStoryPropId, updateExplainerDynamicRig } from '../engine/explainerDioramas';
+import { setSculptDemoHelpersVisible, updateSculptDemoRig } from '../engine/sculptDemoRig';
 import { computeVoiceoverAmplitudeAtTime } from '../engine/proceduralSfx';
 import {
   StageContactShadowHandle,
@@ -64,13 +65,17 @@ import {
 } from '../engine/sceneEffects';
 import {
   EdgeCluster,
+  GrabSculptSession,
   VertexCluster,
+  applyGrabSculptDelta,
   applySculptBrush,
+  createGrabSculptSession,
   findEditableMesh,
   getClusterIdsForFaces,
   getCoplanarQuadIndices,
   getUniqueEdges,
   getVertexClusters,
+  subdivideLocalBrushArea,
   transformClusterGroup,
 } from '../engine/modelerGeometry';
 import { ExportFrameDriver } from '../engine/videoExporter';
@@ -168,6 +173,7 @@ interface ViewportCanvasProps {
   sculptBrush: SculptBrushMode;
   sculptRadius: number;
   sculptStrength: number;
+  sculptDyntopo?: boolean;
   proportionalRadius: number;
   selectedFaceIndices: number[];
   selectedVertexIds: number[];
@@ -253,6 +259,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       sculptBrush,
       sculptRadius,
       sculptStrength,
+      sculptDyntopo = false,
       proportionalRadius,
       selectedFaceIndices,
       selectedVertexIds,
@@ -379,6 +386,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       hemi: THREE.HemisphereLight;
       keyLight: THREE.DirectionalLight;
       rimLight: THREE.DirectionalLight;
+      softbox: THREE.RectAreaLight | null;
       contactShadowPlane: THREE.Mesh;
       stageContactShadow: StageContactShadowHandle;
       particles: StudioParticleHandle;
@@ -402,6 +410,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       sculptBrush,
       sculptRadius,
       sculptStrength,
+      sculptDyntopo,
       proportionalRadius,
       selectedFaceIndices,
       selectedVertexIds,
@@ -458,6 +467,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       sculptBrush,
       sculptRadius,
       sculptStrength,
+      sculptDyntopo,
       proportionalRadius,
       selectedFaceIndices,
       selectedVertexIds,
@@ -725,7 +735,51 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         }
         mesh.updateWorldMatrix(true, false);
         eng.vertexProxy.position.copy(_vec3A).applyMatrix4(mesh.matrixWorld);
-        if (tSpace === 'local') {
+        if (tSpace === 'normal') {
+          const avgNormal = new THREE.Vector3();
+          const posAttr = mesh.geometry.attributes.position as THREE.BufferAttribute;
+          const normAttr = mesh.geometry.attributes.normal as THREE.BufferAttribute | undefined;
+          const idxAttr = mesh.geometry.index;
+          if (subMode === 'face' && selFaces.length > 0) {
+            const a = new THREE.Vector3();
+            const b = new THREE.Vector3();
+            const c = new THREE.Vector3();
+            const e1 = new THREE.Vector3();
+            const e2 = new THREE.Vector3();
+            const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(posAttr.count / 3);
+            for (const fIdx of selFaces) {
+              if (fIdx < 0 || fIdx >= triCount) continue;
+              const i0 = idxAttr ? idxAttr.getX(fIdx * 3) : fIdx * 3;
+              const i1 = idxAttr ? idxAttr.getX(fIdx * 3 + 1) : fIdx * 3 + 1;
+              const i2 = idxAttr ? idxAttr.getX(fIdx * 3 + 2) : fIdx * 3 + 2;
+              a.fromBufferAttribute(posAttr, i0);
+              b.fromBufferAttribute(posAttr, i1);
+              c.fromBufferAttribute(posAttr, i2);
+              e1.subVectors(b, a);
+              e2.subVectors(c, a);
+              avgNormal.add(e1.cross(e2));
+            }
+          } else if (normAttr) {
+            for (const cid of activeIds) {
+              const cl = eng.clusters[cid];
+              if (!cl) continue;
+              for (const vi of cl.indices) {
+                avgNormal.x += normAttr.getX(vi);
+                avgNormal.y += normAttr.getY(vi);
+                avgNormal.z += normAttr.getZ(vi);
+              }
+            }
+          }
+          const nMat = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+          avgNormal.applyMatrix3(nMat);
+          if (avgNormal.lengthSq() > 1e-8) {
+            avgNormal.normalize();
+            eng.vertexProxy.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), avgNormal);
+          } else {
+            mesh.getWorldQuaternion(_quatA);
+            eng.vertexProxy.quaternion.copy(_quatA);
+          }
+        } else if (tSpace === 'local') {
           mesh.getWorldQuaternion(_quatA);
           eng.vertexProxy.quaternion.copy(_quatA);
         } else {
@@ -735,7 +789,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.vertexProxy.updateMatrixWorld();
         eng.transformControls.attach(eng.vertexProxy);
         eng.transformControls.setMode(tMode);
-        eng.transformControls.setSpace(tSpace);
+        eng.transformControls.setSpace(tSpace === 'world' ? 'world' : 'local');
       } else if (activeIds.length === 0) {
         if (eng.transformControls.object === eng.vertexProxy) {
           eng.transformControls.detach();
@@ -1053,9 +1107,10 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       rimLight.position.set(-7, 6, -8);
       scene.add(rimLight);
 
+      let softbox: THREE.RectAreaLight | null = null;
       if (!isSoftwareGl) {
         RectAreaLightUniformsLib.init();
-        const softbox = new THREE.RectAreaLight('#ffffff', 2.8, 5, 3);
+        softbox = new THREE.RectAreaLight('#ffffff', 0.85, 5, 3);
         softbox.position.set(-5, 5.5, 4);
         softbox.lookAt(0, 1, 0);
         scene.add(softbox);
@@ -1392,7 +1447,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             if (selObjAxesTarget && isObjectEffectivelyVisible(selObjAxesTarget, curEng.userRoot)) {
               selObjAxesTarget.updateMatrixWorld(true);
               selObjAxesTarget.getWorldPosition(curEng.objectPivotAxes.position);
-              if (pProps.transformSpace === 'local') {
+              if (pProps.transformSpace !== 'world') {
                 selObjAxesTarget.getWorldQuaternion(curEng.objectPivotAxes.quaternion);
               } else {
                 curEng.objectPivotAxes.quaternion.identity();
@@ -1870,6 +1925,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
       const raycaster = new THREE.Raycaster();
       let isSculpting = false;
+      let activeGrabSession: GrabSculptSession | null = null;
       let pendingSculptCommit: { nodeId: string; prevGeo: THREE.BufferGeometry } | null = null;
       let isTexturePainting = false;
       let activePaintMesh: THREE.Mesh | null = null;
@@ -1925,11 +1981,28 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           sculptBrush: brush,
           sculptRadius: rad,
           sculptStrength: str,
+          sculptDyntopo: dyntopo,
           mirrorX: mir,
         } = propsRef.current;
         if (!eng || !selId) return;
         const mesh = findEditableMesh(eng.objectMap.get(selId) ?? null);
         if (!mesh) return;
+
+        if (brush === 'grab' && activeGrabSession) {
+          updateRayFromEvent(ev);
+          const worldDragPt = new THREE.Vector3();
+          if (raycaster.ray.intersectPlane(activeGrabSession.dragPlane, worldDragPt)) {
+            mesh.updateWorldMatrix(true, false);
+            const inv = mesh.matrixWorld.clone().invert();
+            const localDragPt = worldDragPt.clone().applyMatrix4(inv);
+            applyGrabSculptDelta(mesh.geometry, activeGrabSession, localDragPt);
+            eng.sculptRing.visible = true;
+            eng.sculptRing.position.copy(worldDragPt);
+            eng.sculptRing.scale.setScalar(rad);
+            requestRender();
+          }
+          return;
+        }
 
         updateRayFromEvent(ev);
         const hits = raycaster.intersectObject(mesh, false);
@@ -1947,6 +2020,24 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           const normalMat = new THREE.Matrix3().getNormalMatrix(inv);
           const localNorm = hitFace.normal.clone().applyMatrix3(normalMat).normalize();
 
+          if (dyntopo && brush !== 'smooth' && brush !== 'grab') {
+            const mirrorPt =
+              mir && Math.abs(localPt.x) > 0.02
+                ? new THREE.Vector3(-localPt.x, localPt.y, localPt.z)
+                : undefined;
+            const subdivided = subdivideLocalBrushArea(
+              mesh.geometry,
+              localPt,
+              rad,
+              36000,
+              mirrorPt
+            );
+            if (subdivided) {
+              mesh.geometry.dispose();
+              mesh.geometry = subdivided;
+            }
+          }
+
           applySculptBrush(mesh.geometry, localPt, localNorm, brush, rad, str, mir);
           requestRender();
         } else {
@@ -1957,7 +2048,14 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
 
       const onPointerDown = (ev: PointerEvent) => {
         pointerDownPos = { x: ev.clientX, y: ev.clientY };
-        const { studioMode: mode, selectedId: selId, texturePaintActive: paintOn } = propsRef.current;
+        const {
+          studioMode: mode,
+          selectedId: selId,
+          texturePaintActive: paintOn,
+          sculptBrush: brush,
+          sculptRadius: rad,
+          mirrorX: mir,
+        } = propsRef.current;
         if (paintOn && ev.button === 0 && selId) {
           const eng = engineRef.current;
           const rootObj = eng ? eng.objectMap.get(selId) ?? null : null;
@@ -1981,7 +2079,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         if (mode === 'sculpt' && ev.button === 0 && selId) {
           const eng = engineRef.current;
           const mesh = eng ? findEditableMesh(eng.objectMap.get(selId) ?? null) : null;
-          if (mesh) {
+          if (eng && mesh) {
             updateRayFromEvent(ev);
             const hits = raycaster.intersectObject(mesh, false);
             if (hits.length > 0) {
@@ -1990,7 +2088,30 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               pendingSculptCommit = { nodeId: selId, prevGeo: mesh.geometry.clone() };
               isSculpting = true;
               controls.enabled = false;
-              doSculptAtPointer(ev);
+              if (brush === 'grab') {
+                mesh.updateWorldMatrix(true, false);
+                const inv = mesh.matrixWorld.clone().invert();
+                const localPt = hits[0].point.clone().applyMatrix4(inv);
+                const camDir = new THREE.Vector3();
+                camera.getWorldDirection(camDir);
+                activeGrabSession = createGrabSculptSession(
+                  mesh.geometry,
+                  localPt,
+                  hits[0].point,
+                  camDir,
+                  rad,
+                  mir
+                );
+                if (activeGrabSession) {
+                  eng.sculptRing.visible = true;
+                  eng.sculptRing.position.copy(hits[0].point);
+                  eng.sculptRing.scale.setScalar(rad);
+                  eng.requestRender();
+                }
+              } else {
+                activeGrabSession = null;
+                doSculptAtPointer(ev);
+              }
             }
           }
         }
@@ -2349,6 +2470,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         }
         if (isSculpting) {
           isSculpting = false;
+          activeGrabSession = null;
           controls.enabled = true;
           if (pendingSculptCommit) {
             propsRef.current.onGeoCommit?.(
@@ -2642,6 +2764,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         hemi,
         keyLight,
         rimLight,
+        softbox,
         contactShadowPlane,
         stageContactShadow,
         particles,
@@ -2786,6 +2909,12 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       eng.rimLight.color.set(safeLighting.rimColor);
       eng.rimLight.intensity = safeLighting.rimIntensity;
 
+      if (eng.softbox) {
+        eng.softbox.intensity = isWorld
+          ? 0
+          : Math.min(1.1, Math.max(0, safeLighting.keyIntensity * 0.38));
+      }
+
       // Hemisphere ambient sky/ground light
       eng.hemi.color.set(safeLighting.hemiSkyColor);
       eng.hemi.groundColor.set(safeLighting.hemiGroundColor);
@@ -2874,7 +3003,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
       eng.axesHelper.visible = showGrid;
       eng.sculptRing.visible = false;
 
-      eng.transformControls.setSpace(transformSpace);
+      eng.transformControls.setSpace(transformSpace === 'world' ? 'world' : 'local');
       eng.transformControls.setTranslationSnap(snapGrid ? 0.25 : null);
       eng.transformControls.setRotationSnap(snapGrid ? THREE.MathUtils.degToRad(15) : null);
       eng.transformControls.setScaleSnap(snapGrid ? 0.1 : null);
@@ -2949,7 +3078,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         if (unlockedEntries.length === 1) {
           eng.transformControls.attach(unlockedEntries[0].obj);
           eng.transformControls.setMode(transformMode);
-          eng.transformControls.setSpace(transformSpace);
+          eng.transformControls.setSpace(transformSpace === 'world' ? 'world' : 'local');
         } else if (unlockedEntries.length >= 2) {
           const combinedBox = new THREE.Box3();
           const fallbackCenter = new THREE.Vector3();
@@ -2973,7 +3102,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             _vec3A.set(0, 0, 0);
           }
           eng.multiProxy.position.copy(_vec3A);
-          if (transformSpace === 'local') {
+          if (transformSpace !== 'world') {
             unlockedEntries[0].obj.getWorldQuaternion(_quatA);
             eng.multiProxy.quaternion.copy(_quatA);
           } else {
@@ -2983,7 +3112,7 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
           eng.multiProxy.updateMatrixWorld();
           eng.transformControls.attach(eng.multiProxy);
           eng.transformControls.setMode(transformMode);
-          eng.transformControls.setSpace(transformSpace);
+          eng.transformControls.setSpace(transformSpace === 'world' ? 'world' : 'local');
         } else {
           eng.transformControls.detach();
         }
@@ -3182,6 +3311,14 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
             travelDistance,
             steerAngle
           );
+        }
+
+        if (obj.userData?.sculptDemoRig) {
+          if (studioMode === 'animate' && !node.hasCustomGeometry) {
+            updateSculptDemoRig(obj, currentTime);
+          } else {
+            setSculptDemoHelpersVisible(obj, false);
+          }
         }
 
         if (node.assetKey === 'callout_3d' || node.customCallout) {
@@ -4398,6 +4535,11 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
         eng.hemi.intensity = cfg.hemiIntensity;
         eng.rimLight.color.set(cfg.rimColor);
         eng.rimLight.intensity = cfg.rimIntensity;
+        if (eng.softbox) {
+          eng.softbox.intensity = isWorld
+            ? 0
+            : Math.min(1.1, Math.max(0, cfg.keyIntensity * 0.38));
+        }
         eng.renderer.toneMappingExposure = cfg.exposure;
         eng.scene.environmentIntensity = cfg.envIntensity;
         eng.scene.fog = cfg.fogEnabled
@@ -4543,6 +4685,9 @@ export const ViewportCanvas = React.forwardRef<ViewportHandle, ViewportCanvasPro
               }
               if (obj.userData?.explainerAnimRig) {
                 updateExplainerDynamicRig(obj, t, travelDistance, steerAngle);
+              }
+              if (obj.userData?.sculptDemoRig) {
+                updateSculptDemoRig(obj, t);
               }
               if (node.assetKey === 'callout_3d' || node.customCallout) {
                 updateCallout3DTexture(obj, node.customCallout ?? DEFAULT_CALLOUT_CONFIG);

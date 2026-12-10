@@ -69,6 +69,7 @@ interface InspectorSidebarProps {
   sculptBrush: SculptBrushMode;
   sculptRadius: number;
   sculptStrength: number;
+  sculptDyntopo?: boolean;
   proportionalRadius: number;
   selectedFaceIndices: number[];
   selectedVertexIds: number[];
@@ -86,6 +87,7 @@ interface InspectorSidebarProps {
   onChangeSculptBrush: (brush: SculptBrushMode) => void;
   onChangeSculptRadius: (val: number) => void;
   onChangeSculptStrength: (val: number) => void;
+  onToggleSculptDyntopo?: () => void;
   onChangeProportionalRadius: (val: number) => void;
   onToggleSelectQuad: () => void;
   onToggleMirrorX: () => void;
@@ -240,6 +242,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   sculptBrush,
   sculptRadius,
   sculptStrength,
+  sculptDyntopo = true,
   proportionalRadius,
   selectedFaceIndices,
   selectedVertexIds,
@@ -257,6 +260,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   onChangeSculptBrush,
   onChangeSculptRadius,
   onChangeSculptStrength,
+  onToggleSculptDyntopo,
   onChangeProportionalRadius,
   onToggleSelectQuad,
   onToggleMirrorX,
@@ -468,6 +472,18 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                           }`}
                         >
                           Objek
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeTransformSpace('normal')}
+                          title="Orientasi sumbu mengikuti normal permukaan face/vertex terpilih"
+                          className={`px-1.5 py-0.5 rounded transition-colors ${
+                            transformSpace === 'normal'
+                              ? 'bg-emerald-500 text-slate-950 font-semibold'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Normal
                         </button>
                       </div>
                     )}
@@ -1674,7 +1690,73 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   })()
                 ) : (
                   <div className="p-3 rounded-lg bg-[#171c28] border border-white/10 space-y-3">
-                    <div className="font-semibold text-slate-200">Material PBR & Tekstur</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-200">Material PBR &amp; Tekstur</span>
+                      <div className="flex items-center gap-1 flex-wrap justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateMaterial(selectedNode.id, {
+                              celShading: true,
+                              celBands: 3,
+                              celRim: 0.55,
+                              outlineWidth: 0.022,
+                              outlineColor: '#111827',
+                              roughness: 0.72,
+                              metalness: 0,
+                              clearcoat: 0,
+                              subsurface: 0,
+                              sheen: 0,
+                            })
+                          }
+                          title="Ubah objek 3D menjadi gaya Kartun 2D (Cel-Shading + Garis Tepi Tinta)"
+                          className="px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-200 text-[10px] font-medium"
+                        >
+                          Kartun 2D
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateMaterial(selectedNode.id, {
+                              color: '#d99b82',
+                              roughness: 0.48,
+                              metalness: 0,
+                              clearcoat: 0.08,
+                              subsurface: 0.55,
+                              subsurfaceColor: '#e05344',
+                              sheen: 0.25,
+                              celShading: false,
+                              outlineWidth: 0,
+                              texturePreset: 'none',
+                            })
+                          }
+                          title="Terapkan material kulit manusia realistis dengan Subsurface Scattering"
+                          className="px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[10px] font-medium"
+                        >
+                          Kulit (SSS)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateMaterial(selectedNode.id, {
+                              color: '#9aa4b2',
+                              roughness: 0.62,
+                              metalness: 0.06,
+                              clearcoat: 0,
+                              subsurface: 0,
+                              sheen: 0,
+                              celShading: false,
+                              outlineWidth: 0,
+                              texturePreset: 'none',
+                            })
+                          }
+                          title="Kembalikan ke material Clay netral untuk memahat"
+                          className="px-1.5 py-0.5 rounded bg-[#212838] hover:bg-white/10 border border-white/10 text-slate-300 text-[10px]"
+                        >
+                          Clay Sculpt
+                        </button>
+                      </div>
+                    </div>
 
                     <div className="flex items-center justify-between">
                       <span className="text-slate-400">Warna Albedo</span>
@@ -1827,6 +1909,151 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                         />
                       </div>
                     ))}
+
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-rose-300">Subsurface (SSS Kulit)</span>
+                        <span className="font-mono text-rose-200">
+                          {(selectedNode.material.subsurface ?? 0).toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={selectedNode.material.subsurface ?? 0}
+                        onChange={(e) => onUpdateMaterial(selectedNode.id, { subsurface: Number(e.target.value) })}
+                        className="w-full accent-rose-400"
+                      />
+                    </div>
+
+                    {(selectedNode.material.subsurface ?? 0) > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Warna Subsurface (Darah)</span>
+                        <input
+                          type="color"
+                          value={selectedNode.material.subsurfaceColor ?? '#e06253'}
+                          onChange={(e) => onUpdateMaterial(selectedNode.id, { subsurfaceColor: e.target.value })}
+                          className="w-8 h-6 rounded bg-transparent cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-slate-400">Sheen (Kulit / Kain)</span>
+                        <span className="font-mono text-slate-200">
+                          {(selectedNode.material.sheen ?? 0).toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={selectedNode.material.sheen ?? 0}
+                        onChange={(e) => onUpdateMaterial(selectedNode.id, { sheen: Number(e.target.value) })}
+                        className="w-full"
+                      />
+                    </div>
+
+                    {/* Kartun 2D / Cel-Shading & Ink Outline */}
+                    <div className="pt-2 border-t border-white/10 space-y-2">
+                      <label className="flex items-center justify-between gap-2 text-[11px] text-sky-200 font-medium cursor-pointer">
+                        <span>Cel-Shading Kartun 2D</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedNode.material.celShading)}
+                          onChange={(e) =>
+                            onUpdateMaterial(selectedNode.id, {
+                              celShading: e.target.checked,
+                              ...(e.target.checked && selectedNode.material.outlineWidth === undefined
+                                ? { outlineWidth: 0.02, outlineColor: '#111827', celBands: 3, celRim: 0.55 }
+                                : {}),
+                            })
+                          }
+                          className="accent-sky-400 cursor-pointer"
+                        />
+                      </label>
+
+                      {selectedNode.material.celShading && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-0.5">
+                            <div className="flex justify-between text-[10px]">
+                              <span className="text-slate-400">Level Tone</span>
+                              <span className="font-mono text-sky-200">
+                                {Math.round(selectedNode.material.celBands ?? 3)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={2}
+                              max={5}
+                              step={1}
+                              value={selectedNode.material.celBands ?? 3}
+                              onChange={(e) =>
+                                onUpdateMaterial(selectedNode.id, { celBands: Number(e.target.value) })
+                              }
+                              className="w-full accent-sky-400"
+                            />
+                          </div>
+                          <div className="space-y-0.5">
+                            <div className="flex justify-between text-[10px]">
+                              <span className="text-slate-400">Rim Kartun</span>
+                              <span className="font-mono text-sky-200">
+                                {(selectedNode.material.celRim ?? 0.55).toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              value={selectedNode.material.celRim ?? 0.55}
+                              onChange={(e) =>
+                                onUpdateMaterial(selectedNode.id, { celRim: Number(e.target.value) })
+                              }
+                              className="w-full accent-sky-400"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="space-y-0.5">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-400">Garis Tepi Tinta (Outline)</span>
+                          <span className="font-mono text-slate-200">
+                            {(selectedNode.material.outlineWidth ?? 0).toFixed(3)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={0.08}
+                          step={0.002}
+                          value={selectedNode.material.outlineWidth ?? 0}
+                          onChange={(e) =>
+                            onUpdateMaterial(selectedNode.id, { outlineWidth: Number(e.target.value) })
+                          }
+                          className="w-full accent-sky-400"
+                        />
+                      </div>
+
+                      {(selectedNode.material.outlineWidth ?? 0) > 0 && (
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-400">Warna Garis Tepi</span>
+                          <input
+                            type="color"
+                            value={selectedNode.material.outlineColor ?? '#111827'}
+                            onChange={(e) =>
+                              onUpdateMaterial(selectedNode.id, { outlineColor: e.target.value })
+                            }
+                            className="w-8 h-6 rounded bg-transparent cursor-pointer"
+                          />
+                        </div>
+                      )}
+                    </div>
 
                     {selectedNode.material.emissiveIntensity > 0 && (
                       <div className="flex items-center justify-between">
@@ -2228,8 +2455,12 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   <div className="grid grid-cols-4 gap-1">
                     {(
                       [
+                        ['grab', 'Grab'],
                         ['inflate', 'Inflate'],
+                        ['clay', 'Clay'],
                         ['carve', 'Carve'],
+                        ['crease', 'Crease'],
+                        ['pinch', 'Pinch'],
                         ['flatten', 'Flatten'],
                         ['smooth', 'Smooth'],
                       ] as const
@@ -2240,18 +2471,31 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                         onClick={() => onChangeSculptBrush(b)}
                         className={`py-1 rounded border text-[10px] font-medium ${
                           sculptBrush === b
-                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                            : 'bg-[#0f131b] border-white/10 text-slate-400'
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-semibold'
+                            : 'bg-[#0f131b] border-white/10 text-slate-400 hover:text-slate-200'
                         }`}
                       >
                         {label}
                       </button>
                     ))}
                   </div>
-                  <label className="flex items-center gap-1.5 text-slate-300">
-                    <input type="checkbox" checked={mirrorX} onChange={onToggleMirrorX} />
-                    Simetri Mirror X saat memahat
-                  </label>
+                  <div className="flex flex-col gap-1">
+                    {onToggleSculptDyntopo && (
+                      <label className="flex items-center gap-1.5 text-amber-200 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sculptDyntopo}
+                          onChange={onToggleSculptDyntopo}
+                          className="accent-amber-400"
+                        />
+                        Dyntopo (Auto-Detail Poligon di Area Kuas)
+                      </label>
+                    )}
+                    <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                      <input type="checkbox" checked={mirrorX} onChange={onToggleMirrorX} />
+                      Simetri Mirror X saat memahat
+                    </label>
+                  </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-400">Radius Kuas</span>
                     <input
@@ -2383,6 +2627,22 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
+                      onClick={() => onMeshOp('subdivide_smooth')}
+                      title="Subdivide ×4 + relaksasi halus agar bentuk organik/hidung/wajah membulat mulus"
+                      className="py-1.5 px-2 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 font-medium"
+                    >
+                      Subdiv Halus
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMeshOp('subdivide_local')}
+                      title="Tambahkan poligon hanya di area face terpilih (atau pusat) tanpa memperberat seluruh mesh"
+                      className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
+                    >
+                      Subdiv Lokal
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onMeshOp('subdivide')}
                       className="py-1.5 px-2 rounded bg-[#212838] hover:bg-[#2a3347] border border-white/10 text-slate-200"
                     >
@@ -2395,6 +2655,32 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     >
                       Smooth Mesh
                     </button>
+                    <div className="col-span-2 grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onMeshOp('loop_cut_x')}
+                        title="Potong cincin edge pada sumbu X (vertikal kiri-kanan)"
+                        className="py-1 px-1.5 rounded bg-[#212838] hover:bg-sky-500/20 border border-white/10 text-[10px] text-slate-200"
+                      >
+                        Loop Cut X
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onMeshOp('loop_cut_y')}
+                        title="Potong cincin edge pada sumbu Y (horizontal atas-bawah)"
+                        className="py-1 px-1.5 rounded bg-[#212838] hover:bg-sky-500/20 border border-white/10 text-[10px] text-slate-200"
+                      >
+                        Loop Cut Y
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onMeshOp('loop_cut_z')}
+                        title="Potong cincin edge pada sumbu Z (kedalaman depan-belakang)"
+                        className="py-1 px-1.5 rounded bg-[#212838] hover:bg-sky-500/20 border border-white/10 text-[10px] text-slate-200"
+                      >
+                        Loop Cut Z
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => onMeshOp('solidify')}
