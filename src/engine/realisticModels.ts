@@ -12,6 +12,7 @@ import {
   createFabricWeaveTexture,
   createHumanEyeTexture,
   createHumanSkinTexture,
+  getProceduralBumpTexture,
   getProceduralTexture,
 } from './proceduralTextures';
 import { tryBuildWorldAsset } from './worldModels';
@@ -2029,6 +2030,47 @@ function traverseOwnSubtree(root: THREE.Object3D, visit: (child: THREE.Object3D)
   }
 }
 
+function applyUvMappingToMaterialTexture(
+  baseTex: THREE.Texture | null,
+  prevMatTex: THREE.Texture | null | undefined,
+  cfg: StudioMaterialConfig
+): THREE.Texture | null {
+  if (!baseTex) {
+    if (prevMatTex?.userData?.isClonedProceduralUv) prevMatTex.dispose();
+    return null;
+  }
+  const rx = typeof cfg.uvRepeatX === 'number' && Number.isFinite(cfg.uvRepeatX) ? Math.max(0.05, Math.min(32, cfg.uvRepeatX)) : 1;
+  const ry = typeof cfg.uvRepeatY === 'number' && Number.isFinite(cfg.uvRepeatY) ? Math.max(0.05, Math.min(32, cfg.uvRepeatY)) : 1;
+  const ox = typeof cfg.uvOffsetX === 'number' && Number.isFinite(cfg.uvOffsetX) ? cfg.uvOffsetX : 0;
+  const oy = typeof cfg.uvOffsetY === 'number' && Number.isFinite(cfg.uvOffsetY) ? cfg.uvOffsetY : 0;
+  const rotDeg = typeof cfg.uvRotationDeg === 'number' && Number.isFinite(cfg.uvRotationDeg) ? cfg.uvRotationDeg : 0;
+
+  const needsClone =
+    Math.abs(rx - 1) > 1e-4 ||
+    Math.abs(ry - 1) > 1e-4 ||
+    Math.abs(ox) > 1e-4 ||
+    Math.abs(oy) > 1e-4 ||
+    Math.abs(rotDeg) > 0.01;
+
+  if (!needsClone) {
+    if (prevMatTex?.userData?.isClonedProceduralUv) prevMatTex.dispose();
+    return baseTex;
+  }
+
+  if (prevMatTex?.userData?.isClonedProceduralUv) prevMatTex.dispose();
+  const cloned = baseTex.clone();
+  cloned.repeat.set(rx, ry);
+  cloned.offset.set(ox, oy);
+  cloned.center.set(0.5, 0.5);
+  cloned.rotation = THREE.MathUtils.degToRad(rotDeg);
+  cloned.userData = {
+    ...(baseTex.userData || {}),
+    isClonedProceduralUv: true,
+  };
+  cloned.needsUpdate = true;
+  return cloned;
+}
+
 export function applyMaterialConfigToObject(
   obj: THREE.Object3D,
   cfg: StudioMaterialConfig,
@@ -2037,11 +2079,21 @@ export function applyMaterialConfigToObject(
   isSingleMeshOverride: boolean,
   patch?: Partial<StudioMaterialConfig>
 ) {
-  const shouldLoadTex = isSingleMeshOverride || patch?.texturePreset !== undefined;
+  const uvFieldTouched =
+    patch?.uvRepeatX !== undefined ||
+    patch?.uvRepeatY !== undefined ||
+    patch?.uvOffsetX !== undefined ||
+    patch?.uvOffsetY !== undefined ||
+    patch?.uvRotationDeg !== undefined ||
+    patch?.bumpScale !== undefined;
+  const shouldLoadTex = isSingleMeshOverride || patch?.texturePreset !== undefined || uvFieldTouched;
   const tex = shouldLoadTex ? getProceduralTexture(cfg.texturePreset, maxAnisotropy) : null;
+  const bumpTex = shouldLoadTex ? getProceduralBumpTexture(cfg.texturePreset, maxAnisotropy) : null;
+
   traverseOwnSubtree(obj, (child) => {
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh || mesh.userData.isHelperMesh) return;
+    const hasVertexColor = Boolean(mesh.geometry?.attributes?.color);
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const rawMat of mats) {
       if (!rawMat || !('color' in rawMat)) continue;
@@ -2052,11 +2104,18 @@ export function applyMaterialConfigToObject(
         emissive?: THREE.Color;
         emissiveIntensity?: number;
         map?: THREE.Texture | null;
+        bumpMap?: THREE.Texture | null;
+        bumpScale?: number;
         clearcoat?: number;
         transmission?: number;
         wireframe?: boolean;
         flatShading?: boolean;
+        vertexColors?: boolean;
       };
+
+      if (typeof mat.vertexColors === 'boolean') {
+        mat.vertexColors = hasVertexColor;
+      }
 
       if (isSingleMeshOverride) {
         if (mat.color && !mat.userData?.preserveBaseColor) mat.color.set(cfg.color);
@@ -2071,9 +2130,23 @@ export function applyMaterialConfigToObject(
           (!(mat.map instanceof THREE.CanvasTexture) || Boolean(mat.map?.userData?.isProceduralPreset))
         ) {
           if (tex) {
-            mat.map = tex;
+            mat.map = applyUvMappingToMaterialTexture(tex, mat.map, cfg);
           } else if (mat.map?.userData?.isProceduralPreset) {
+            if (mat.map?.userData?.isClonedProceduralUv) mat.map.dispose();
             mat.map = null;
+          }
+        }
+        if ('bumpMap' in mat) {
+          if (bumpTex) {
+            mat.bumpMap = applyUvMappingToMaterialTexture(bumpTex, mat.bumpMap, cfg);
+            mat.bumpScale =
+              typeof cfg.bumpScale === 'number' && Number.isFinite(cfg.bumpScale)
+                ? cfg.bumpScale
+                : 0.035;
+          } else if (mat.bumpMap?.userData?.isProceduralBumpPreset) {
+            if (mat.bumpMap?.userData?.isClonedProceduralUv) mat.bumpMap.dispose();
+            mat.bumpMap = null;
+            mat.bumpScale = 0;
           }
         }
         if (typeof mat.clearcoat === 'number') {
@@ -2095,14 +2168,28 @@ export function applyMaterialConfigToObject(
           mat.emissiveIntensity = cfg.emissiveIntensity;
         }
         if (
-          patch.texturePreset !== undefined &&
+          (patch.texturePreset !== undefined || uvFieldTouched) &&
           'map' in mat &&
           (!(mat.map instanceof THREE.CanvasTexture) || Boolean(mat.map?.userData?.isProceduralPreset))
         ) {
           if (tex) {
-            mat.map = tex;
+            mat.map = applyUvMappingToMaterialTexture(tex, mat.map, cfg);
           } else if (mat.map?.userData?.isProceduralPreset) {
+            if (mat.map?.userData?.isClonedProceduralUv) mat.map.dispose();
             mat.map = null;
+          }
+        }
+        if ((patch.texturePreset !== undefined || uvFieldTouched) && 'bumpMap' in mat) {
+          if (bumpTex) {
+            mat.bumpMap = applyUvMappingToMaterialTexture(bumpTex, mat.bumpMap, cfg);
+            mat.bumpScale =
+              typeof cfg.bumpScale === 'number' && Number.isFinite(cfg.bumpScale)
+                ? cfg.bumpScale
+                : 0.035;
+          } else if (mat.bumpMap?.userData?.isProceduralBumpPreset) {
+            if (mat.bumpMap?.userData?.isClonedProceduralUv) mat.bumpMap.dispose();
+            mat.bumpMap = null;
+            mat.bumpScale = 0;
           }
         }
         if (patch.clearcoat !== undefined && typeof mat.clearcoat === 'number') {

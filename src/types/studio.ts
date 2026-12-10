@@ -38,6 +38,12 @@ export interface StudioMaterialConfig {
   flatShading: boolean;
   doubleSided: boolean;
   texturePreset: ProceduralTextureId;
+  uvRepeatX?: number;
+  uvRepeatY?: number;
+  uvOffsetX?: number;
+  uvOffsetY?: number;
+  uvRotationDeg?: number;
+  bumpScale?: number;
 }
 
 export type ProceduralTextureId =
@@ -47,7 +53,17 @@ export type ProceduralTextureId =
   | 'wood_grain'
   | 'marble'
   | 'grid_tech'
-  | 'checker';
+  | 'checker'
+  | 'voronoi_cells'
+  | 'brick_masonry'
+  | 'hex_scales'
+  | 'terrazzo'
+  | 'circuit_board'
+  | 'concrete_plaster'
+  | 'fabric_weave'
+  | 'water_ripples'
+  | 'lava_plasma'
+  | 'bark_organic';
 
 export type NodeKind =
   | 'realistic'
@@ -110,6 +126,7 @@ export interface SceneNodeMeta {
     max: Vec3Tuple;
   };
   proceduralGeometry?: ProceduralGeometrySpec;
+  geometryNodesConfig?: GeometryNodesGraphConfig;
   customCallout?: Callout3DConfig;
   customCounter?: Counter3DConfig;
   customFlowArrow?: FlowArrow3DConfig;
@@ -655,13 +672,27 @@ export type GeometryNodeBaseShape =
   | 'cylinder'
   | 'cone'
   | 'torus'
-  | 'plane';
+  | 'plane'
+  | 'icosahedron'
+  | 'torus_knot'
+  | 'terrain'
+  | 'gear'
+  | 'helix'
+  | 'crystal'
+  | 'arch';
+
+export type GeometryNodeNoiseType = 'trig' | 'fbm' | 'ridged' | 'voronoi';
+
+export type GeometryNodeArrayMode = 'radial' | 'linear' | 'grid' | 'spiral' | 'phyllotaxis';
 
 export interface GeometryNodesGraphConfig {
   baseShape: GeometryNodeBaseShape;
+  shapeDetail?: number; // 0.25..2.0 resolution multiplier
   subdivideEnabled: boolean;
   subdivideLevel: 1 | 2;
   noiseEnabled: boolean;
+  noiseType?: GeometryNodeNoiseType;
+  noiseSeed?: number;
   noiseAmp: number;
   noiseFreq: number;
   twistEnabled: boolean;
@@ -670,20 +701,39 @@ export interface GeometryNodesGraphConfig {
   taperAmount: number; // -0.8..1.2
   bendEnabled: boolean;
   bendAngle: number; // degrees -180..180
+  bendAxis?: 'x' | 'z';
+  waveEnabled?: boolean;
+  waveAmp?: number;
+  waveFreq?: number;
+  waveAxis?: 'x' | 'z' | 'radial';
+  spherifyEnabled?: boolean;
+  spherifyAmount?: number; // -0.5..1.0
   radialArrayEnabled: boolean;
-  radialCount: number; // 1..10
-  radialRadius: number; // 0.4..3.5
+  arrayMode?: GeometryNodeArrayMode;
+  radialCount: number; // 1..24
+  radialRadius: number; // 0.2..6.0
+  arraySpacing?: number;
+  arrayGridCols?: number;
+  arrayHeightStep?: number;
+  arrayJitter?: number;
+  arraySeed?: number;
   solidifyEnabled: boolean;
   solidifyThickness: number; // 0.02..0.35
   smoothEnabled: boolean;
   smoothIterations: number; // 1..4
+  vertexGradientEnabled?: boolean;
+  gradientColorLow?: string;
+  gradientColorHigh?: string;
 }
 
 export const DEFAULT_GEOMETRY_NODES_CONFIG: GeometryNodesGraphConfig = {
   baseShape: 'cube',
+  shapeDetail: 1,
   subdivideEnabled: true,
   subdivideLevel: 1,
   noiseEnabled: false,
+  noiseType: 'trig',
+  noiseSeed: 1337,
   noiseAmp: 0.14,
   noiseFreq: 2.2,
   twistEnabled: true,
@@ -692,12 +742,28 @@ export const DEFAULT_GEOMETRY_NODES_CONFIG: GeometryNodesGraphConfig = {
   taperAmount: 0.35,
   bendEnabled: false,
   bendAngle: 45,
+  bendAxis: 'z',
+  waveEnabled: false,
+  waveAmp: 0.16,
+  waveFreq: 2.6,
+  waveAxis: 'x',
+  spherifyEnabled: false,
+  spherifyAmount: 0.45,
   radialArrayEnabled: false,
+  arrayMode: 'radial',
   radialCount: 6,
   radialRadius: 1.4,
+  arraySpacing: 1.4,
+  arrayGridCols: 3,
+  arrayHeightStep: 0.28,
+  arrayJitter: 0,
+  arraySeed: 1337,
   solidifyEnabled: false,
   solidifyThickness: 0.08,
   smoothEnabled: false,
   smoothIterations: 1,
+  vertexGradientEnabled: false,
+  gradientColorLow: '#1e3a8a',
+  gradientColorHigh: '#38bdf8',
 };
 

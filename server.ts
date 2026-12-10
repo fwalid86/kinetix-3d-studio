@@ -359,8 +359,9 @@ function retrieveRelevantUserGlbPromptBlock(
 
   scored.sort((a, b) => b.score - a.score);
 
-  let selected = scored.filter((s) => s.score >= 2).slice(0, maxItems).map((s) => s.item);
-  if (selected.length === 0 && (explicitGlbMention || all.length <= 6)) {
+  const minScore = explicitGlbMention ? 1.5 : 3;
+  let selected = scored.filter((s) => s.score >= minScore).slice(0, maxItems).map((s) => s.item);
+  if (selected.length === 0 && explicitGlbMention) {
     selected = all.slice(0, Math.min(maxItems, compact ? 4 : 6));
   }
   if (selected.length === 0) return '';
@@ -678,9 +679,15 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
   - \`kx.addCustomMesh(threeBufferGeometry, { name, parent, parentSocket?: 'top'|'bottom'|'front'|'back'|'left'|'right'|'center'|'handR'|'handL'|'head'|'chest'|string, position, localPosition, worldPosition, relativeTo, relation, gap, align, offset, pivotAnchor: 'top'|'bottom'|'center'|'left'|'right'|'front'|'back', groundToFloor, placeOnFloor, floorY, rotation, scale, color, roughness, metalness, clearcoat, transmission, opacity, texturePreset, materialPreset, emissive, emissiveIntensity, doubleSided, wireframe, flatShading })\`
   - \`kx.addLoft(profiles, { name, radialSegments?: 24, longitudinalSteps?: 18, smoothSpline?: true, closedCaps?: true, groundToFloor, color, roughness, metalness, ... })\` — \`profiles\`: array penampang \`{ y, rx, rz, offsetX?, offsetZ?, tiltX?, twistDeg? }\` atau loop titik 3D \`[[x,y,z], ...]\` untuk bentuk organik/aerodinamis mulus (otomatis tervalidasi topologi & winding-nya!).
   - \`kx.addParametricSurface((u, v) => [x, y, z], segU?, segV?, { name, doubleSided?, groundToFloor, color, ... })\` — \`u, v ∈ [0..1]\` untuk kelopak, sayap, cangkang, atau permukaan kurva matematis.
+  - **Generator Full Procedural 3D (Bioma, Mekanik, Arsitektur, Tumbuhan, Array & Scatter)**:
+    - Math Deterministik: \`kx.rng(seed)\`, \`kx.noise2D(x,y,seed)\`, \`kx.noise3D(x,y,z,seed)\`, \`kx.fbm(x,y,octaves?,lacunarity?,gain?,seed?)\`, \`kx.voronoi(x,y,seed?)\` -> \`{ f1, f2, edge, cellX, cellY }\`.
+    - Medan Prosedural: \`const ter = kx.addTerrain({ width?, depth?, segX?, segZ?, amplitude?, frequency?, octaves?, ridge?, islandFalloff?, terraced?, seed?, vertexColors?, colorLow?, colorHigh?, ... })\` — mengembalikan handle dengan metode **\`ter.heightAt(worldX, worldZ)\`** agar pohon/batu/bangunan tepat menempel di lereng medan!
+    - Komponen Mekanis & Arsitektur: \`kx.addGear({ teeth?, moduleSize?, pitchRadius?, thickness?, boreRadius?, spokeCount?, ... })\`, \`kx.addHelix({ radius?, tubeRadius?, pitch?, turns?, radialSegments?, tubularSegments?, ... })\`, \`kx.addArch({ span?, height?, depth?, thickness?, segments?, ... })\`, \`kx.addCrystal({ radius?, height?, sides?, pointRatio?, clusterCount?, seed?, ... })\`, \`kx.addSweep(pathPoints3D, radiusOrProfile, { tubularSegments?, radialSegments?, closed?, ... })\`.
+    - Pohon L-System Organik: \`kx.addTree({ iterations?, angleDeg?, trunkRadius?, trunkHeight?, seed?, foliageColor?, barkColor?, ... })\` (alias \`kx.addLSystem\`).
+    - Instancing & Scatter Prosedural: \`kx.addArray(templateOrFn, { mode: 'linear'|'grid'|'radial'|'spiral'|'phyllotaxis', count, spacing?, cols?, radius?, heightStep?, jitter?, seed?, alignToCenter? })\`, \`kx.scatterOn(targetTerrainOrMesh, count, spawnFn, { seed?, minSlopeY?, maxSlopeDeg?, alignNormal?, minScale?, maxScale?, scaleRange? })\` (juga menerima \`(target, spawnFn, { count, ... })\`), \`kx.stagger(items, stepSec, fn)\` (untuk *overlapping action* / animasi bergelombang!).
   - \`kx.addSketch('extrude3d'|'lathe3d'|'tube3d'|'shape2d', [{x,y}, ...], { name, extrudeDepth, bevelSize, smoothSpline, latheSegments, tubeRadius, color, ... })\`
   - \`kx.addPolyPen([[x,y,z], ...], 'tube'|'wall'|'polygon'|'lathe', param?, opts?)\`
-  - \`kx.addGeometryNodes('twisted_pillar'|'radial_crystal_crown'|'organic_asteroid'|'wave_ribbon_shell' | { baseShape, subdivisions, noiseAmplitude, twistAngle, taperAmount, bendAngle, radialCount, radialRadius, solidifyThickness, smoothIterations }, opts?)\`
+  - \`kx.addGeometryNodes('twisted_pillar'|'radial_crystal_crown'|'organic_asteroid'|'wave_ribbon_shell'|'procedural_terrain'|'steampunk_gear'|'helix_spring'|'arch_colonnade'|'phyllotaxis_bloom'|'spiral_crystal_tower' | { baseShape: 'cube'|'sphere'|'cylinder'|'cone'|'torus'|'plane'|'icosahedron'|'torus_knot'|'terrain'|'gear'|'helix'|'crystal'|'arch', shapeDetail?, noiseType?: 'trig'|'fbm'|'ridged'|'voronoi', noiseSeed?, subdivisions, noiseAmplitude, twistAngle, taperAmount, bendAngle, bendAxis?, waveEnabled?, waveAmp?, waveFreq?, waveAxis?, spherifyEnabled?, spherifyAmount?, radialCount, radialRadius, arrayMode?: 'radial'|'linear'|'grid'|'spiral'|'phyllotaxis', arraySpacing?, arrayGridCols?, arrayHeightStep?, arrayJitter?, vertexGradientEnabled?, gradientColorLow?, gradientColorHigh?, solidifyThickness, smoothIterations }, opts?)\`
   - \`kx.addCamera({ name, position, cameraTarget, cameraFov, lookAtTarget? })\`
   - \`kx.addLight('point_light'|'spot_light'|'directional_light'|'area_light', { name, position, lightColor, lightIntensity, lightDistance, lightAngle, lightPenumbra, lightCastShadow })\`
 - **Widget Explainer & Grafik Animasi**:
@@ -690,16 +697,19 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
   - \`kx.addPieChart(title, [{ label, value, color }], { position, startTime, drawDuration, highlightMode: 'auto_cycle'|'manual'|'none', highlightDuration, donutRatio, showPercentages, showLegend, accentColor, bgColor, textColor, billboard })\`
 - **Method pada handle \`obj\` (chaining)**:
   - Transform, Kontak & Spasial: \`obj.setPosition(x,y,z)\`, \`obj.setWorldPosition(x,y,z)\`, \`obj.setRotation(rx,ry,rz)\`, \`obj.setSize(w,h?,d?)\` (meter eksak!), \`obj.setScale(sx,sy?,sz?)\`, \`obj.getWorldPosition()\`, \`obj.getWorldBounds()\`, \`obj.placeOnFloor(floorY=0)\`, \`obj.placeOnTopOf(target, gap=0, offset=[0,0,0])\`, \`obj.placeOnSurface(target, x?, z?, gap=0)\`, \`obj.placeNextTo(target, side, gap, align)\`, \`obj.connectTo(target, myAnchor='bottom', targetAnchor='top', gap=0, offset=[0,0,0])\`, \`obj.alignWith(target, 'x'|'y'|'z'|'xz'|'xyz', 'center'|'min'|'max')\`, \`obj.aimAtWorld(targetWorldPos, localForwardAxis=[0,0,1], { keyframeTime?, easing? })\`
-  - Shading & Material: \`obj.setColor('#hex')\`, \`obj.setMaterial({ color, roughness, metalness, clearcoat, transmission, opacity, emissive, emissiveIntensity, wireframe, flatShading, doubleSided, texturePreset })\`, \`obj.applyMaterialPreset('chrome'|'gold'|'glass'|'carbon'|'wood'|'neon')\`
+  - Shading & Material (17 Tekstur Prosedural + Bump + UV Mapping + 15 Preset): \`obj.setColor('#hex')\`, \`obj.setMaterial({ color, roughness, metalness, clearcoat, transmission, opacity, emissive, emissiveIntensity, wireframe, flatShading, doubleSided, texturePreset: 'none'|'brushed_metal'|'carbon_fiber'|'wood_grain'|'marble'|'grid_tech'|'checker'|'voronoi_cells'|'brick_masonry'|'hex_scales'|'terrazzo'|'circuit_board'|'concrete_plaster'|'fabric_weave'|'water_ripples'|'lava_plasma'|'bark_organic', uvRepeatX?, uvRepeatY?, uvOffsetX?, uvOffsetY?, uvRotationDeg?, bumpScale? })\`, \`obj.applyMaterialPreset('chrome'|'gold'|'glass'|'carbon'|'wood'|'neon'|'marble'|'stone'|'brick'|'circuit'|'terrazzo'|'water'|'lava'|'fabric'|'bark')\`
   - Mesh Modeling (21 operasi), Sculpt, UV & Texture Paint:
     - \`obj.meshOp(op, { faceSelector?: 'all'|'top'|'bottom'|'front'|'back'|'left'|'right'|number[], distance?, ratio?, offset?, amount?, angle?, strength?, frequency?, autoCenter? })\` — \`op\`: \`'extrude_face'|'inset_face'|'poke_face'|'subdivide_face'|'delete_face'|'flip_normals'|'delete_vertex'|'dissolve_vertex'|'merge_vertex'|'delete_edge'|'collapse_edge'|'subdivide'|'smooth'|'noise'|'twist'|'taper'|'bend'|'solidify'|'mirror_x'|'bevel'|'center_pivot'\`
     - \`obj.sculpt('inflate'|'carve'|'flatten'|'smooth', [x,y,z], { radius, strength, mirrorX, worldSpace })\`
     - \`obj.projectUv('box'|'planar_xy'|'planar_xz'|'planar_yz'|'cylindrical'|'spherical')\`, \`obj.packUv(padding?)\`, \`obj.fitUv(padding?, preserveAspect?)\`
     - \`obj.paintFill('#hex')\`, \`obj.paintStroke(u0, v0, u1?, v1?, { color, radius, opacity, hardness, mode })\`, \`obj.paintReset()\`
     - \`obj.applyGeometryNodes(cfgOrPreset)\`
-  - Hierarki, Socket Universal, Rigging & Animasi:
-    - \`obj.setVisible(bool)\`, \`obj.setLocked(bool)\`, \`obj.shiftPivot('top'|'bottom'|'center'|'left'|'right'|'front'|'back'|[wx,wy,wz])\`, \`obj.setJointLimits({ min, max })\`, \`obj.setParent(parent, preserveWorld=true, socket?)\`, \`obj.addSocket(name, localPos, localRot?)\`, \`obj.getSockets()\`, \`obj.attachToSocket(target, socket, offset?, rot?)\`, \`obj.attachToHand(human, 'right'|'left', 'tool_down'|'upright'|'forward'|'hold_center'|offset?, rot?)\`, \`obj.setLookAt(target)\`, \`obj.autoAlignFacingToPath('+z'|'+x'|'-z'|'-x')\`, \`obj.setAction(action, speed)\`, \`obj.setCamera(target, fov)\`
-    - \`obj.keyframe(timeSec, { position?, deltaPosition?, rotation?, deltaRotation?, scale?, color?, opacity?, emissiveIntensity?, visible?, cameraTarget?, cameraFov?, easing?: 'linear'|'easeIn'|'easeOut'|'easeInOut'|'bounce'|'elastic', cubicBezier?: [x1,y1,x2,y2] })\`, \`obj.moveBy(timeSec, [dx, dy, dz], opts?)\`, \`obj.animateSwing('x'|'y'|'z', minDeg, maxDeg, { cycles?, startTime?, endTime?, easing? })\`, \`obj.animateRoll('x'|'y'|'z', distanceMeters, radiusMeters?, { startTime?, endTime?, reverse? })\`, \`obj.applyMotionPreset('turntable'|'hover_float'|'bounce_pop'|'pendulum'|'orbit_path', dur?)\`, \`obj.setSmoothPath(bool)\`, \`obj.clearKeyframes()\`, \`obj.duplicate(offset?, newName?)\`, \`obj.joinWith(others)\`, \`obj.remove()\`
+  - Hierarki, Socket Universal, Rigging & Animasi (12 Prinsip Disney + Kurva Kustom):
+    - \`obj.setVisible(bool)\`, \`obj.setLocked(bool)\`, \`obj.shiftPivot('top'|'bottom'|'center'|'left'|'right'|'front'|'back'|[wx,wy,wz])\`, \`obj.setJointLimits({ min, max })\`, \`obj.setParent(parent, preserveWorld=true, socket?)\`, \`obj.add(childHandleOrThreeMeshOrAssetKey, ...)\`, \`obj.addSocket(name, localPos, localRot?)\`, \`obj.getSockets()\`, \`obj.attachToSocket(target, socket, offset?, rot?)\`, \`obj.attachToHand(human, 'right'|'left', 'tool_down'|'upright'|'forward'|'hold_center'|offset?, rot?)\`, \`obj.setLookAt(target)\`, \`obj.autoAlignFacingToPath('+z'|'+x'|'-z'|'-x')\`, \`obj.setAction(action, speed)\`, \`obj.setCamera(target, fov)\`
+    - \`obj.keyframe(timeSec, { position?, deltaPosition?, rotation?, deltaRotation?, scale?, color?, opacity?, emissiveIntensity?, visible?, cameraTarget?, cameraFov?, easing?: 'linear'|'easeIn'|'easeOut'|'easeInOut'|'bounce'|'elastic'|'custom', cubicBezier?: [x1,y1,x2,y2] })\`, \`obj.moveBy(timeSec, [dx, dy, dz], opts?)\`, \`obj.animateSwing('x'|'y'|'z', minDeg, maxDeg, { cycles?, startTime?, endTime?, easing? })\`, \`obj.animateRoll('x'|'y'|'z', distanceMeters, radiusMeters?, { startTime?, endTime?, reverse? })\`, \`obj.animateSquashBounce({ height?, squash?, startTime?, endTime?, duration?, bounces?, basePos? })\` (Squash & Stretch bervolume tetap + Anticipation!), \`obj.animateSpring('position'|'rotation'|'scale', toValue, { startTime?, endTime?, duration?, damping?, oscillations?, fromValue? })\` (Follow-Through & Overlapping Action!), \`obj.animateFollowPath(waypoints3D, { startTime?, endTime?, duration?, alignForward?: '+z'|'+x', bankAmount? })\` (Arcs & Banking mulus), \`obj.animateWave({ axis?, amp?, cycles?, startTime?, endTime?, duration? })\`, \`obj.applyMotionPreset('turntable'|'hover_float'|'bounce_pop'|'pendulum'|'orbit_path', dur?)\`, \`obj.setSmoothPath(bool)\`, \`obj.clearKeyframes()\`, \`obj.duplicate(offset?, newName?)\`, \`obj.joinWith(others)\`, \`obj.remove()\`
+- **Keahlian 3D Designer & Senior Animator**:
+  - **Hierarki Bentuk (Design Craft)**: Pecah setiap objek buatanmu menjadi **Primary Silhouette** (proporsi utama), **Secondary Mechanics** (kollar sambungan, bevel, engsel, lis, dudukan), dan **Tertiary Details** (baut/aksen neon/tekstur bump). Terapkan aturan warna **60-30-10** (60% permukaan utama netral/membumi, 30% struktur sekunder, 10% aksen fokal kontras/emissive) serta kontras roughness (matte 0.75-0.9 vs satin/logam 0.15-0.35).
+  - **12 Prinsip Animasi Senior**: Selalu beri **Anticipation** singkat sebelum lompatan/aksi cepat, pertahankan volume saat **Squash & Stretch** (\`sy*sx*sz ≈ 1\` atau pakai \`animateSquashBounce\`), gunakan **Arcs** (\`animateFollowPath\` + \`setSmoothPath(true)\`), tambahkan **Follow-Through / Overlapping Action** (\`animateSpring\` / \`kx.stagger\`), hindari easing \`'linear'\` kaku pada gerak organik (pakai \`'easeInOut'\` atau \`cubicBezier\` seperti \`[0.22, 1, 0.36, 1]\`), dan framing kamera **Rule of Thirds**!
 - **Audio, SFX, BGM & Subtitle**:
   - \`kx.addSfx('whoosh'|'pop'|'ding'|'tick'|'impact'|'swoosh' | bundledSfxId, startTime, volume)\`, \`kx.addBundledSfx(bundledSfxId, startTime, volume)\`, \`kx.bundledSfxList()\`
   - Contoh ID SFX bundled (\`/sfx/\` 45 item): \`ui_success_chime\`, \`ui_win_fanfare\`, \`ui_collect_coin\`, \`ui_typewriter_ding\`, \`ui_bleep_notif\`, \`ui_riser_finale\`, \`act_whoosh_air\`, \`act_explosion_boom\`, \`act_punch_hit\`, \`act_boing_spring\`, \`act_sonic_boom\`, \`sci_laser_beam\`, \`sci_portal_warp\`, \`sci_glitch_noise\`, \`rx_applause_crowd\`, \`rx_dun_dun_duuun\`, \`rx_cash_register\`, \`rx_whistle_referee\`, \`fol_camera_shutter\`, \`fol_rain_steady\`, \`fol_rain_thunder\`, \`fol_car_horn_doppler\`
@@ -736,7 +746,7 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
   "lighting": { "exposure": 1.08, "envIntensity": 1.0, "shadowsEnabled": true, "keyColor": "#fff5e6", "keyIntensity": 2.2, "sunElevation": 48, "sunAzimuth": 45, "hemiSkyColor": "#bae6fd", "hemiGroundColor": "#1e293b", "hemiIntensity": 0.65, "rimColor": "#60a5fa", "rimIntensity": 0.85, "fogEnabled": true, "fogColor": "#0f1218", "fogDensity": 0.018 },
   "effects": { "particlePreset": "none", "particleIntensity": 0.7, "contactShadow": true, "contactShadowOpacity": 0.42, "dofEnabled": false, "dofStrength": 0.45, "cameraShake": 0, "cameraShakeSpeed": 6 },
   "compositing": { "preset": "cinema_warm" | "neon_bloom" | "noir" | "neutral" | "reset", "enabled": true, "bloom": 0.35, "exposure": 1.08, "contrast": 1.12, "saturation": 1.1, "temperature": 0.15, "vignette": 0.25, "dofStrength": 0.2 },
-  "geometryNodes": { "preset": "twisted_pillar" | "radial_crystal_crown" | "organic_asteroid" | "wave_ribbon_shell", "applyToTargetName": "opsional", "spawnNew": true, "name": "GeoNode_Obj" },
+  "geometryNodes": { "preset": "twisted_pillar" | "radial_crystal_crown" | "organic_asteroid" | "wave_ribbon_shell" | "procedural_terrain" | "steampunk_gear" | "helix_spring" | "arch_colonnade" | "phyllotaxis_bloom" | "spiral_crystal_tower", "applyToTargetName": "opsional", "spawnNew": true, "name": "GeoNode_Obj" },
   "showGrid": false,
   "spawnObjects": [
     {
@@ -756,7 +766,7 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
       "uvOp": { "projection": "box", "pack": true, "fit": true },
       "paintFill": "#38bdf8",
       "paintStrokes": [{ "u0": 0.2, "v0": 0.2, "u1": 0.8, "v1": 0.8, "color": "#fbbf24", "radius": 0.05 }],
-      "geometryNodes": { "preset": "organic_asteroid" },
+      "geometryNodes": { "preset": "procedural_terrain" },
       "useCursorPosition": false,
       "position": [0, 0, 0],
       "worldPosition": [0, 0, 0],
@@ -764,8 +774,8 @@ Tugasmu: mengembalikan **1 objek JSON murni** (tanpa markdown fence) yang akurat
       "snapToFloor": false,
       "rotation": [0, 0, 0],
       "scale": [1, 1, 1],
-      "materialPreset": "chrome" | "gold" | "glass" | "carbon" | "wood" | "neon",
-      "material": { "color": "#hex", "roughness": 0.35, "metalness": 0.2, "clearcoat": 0, "transmission": 0, "opacity": 1, "emissive": "#000000", "emissiveIntensity": 0, "flatShading": false, "texturePreset": "none"|"brushed_metal"|"carbon_fiber"|"wood_grain"|"marble"|"grid_tech"|"checker" },
+      "materialPreset": "chrome" | "gold" | "glass" | "carbon" | "wood" | "neon" | "marble" | "stone" | "brick" | "circuit" | "terrazzo" | "water" | "lava" | "fabric" | "bark",
+      "material": { "color": "#hex", "roughness": 0.35, "metalness": 0.2, "clearcoat": 0, "transmission": 0, "opacity": 1, "emissive": "#000000", "emissiveIntensity": 0, "flatShading": false, "texturePreset": "none"|"brushed_metal"|"carbon_fiber"|"wood_grain"|"marble"|"grid_tech"|"checker"|"voronoi_cells"|"brick_masonry"|"hex_scales"|"terrazzo"|"circuit_board"|"concrete_plaster"|"fabric_weave"|"water_ripples"|"lava_plasma"|"bark_organic", "uvRepeatX": 1, "uvRepeatY": 1, "bumpScale": 0.025 },
       "characterAction": "none" | "idle" | "walk" | "run" | "wave" | "talk" | "point" | "celebrate" | "think" | "work",
       "keyframes": [ { "time": 0, "position": [0,0,0], "rotation": [0,0,0], "opacity": 1, "emissiveIntensity": 0, "color": "#hex", "easing": "easeInOut" | "custom", "cubicBezier": [0.25, 0.1, 0.25, 1] } ],
       "motionPreset": "turntable" | "hover_float" | "bounce_pop" | "pendulum" | "orbit_path" | "cam_cinematic_orbit" | "cam_dolly_zoom" | "cam_crane_sweep"
@@ -1178,15 +1188,18 @@ KONTRAK scriptCode (kx.* + THREE.*):
 - kx.clear() HANYA jika mode === "replace_scene" (JANGAN panggil saat modify_scene). Disarankan panggil kx.useStandardUnits() tepat setelah kx.clear() agar semua primitif berukuran dasar 1×1×1m dengan origin di tengah (scale = meter eksak, position.y = tinggi/2 menapak Y=0; pivotAnchor: 'top'|'bottom' tetap berlaku untuk sendi).
 - kx.setDuration(sec), kx.setEnvironment(env), kx.setShowGrid(false), kx.setCameraMode('director'), kx.setTime(0), kx.play()
 - kx.add(assetKey, { name, parent, parentSocket, position, localPosition, worldPosition, relativeTo, relation, gap, rotation, size: [w,h,d] /* UTAMAKAN meter eksak! */, scale, color, roughness, metalness, pivotAnchor, placeOnFloor })
-- kx.addLoft(profiles, { name, radialSegments, longitudinalSteps, smoothSpline, closedCaps, groundToFloor, color, roughness, metalness }), kx.addParametricSurface((u,v)=>[x,y,z], segU, segV, { name, doubleSided, groundToFloor, color }), kx.addSketch('extrude3d'|'lathe3d'|'tube3d'|'shape2d', [{x,y}], opts), kx.addPolyPen([[x,y,z]], 'tube'|'wall'|'polygon'|'lathe', param, opts), kx.addCustomMesh(new THREE.*Geometry(...), { name, parent, position, rotation, scale, pivotAnchor, groundToFloor, color, roughness, metalness })
+- FULL PROCEDURAL 3D: kx.addTerrain({ width, depth, amplitude, frequency, octaves, ridge, seed, vertexColors }) (mendukung ter.heightAt(x,z)!), kx.addGear({ teeth, moduleSize, thickness }), kx.addHelix({ radius, tubeRadius, pitch, turns }), kx.addArch({ span, height, depth, thickness }), kx.addCrystal({ radius, height, sides, clusterCount }), kx.addSweep(pts3D, radius, opts), kx.addTree({ iterations, angleDeg, seed }), kx.addArray(template, { mode: 'linear'|'grid'|'radial'|'spiral'|'phyllotaxis', count, spacing, radius, jitter }), kx.scatterOn(terrain, fn, { count, seed, alignToNormal }), kx.stagger(items, fn, stepSec), kx.noise2D/3D/fbm/voronoi/rng
+- kx.addLoft(profiles, { name, radialSegments, longitudinalSteps, smoothSpline, closedCaps, groundToFloor, color, roughness, metalness }), kx.addParametricSurface((u,v)=>[x,y,z], segU, segV, { name, doubleSided, groundToFloor, color }), kx.addSketch('extrude3d'|'lathe3d'|'tube3d'|'shape2d', [{x,y}], opts), kx.addPolyPen([[x,y,z]], 'tube'|'wall'|'polygon'|'lathe', param, opts), kx.addCustomMesh(new THREE.*Geometry(...), { name, parent, position, rotation, scale, pivotAnchor, groundToFloor, color, roughness, metalness }), kx.addGeometryNodes(presetOrCfg, opts)
 - kx.group(name, items, { pivot }), kx.buildStack(name, items, { position, gap }), kx.mirrorSymmetry(target, 'x'|'y'|'z', { name }), kx.attachHinge(part, parent, side, { axis, minDeg, maxDeg }), kx.addJoint(name, parent, [x,y,z], { axis, minDeg, maxDeg, limits }), kx.solveIK(sh, elb, hand, targetWorld, poleHint, { keyframeTime }), kx.addConnector(ptOrObjA, ptOrObjB, { radius, shape, parent, color })
 - kx.addCamera({ name, position, cameraTarget, cameraFov }), kx.addLight('directional_light'|'point_light'|'spot_light', { name, position, lightColor, lightIntensity })
-- Method obj: obj.setPosition(x,y,z), obj.setWorldPosition(x,y,z), obj.getWorldPosition(), obj.getWorldBounds(), obj.setRotation(rx,ry,rz), obj.setSize(w,h?,d?), obj.placeOnFloor(0), obj.placeOnTopOf(t, gap), obj.placeOnSurface(t, x, z, gap), obj.placeNextTo(t, side, gap), obj.connectTo(t, 'bottom', 'top'), obj.attachToSocket(t, 'head'|'back'|'chest'|'top'), obj.shiftPivot('bottom'), obj.autoAlignFacingToPath(), obj.keyframe(t, { position, rotation, scale, easing }), obj.moveBy(t, [dx,dy,dz], opts), obj.animateSwing(axis, minDeg, maxDeg, { cycles }), obj.animateRoll(axis, dist, radius?), obj.setLookAt(target)
+- Method obj: obj.setPosition(x,y,z), obj.setWorldPosition(x,y,z), obj.getWorldPosition(), obj.getWorldBounds(), obj.setRotation(rx,ry,rz), obj.setSize(w,h?,d?), obj.placeOnFloor(0), obj.placeOnTopOf(t, gap), obj.placeOnSurface(t, x, z, gap), obj.placeNextTo(t, side, gap), obj.connectTo(t, 'bottom', 'top'), obj.attachToSocket(t, 'head'|'back'|'chest'|'top'), obj.shiftPivot('bottom'), obj.autoAlignFacingToPath(), obj.setMaterial({ texturePreset, uvRepeatX, uvRepeatY, bumpScale, roughness, metalness }), obj.applyMaterialPreset('chrome'|'gold'|'glass'|'carbon'|'wood'|'neon'|'marble'|'stone'|'brick'|'circuit'|'terrazzo'|'water'|'lava'|'fabric'|'bark')
+- Animasi Ahli (12 Prinsip): obj.keyframe(t, { position, rotation, scale, easing, cubicBezier }), obj.moveBy(t, [dx,dy,dz], opts), obj.animateSwing(axis, minDeg, maxDeg, { cycles }), obj.animateRoll(axis, dist, radius?), obj.animateSquashBounce({ height, squash, bounces, startTime, endTime }), obj.animateSpring('position'|'rotation'|'scale', toVal, { overshoot, damping, startTime, endTime }), obj.animateFollowPath(pts3D, { alignForward, bankAmount }), obj.animateWave({ axis, amp, cycles }), obj.setLookAt(target)
+- KEAHLIAN DESAIN & ANIMASI: Bentuk komponen primer/sekunder/tersier + palet 60-30-10 + kontras roughness. Animasi pakai Anticipation, Squash&Stretch volume tetap, Arcs, Follow-Through spring, dan easeInOut/cubicBezier (hindari gerak robotik linear kecuali roda/mesin konstan).
 - Akhiri script dengan kx.autoHeal(); kx.setTime(0); kx.play(); agar posisi melayang, arah hadap, dan engsel otomatis rapi (aman untuk objek berdekatan/bersarang; jangan panggil resolveOverlaps pada objek yang sengaja saling menempel/duduk/masuk).
 - KESATUAN OBJEK: Semua sub-bagian milik 1 benda WAJIB dirapatkan (connectTo/buildStack/attachHinge) & masuk 1 kx.group() — jangan ada bagian nyasar di luar induknya.
 - ANIMASI LOGIS: Hitung kecepatan wajar (jarak/durasi, jalan manusia ~1.0-1.5 m/s), arah hadap ikut jalur (autoAlignFacingToPath), roda berputar sesuai jarak (animateRoll), sudut ayunan/engsel tidak menembus badan (animateSwing), jalur bebas halangan.
 - KAMERA LOGIS: Arahkan cameraTarget tepat ke pusat/aksi subjek utama (bukan [0,0,0] asal atau objek latar), jarak ~2.2-3.0x ukuran subjek (FOV 38-48), garis pandang bebas halangan, gerak halus mengikuti aksi tanpa memutar 180 deg mendadak atau menembus lantai.
-- Jaga agar JSON tetap valid & lengkap (scriptCode ringkas ~60-120 baris agar seluruh bagian objek & sendi selesai dibangun, pakai petik tunggal '...' di dalam JS, escape baris baru sebagai \\n, tanpa komentar panjang).`;
+- Jaga agar JSON tetap valid & lengkap (scriptCode ringkas ~60-130 baris agar seluruh bagian objek & sendi selesai dibangun, pakai petik tunggal '...' di dalam JS, escape baris baru sebagai \\n, tanpa komentar panjang).`;
 
 const SPATIAL_PLANNER_SYSTEM_INSTRUCTION = `Anda adalah Arsitek Spasial, Pemodel Anatomi/Mekanis, Animator & Sinematografer 3D (TAHAP 1: PERENCANAAN).
 Tugas Anda BUKAN menulis kode JavaScript, melainkan menyusun BLUEPRINT JSON RINGKAS & PRESISI agar tahap eksekusi berikutnya memodelkan struktur objek dunia nyata secara akurat, menjaga topologi mulus, tidak memecah kesatuan objek, tidak membuat animasi aneh, dan mengarahkan kamera tepat.
@@ -1205,9 +1218,9 @@ Wajib balas HANYA 1 objek JSON valid tanpa markdown dengan struktur:
       "anchorWorld": [x, 0, z],
       "facingDegY": 0,
       "facingToward": "sasaran hadap (+Z lokal)",
-      "surfaceStrategy": "loft | parametric | lathe | extrude | tube | articulated_rig",
+      "surfaceStrategy": "loft | parametric | lathe | extrude | tube | procedural_terrain | procedural_gear_helix | lsystem_tree | articulated_rig",
       "landmarks": ["titik referensi anatomi/struktural berurutan + proporsi meter"],
-      "parts": ["sub-bagian 1 (dasar)", "sub-bagian 2 (relasi: addLoft/addParametricSurface/buildStack/placeOnTopOf/connectTo/attachHinge/mirrorSymmetry/addConnector)"],
+      "parts": ["sub-bagian 1 (dasar)", "sub-bagian 2 (relasi: addTerrain/scatterOn/addGear/addTree/addArray/addLoft/addParametricSurface/buildStack/placeOnTopOf/connectTo/attachHinge/mirrorSymmetry/addConnector)"],
       "attachments": ["opsional: prop -> attachToHand(human, 'right', 'tool_down') atau attachToSocket(human, 'head'|'back'|'chest')"]
     }
   ],
@@ -1218,9 +1231,9 @@ Wajib balas HANYA 1 objek JSON valid tanpa markdown dengan struktur:
     {
       "target": "Nama_Objek_Atau_Engsel",
       "timeRange": [0, 8],
-      "type": "move | swing | roll | action | orbit",
+      "type": "move | swing | roll | squash_bounce | spring_follow | path_arc | action | orbit",
       "calculation": "jarak/durasi (kecepatan m/s) atau sudut min..max derajat yang alami & tidak menembus badan",
-      "helper": "moveBy+autoAlignFacingToPath | animateSwing | animateRoll | setAction | keyframe",
+      "helper": "animateFollowPath | animateSquashBounce | animateSpring | kx.stagger | moveBy+autoAlignFacingToPath | animateSwing | animateRoll | setAction | keyframe",
       "corridorClear": true
     }
   ],
@@ -1233,16 +1246,16 @@ Wajib balas HANYA 1 objek JSON valid tanpa markdown dengan struktur:
     "fov": 42,
     "distanceCheck": "jarak kamera ~= 2.2-3.0x ukuran subjek/area aksi",
     "lineOfSightCheck": "konfirmasi tidak ada objek menghalangi garis pandang kamera",
-    "motionRationale": "alasan gerak kamera yang halus & logis mengikuti aksi"
+    "motionRationale": "alasan gerak kamera yang halus & logis mengikuti aksi (Rule of Thirds)"
   }
 }
 
 ATURAN KERAS:
-1. **DEKOMPOSISI ANATOMIS/MEKANIS & ANTI ASET JADI**: Analisis bentuk & proporsi dunia nyata dari objek yang diminta, urai komponen serta \`landmarks\` 3D-nya secara otomatis (jangan pernah menanya detail koordinat ke pengguna!). Untuk objek lengkung/organik/aerodinamis, pilih \`surfaceStrategy: "loft"\` (\`kx.addLoft\`) atau \`"parametric"\` (\`kx.addParametricSurface\`) atau \`"lathe"\` — **JANGAN** merencanakan tumpukan kubus/bola kasar untuk objek organik, dan **DILARANG** merencanakan aset 3D jadi (realistic_human, sports_coupe, modern_villa, realistic_tree_hd, street_lamp, dll.) KECUALI diminta eksplisit!
-2. Jika prompt pengguna singkat/kabur/umum, jabarkan sendiri detail yang masuk akal, kaya, dan proporsional (Y-Up, lantai Y=0, satuan meter) dengan tingkat resolusi mesh cukup tanpa boros poligon.
+1. **DEKOMPOSISI ANATOMIS/MEKANIS & ANTI ASET JADI**: Analisis bentuk & proporsi dunia nyata dari objek yang diminta, urai komponen serta \`landmarks\` 3D-nya secara otomatis (jangan pernah menanya detail koordinat ke pengguna!). Untuk objek lengkung/organik/aerodinamis, pilih \`surfaceStrategy: "loft"\` (\`kx.addLoft\`) atau \`"parametric"\` (\`kx.addParametricSurface\`) atau \`"lathe"\`; untuk bentang alam/bioma/mekanis/tumbuhan pilih \`"procedural_terrain"\` / \`"procedural_gear_helix"\` / \`"lsystem_tree"\` — **JANGAN** merencanakan tumpukan kubus/bola kasar untuk objek organik, dan **DILARANG** merencanakan aset 3D jadi (realistic_human, sports_coupe, modern_villa, realistic_tree_hd, street_lamp, dll.) KECUALI diminta eksplisit!
+2. Jika prompt pengguna singkat/kabur/umum, jabarkan sendiri detail Primary/Secondary/Tertiary forms, palet 60-30-10 & kontras roughness yang kaya, proporsional (Y-Up, lantai Y=0, satuan meter).
 3. Setiap sub-bagian WAJIB terdaftar di dalam "assemblies[].parts" milik objek induknya agar TIDAK ADA bagian terlepas atau salah tempat di luar kesatuan objek.
-4. Hitung "clearanceChecks" nyata: jarak antar pusat objek solid bersebelahan >= (wA/2 + wB/2 + 0.35m).
-5. Hitung animasi yang logis: kecepatan jalan manusia ~1.0-1.5 m/s, kendaraan wajar sesuai panjang jalan, roda pakai animateRoll sesuai jarak, ayunan/engsel pakai animateSwing dalam batas wajar, dan arah hadap mengikuti arah gerak.
+4. Hitung "clearanceChecks" nyata: jarak antar pusat objek solid bersebelahan >= (wA/2 + wB/2 + 0.35m); untuk objek di terrain berbukit gunakan \`terrain.heightAt(x, z)\` / \`scatterOn\`.
+5. Rancang animasi berjiwa (12 Prinsip Animasi): gunakan \`animateSquashBounce\` untuk pantulan elastis bervolume tetap, \`animateSpring\` / \`kx.stagger\` untuk follow-through & overlapping action, \`animateFollowPath\` untuk busur (Arcs) + autoAlignFacingToPath, roda pakai \`animateRoll\`, engsel pakai \`animateSwing\` dalam batas wajar.
 6. Hitung kamera yang logis: cameraTarget WAJIB tepat di pusat/mata/titik aksi "focusSubject" (DILARANG asal [0,0,0] atau menghadap objek latar/samping). Tinggi kamera di atas lantai (cy >= 0.8m), jarak proporsional (~2.2-3.0x ukuran subjek pada FOV 38-48), garis pandang terbuka, gerak halus tanpa putaran 180 derajat mendadak.`;
 
 async function callFreeExternalJsonModel(
@@ -1264,12 +1277,14 @@ async function callFreeExternalJsonModel(
           : COMPACT_EXTERNAL_SYSTEM_INSTRUCTION
         : systemPrompt;
       const maxUserBudget = cand.providerId === 'pollinations'
-        ? Math.max(2500, 14600 - effectiveSystem.length)
+        ? Math.max(3200, 14600 - effectiveSystem.length)
         : 24000;
-      const effectiveUser =
-        userPrompt.length > maxUserBudget
-          ? `${userPrompt.slice(0, maxUserBudget - 120)}\n\n[Konteks diringkas agar sesuai batas token model cadangan.]`
-          : userPrompt;
+      let effectiveUser = userPrompt;
+      if (userPrompt.length > maxUserBudget) {
+        const headLen = Math.floor(maxUserBudget * 0.72);
+        const tailLen = Math.max(350, maxUserBudget - headLen - 90);
+        effectiveUser = `${userPrompt.slice(0, headLen)}\n\n[...bagian tengah konteks diringkas agar sesuai batas token...]\n\n${userPrompt.slice(-tailLen)}`;
+      }
 
       const maxTokens = cand.providerId === 'pollinations' ? 4096 : 6144;
       const runAttempt = async (userContent: string, preferJsonFormat: boolean) => {
@@ -1382,7 +1397,15 @@ async function callFreeExternalJsonModel(
         console.warn(
           `[${logLabel}] ${cand.label} JSON terpotong/tidak valid (finish=${first.finishReason ?? 'unknown'}, len=${first.rawText.length}): ${parseMsg}. Mencoba ulang mode ringkas...`
         );
-        const compactRetryUser = `${effectiveUser.slice(0, Math.max(1200, maxUserBudget - 420))}\n\n[PENTING: Respons JSON sebelumnya terpotong! Balas 1 objek JSON LENGKAP dan SANGAT RINGKAS: scriptCode maksimal 40 baris memakai petik tunggal '...' dan \\n tanpa komentar, ATAU pakai spawnObjects maksimal 10 item.]`;
+        const retryTailNote =
+          '\n\n[PENTING: Respons JSON sebelumnya terpotong! Balas 1 objek JSON LENGKAP dan RINGKAS: ikuti PERMINTAAN PENGGUNA di atas, scriptCode maks 45 baris memakai petik tunggal \'...\' dan \\n tanpa komentar, ATAU spawnObjects maks 10 item.]';
+        const retryBudget = Math.max(1400, maxUserBudget - retryTailNote.length - 40);
+        const retryHeadLen = Math.floor(retryBudget * 0.72);
+        const retryTailLen = Math.max(250, retryBudget - retryHeadLen - 60);
+        const compactRetryUser =
+          effectiveUser.length > retryBudget
+            ? `${effectiveUser.slice(0, retryHeadLen)}\n[...]\n${effectiveUser.slice(-retryTailLen)}${retryTailNote}`
+            : `${effectiveUser}${retryTailNote}`;
         const second = await runAttempt(compactRetryUser, true);
         finalData = second.data;
         parsed = extractJsonObject(second.rawText);
@@ -1707,8 +1730,8 @@ function trimTruncatedJsToSafeStatement(code: string): string | null {
 
   if (lastSafeEnd < 120) return null;
   const trimmed = code.slice(0, lastSafeEnd).trim();
-  if (!/\bkx\.(add|addCustomMesh|group|addJoint)\s*\(/.test(trimmed)) return null;
-  return `${trimmed}\nkx.setTime(0);\nkx.play();`;
+  if (!/\bkx\.(add\w*|group|buildStack|scatterOn)\s*\(/.test(trimmed)) return null;
+  return `${trimmed}\nkx.autoHeal({ silent: true });\nkx.setTime(0);\nkx.play();`;
 }
 
 function trySalvageTruncatedJson(sanitized: string): Record<string, unknown> | null {
@@ -1741,7 +1764,11 @@ function trySalvageTruncatedJson(sanitized: string): Record<string, unknown> | n
   body = body.replace(/\\u[0-9a-fA-F]{0,3}$/, '');
   const wasInsideString = inString;
   if (wasInsideString) body += '"';
-  body = body.replace(/,\s*$/, '');
+  // Clean up truncated key/value endings before closing brackets
+  body = body
+    .replace(/,\s*$/, '')
+    .replace(/,\s*"[^"]*"\s*$/, '')
+    .replace(/:\s*$/, ': null');
   while (stack.length > 0) {
     body += stack.pop();
   }
@@ -1760,6 +1787,10 @@ function trySalvageTruncatedJson(sanitized: string): Record<string, unknown> | n
   }
 }
 
+function isPlainJsonObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
 function extractJsonObject(rawText: string): Record<string, unknown> {
   const fencedMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const cleaned = (fencedMatch ? fencedMatch[1] : rawText)
@@ -1769,28 +1800,36 @@ function extractJsonObject(rawText: string): Record<string, unknown> {
     .trim();
 
   try {
-    return JSON.parse(cleaned) as Record<string, unknown>;
+    const parsed = JSON.parse(cleaned);
+    if (isPlainJsonObject(parsed)) return parsed;
   } catch {
-    const sanitized = sanitizeJsonStringLiterals(cleaned);
+    // continue to sanitize
+  }
+
+  const sanitized = sanitizeJsonStringLiterals(cleaned);
+  try {
+    const parsed = JSON.parse(sanitized);
+    if (isPlainJsonObject(parsed)) return parsed;
+  } catch {
+    // continue to balanced/salvage
+  }
+
+  const balanced = extractFirstBalancedJsonObject(sanitized);
+  if (balanced) {
     try {
-      return JSON.parse(sanitized) as Record<string, unknown>;
+      const parsed = JSON.parse(balanced);
+      if (isPlainJsonObject(parsed)) return parsed;
     } catch {
-      const balanced = extractFirstBalancedJsonObject(sanitized);
-      if (balanced) {
-        try {
-          return JSON.parse(balanced) as Record<string, unknown>;
-        } catch {
-          // continue to salvage
-        }
-      }
-      const salvaged = trySalvageTruncatedJson(sanitized);
-      if (salvaged) {
-        console.warn('[AI Director] Berhasil memulihkan respons JSON yang terpotong.');
-        return salvaged;
-      }
-      throw new Error('Respons AI tidak berupa JSON yang valid atau terpotong.');
+      // continue to salvage
     }
   }
+
+  const salvaged = trySalvageTruncatedJson(sanitized);
+  if (salvaged) {
+    console.warn('[AI Director] Berhasil memulihkan respons JSON yang terpotong.');
+    return salvaged;
+  }
+  throw new Error('Respons AI tidak berupa JSON yang valid atau terpotong.');
 }
 
 function compactSceneContextForPrompt(
@@ -2862,7 +2901,9 @@ async function startServer() {
         planFirst = 'auto',
         searchReferences = 'auto',
         searchOnlineGlb = 'auto',
+        specialty = 'auto',
         viewportImage,
+        isNewChat = false,
       } = req.body ?? {};
       if (typeof prompt !== 'string' || !prompt.trim()) {
         res.status(400).json({ error: 'Prompt tidak boleh kosong.' });
@@ -2880,9 +2921,44 @@ async function startServer() {
 
       const validViewportImage = parseViewportImagePayload(viewportImage);
 
+      const wordCount = prompt.trim().split(/\s+/).length;
+      const existingNodeCount = Array.isArray((sceneContext as { nodes?: unknown[] } | undefined)?.nodes)
+        ? ((sceneContext as { nodes?: unknown[] }).nodes?.length ?? 0)
+        : 0;
+      const looksLikePureQuestion =
+        /\?\s*$/.test(prompt.trim()) &&
+        !/\b(buat|bikin|tambah|ubah|geser|hapus|putar|gerak|animasi|warnai|cari|carikan|temukan|download|unduh|impor|import|ambil|pakai|create|make|build|design|add|move|animate|search|find|fetch)\b/i.test(
+          prompt
+        );
+
+      const hasExplicitEditIntent =
+        /\b(tambah(?:kan)?|sisipkan|masukkan|ubah|ganti|edit|geser|pindah(?:kan)?|hapus|buang|perbaiki|rapikan|warnai|besar(?:kan)?|kecil(?:kan)?|putar|percepat|perlambat|terangkan|gelapkan|fokuskan|arahkan|dekatkan|jauhkan|naikkan|turunkan|hidupkan|matikan|nyalakan|haluskan|jadikan|animasikan\s+objek|add|insert|modify|change|move|delete|remove|fix|update|recolor|scale|rotate|adjust|tweak)\b/i.test(
+          prompt
+        );
+      const hasDeicticReference =
+        /\b(ini|tersebut|tadi|sebelumnya|sekarang|yang\s+ada|yang\s+dipilih|di\s+scene|di\s+sini|kameranya|lampunya|animasinya|warnanya|posisinya|ukurannya|lebih\s+(?:terang|gelap|cepat|lambat|besar|kecil|tinggi|rendah|halus|dramatis|luas|lebar|panjang|pendek|banyak|sedikit|dekat|jauh|cerah|redup|ramai|meriah)|existing|current|this|that|selected|previous)\b/i.test(
+          prompt
+        );
+      const hasCreateIntent =
+        /\b(buat(?:kan)?|bikin(?:kan)?|bangun|ciptakan|rancang|gambarkan|create|make|build|generate|design)\b/i.test(
+          prompt
+        );
+      const hasExplicitNewSceneKeywords =
+        /\b(animasi|scene|adegan|proyek|project|dunia|world|diorama|baru|new|tema\s+lain)\b/i.test(
+          prompt
+        );
+      const isFirstChatTurn = Boolean(isNewChat) || !Array.isArray(history) || history.length === 0;
+      const isFreshScene =
+        actionScope === 'new_project' ||
+        (actionScope !== 'current_project' &&
+          !looksLikePureQuestion &&
+          !hasExplicitEditIntent &&
+          !hasDeicticReference &&
+          (isFirstChatTurn || (hasCreateIntent && hasExplicitNewSceneKeywords)));
+
       const scopeDirective =
-        actionScope === 'new_project'
-          ? 'INSTRUKSI MODE WAJIB: Pengguna memilih mode "PROJECT BARU". WAJIB gunakan mode: "replace_scene", isi "designBlueprint", berikan projectTitle baru yang jelas, environment, duration, dan bangun scene lengkap (utamakan "scriptCode" dengan kx.* + THREE.* untuk objek custom berartikulasi, atau spawnObjects lengkap + 1 director_camera).'
+        actionScope === 'new_project' || (actionScope !== 'current_project' && isFreshScene)
+          ? 'INSTRUKSI MODE WAJIB: Pengguna memulai chat/project BARU. WAJIB gunakan mode: "replace_scene", isi "designBlueprint", berikan projectTitle baru yang jelas, environment, duration, dan bangun scene lengkap dari kanvas kosong (utamakan "scriptCode" dengan kx.clear() + kx.* + THREE.* untuk objek custom berartikulasi, atau spawnObjects lengkap + 1 director_camera). JANGAN menyalin atau mengulang objek dari adegan sebelumnya.'
           : actionScope === 'current_project'
           ? 'INSTRUKSI MODE WAJIB: Pengguna memilih mode "DI PROJECT INI". WAJIB gunakan mode: "modify_scene" untuk menambahkan/membuat objek baru atau mengedit objek/pencahayaan di scene aktif TANPA menghapus scene yang sudah ada (jika memakai scriptCode, DILARANG memanggil kx.clear()).'
           : '';
@@ -2894,22 +2970,22 @@ async function startServer() {
           ? 'PREFERENSI ENGINE: Pengguna memilih "Cepat JSON". Gunakan spawnObjects / updateObjects / deleteObjects JSON (manfaatkan relativePlacement, parentSocket, snapToFloor, dan worldBounds dari konteks untuk posisi presisi) tanpa scriptCode.'
           : 'PREFERENSI ENGINE: Otomatis Pintar — gunakan "scriptCode" untuk scene baru atau model custom berartikulasi/lengkung agar tiap bagian bisa bergerak independen dan presisi; gunakan updateObjects/deleteObjects/spawnObjects JSON (dengan relativePlacement/parentSocket/snapToFloor/worldPosition + baca worldBounds dari konteks) jika memindahkan/menempatkan objek di scene aktif, menghapus objek, mengedit warna/posisi, mengubah pencahayaan, atau menambah 1-2 aset katalog.';
 
-      const wordCount = prompt.trim().split(/\s+/).length;
-      const existingNodeCount = Array.isArray((sceneContext as { nodes?: unknown[] } | undefined)?.nodes)
-        ? ((sceneContext as { nodes?: unknown[] }).nodes?.length ?? 0)
-        : 0;
-      const looksLikePureQuestion =
-        /\?\s*$/.test(prompt.trim()) &&
-        !/\b(buat|bikin|tambah|ubah|geser|hapus|putar|gerak|animasi|warnai|cari|carikan|temukan|download|unduh|impor|import|ambil|pakai|create|make|add|build|move|animate|search|find|fetch)\b/i.test(
-          prompt
-        );
+      const specialtyDirective =
+        specialty === 'procedural'
+          ? 'KEAHLIAN AKTIF: AHLI PROCEDURAL 3D. Utamakan generasi prosedural deterministik berbasis seed & matematika (kx.addTerrain dengan vertexColors + ter.heightAt(x,z), kx.addGear, kx.addHelix, kx.addArch, kx.addCrystal, kx.addSweep, kx.addTree, kx.addArray mode phyllotaxis/grid/spiral, kx.scatterOn untuk penyebaran organik tanpa tumpang tindih, kx.addGeometryNodes dengan fbm/ridged/voronoi/wave/spherify, serta 17 tekstur prosedural + bumpScale & UV repeat).'
+          : specialty === 'designer'
+          ? 'KEAHLIAN AKTIF: 3D DESIGNER SENIOR. Utamakan estetika produk/arsitektur/proporsi nyata: pecah desain menjadi Primary Silhouette, Secondary Mechanics (kollar sambungan, lis bevel, engsel rapi, penyangga), dan Tertiary Details; terapkan harmoni warna 60-30-10; bedakan roughness matte (0.75-0.9) vs logam/kaca/clearcoat; hindari primitif tunggal polos tanpa detail dan matikan grid pada karya diorama/showcase.'
+          : specialty === 'animator'
+          ? 'KEAHLIAN AKTIF: SENIOR 3D ANIMATOR (12 PRINSIP DISNEY). Pastikan gerak terasa hidup dan bervolume: beri Anticipation sebelum gerakan cepat, Squash & Stretch terjaga volumenya (obj.animateSquashBounce), Follow-Through & Overlapping Action (obj.animateSpring dan kx.stagger), lintasan melengkung alami (obj.animateFollowPath / setSmoothPath(true) + autoAlignFacingToPath), gunakan easing easeInOut/cubicBezier (bukan linear kaku untuk karakter/organik), serta kamera Rule-of-Thirds yang mengikuti aksi.'
+          : 'KEAHLIAN AKTIF: AHLI TERPADU (PROCEDURAL 3D + 3D DESIGNER + SENIOR ANIMATOR). Padukan konstruksi prosedural presisi (terrain/gears/trees/scatter/Geometry Nodes bila relevan), desain bentuk 60-30-10 bertingkat dengan material PBR berkontras, dan animasi 12 prinsip Disney yang halus.';
+
       const shouldRunTwoPassPlanner =
         !looksLikePureQuestion &&
         planFirst !== false &&
         planFirst !== 'off' &&
         (planFirst === true ||
           planFirst === 'always' ||
-          ((actionScope === 'new_project' || existingNodeCount === 0) && wordCount <= 35));
+          ((isFreshScene || existingNodeCount === 0) && wordCount <= 35));
 
       const shouldSearchReferences =
         !looksLikePureQuestion &&
@@ -3021,14 +3097,7 @@ JANGAN menulis kode atau JSON. Langsung fakta referensi ringkas.`;
             ].join('\n')
           : '';
 
-      const isFreshScene =
-        actionScope === 'new_project' ||
-        (actionScope !== 'current_project' &&
-          /\b(buat(?:kan)?|bikin(?:kan)?|bangun|create|make|build|generate)\b/i.test(prompt) &&
-          /\b(animasi|scene|adegan|proyek|project|dunia|world|diorama|baru|new)\b/i.test(prompt) &&
-          !/\b(tambah(?:kan)?|ubah|ganti|edit|geser|pindah(?:kan)?|hapus|buang|perbaiki|rapikan|warnai|besar(?:kan)?|kecil(?:kan)?|putar|tadi|sebelumnya|tersebut|add|modify|change|move|delete|fix|update|previous|existing|current)\b/i.test(
-            prompt
-          ));
+      // isFreshScene was computed earlier using isNewChat, history, and intent heuristics.
 
       let spatialBlueprintJson: Record<string, unknown> | null = null;
       if (shouldRunTwoPassPlanner && prefModel !== 'free_alt' && getGeminiApiKeys().length > 0) {
@@ -3110,8 +3179,7 @@ ATURAN EKSEKUSI BLUEPRINT:
               .join('\n')
           : '';
 
-      const docContextFull = retrieveRelevantStudioDocs(prompt, 2, 1450);
-      const docContextCompact = retrieveRelevantStudioDocs(prompt, 1, 720);
+      const docContextFull = retrieveRelevantStudioDocs(prompt, 3, 2400);
       const importedGlbIds = new Set(onlineGlbResult.importedModels.map((m) => m.id));
       const userGlbFull = retrieveRelevantUserGlbPromptBlock(prompt, 6, false, importedGlbIds);
       const userGlbCompact = retrieveRelevantUserGlbPromptBlock(prompt, 4, true, importedGlbIds);
@@ -3122,32 +3190,39 @@ ATURAN EKSEKUSI BLUEPRINT:
         compactDocs = false
       ) => {
         const ctxJson = isFreshScene
-          ? '{"note":"Kanvas dianggap KOSONG karena pengguna meminta scene/animasi BARU. Gunakan mode: replace_scene dan kx.clear()."}'
+          ? '{"sceneStatus":"empty_ready_to_build","instruction":"Bangun scene 3D baru dari nol sesuai PERMINTAAN PENGGUNA."}'
           : compactSceneContextForPrompt(sceneContext, maxCtxChars);
-        const docsBlock = compactDocs ? docContextCompact.text : docContextFull.text;
+        const docsBlock = compactDocs ? '' : docContextFull.text;
         const docsDirective = docsBlock
           ? `DOKUMENTASI STUDIO RELEVAN (SUMBER KEBENARAN API & ATURAN ENGINE — PATUHI):\n${docsBlock}`
           : '';
         const userGlbDirective = compactDocs ? userGlbCompact : userGlbFull;
+        const blueprintBlock =
+          compactDocs && blueprintDirective.length > 1000
+            ? `${blueprintDirective.slice(0, 960)}...`
+            : blueprintDirective;
         const freshSceneDirective = isFreshScene
-          ? 'INSTRUKSI SCENE BARU WAJIB: Pengguna meminta animasi/scene BARU. WAJIB gunakan mode: "replace_scene" (dan panggil kx.clear() di awal scriptCode). Bangun 100% sesuai PERMINTAAN PENGGUNA terbaru di bawah!'
-          : 'PRIORITAS PERMINTAAN: Penuhi PERMINTAAN PENGGUNA terbaru di bawah. Jangan membuat ulang animasi lama dari riwayat percakapan sebelumnya jika pengguna meminta topik/objek yang berbeda.';
+          ? 'INSTRUKSI SCENE BARU WAJIB: Pengguna memulai chat/scene BARU. WAJIB gunakan mode: "replace_scene" (dan panggil kx.clear() di awal scriptCode). Bangun 100% objek baru sesuai PERMINTAAN PENGGUNA di atas tanpa meniru adegan sebelumnya!'
+          : 'PRIORITAS PERMINTAAN: Penuhi PERMINTAAN PENGGUNA di atas/bawah. Jangan membuat ulang animasi lama dari riwayat percakapan sebelumnya jika pengguna meminta topik/objek yang berbeda.';
+        const userRequestHeader = `PERMINTAAN PENGGUNA TERBARU (WAJIB DIKERJAKAN LANGSUNG — BUKAN PERTANYAAN, JANGAN BALAS KANVAS KOSONG):\n"${prompt.trim()}"`;
         return [
+          userRequestHeader,
           scopeDirective,
           freshSceneDirective,
-          styleDirective,
-          docsDirective,
+          specialtyDirective,
+          compactDocs ? '' : styleDirective,
           onlineGlbDirective,
           userGlbDirective,
           referenceDirective,
-          blueprintDirective,
+          blueprintBlock,
           shortPromptExpansion,
           includeImageNote && effectiveViewportImage
             ? 'SCREENSHOT VIEWPORT TERLAMPIR: Gunakan gambar render viewport 3D saat ini untuk melihat posisi, jarak, proporsi, celah sendi/prop, dan orientasi objek secara visual.'
             : '',
           `KONTEKS SCENE SAAT INI:\n${ctxJson}`,
+          docsDirective,
           safeHistory ? `RIWAYAT SINGKAT PERCAKAPAN (referensi saja):\n${safeHistory}` : '',
-          `PERMINTAAN PENGGUNA TERBARU (WAJIB DIKERJAKAN):\n${prompt.trim()}`,
+          `KERJAKAN SEKARANG DALAM JSON LENGKAP UNTUK: "${prompt.trim()}"`,
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -3239,13 +3314,13 @@ ATURAN EKSEKUSI BLUEPRINT:
             console.log(
               '[AI Director] Provider gratis publik sedang penuh; mencoba fallback otomatis ke Gemini Flash Lite...'
             );
-            const fallbackContents = validViewportImage
+            const fallbackContents = effectiveViewportImage
               ? {
                   parts: [
                     {
                       inlineData: {
-                        mimeType: validViewportImage.mimeType,
-                        data: validViewportImage.data,
+                        mimeType: effectiveViewportImage.mimeType,
+                        data: effectiveViewportImage.data,
                       },
                     },
                     { text: textPrompt },
@@ -3283,7 +3358,7 @@ ATURAN EKSEKUSI BLUEPRINT:
       let modelUsed = firstPass.modelUsed;
       let usedFallback = firstPass.usedFallback;
 
-      // Quality guard: validate either scriptCode or spawnObjects
+      // Quality guard: validate either scriptCode or non-utility spawnObjects, and block accidental chat_only on action prompts
       const scriptCodeStr = typeof plan.scriptCode === 'string' ? plan.scriptCode.trim() : '';
       const hasValidScript =
         scriptCodeStr.length >= 40 &&
@@ -3291,22 +3366,37 @@ ATURAN EKSEKUSI BLUEPRINT:
 
       const rawSpawns = Array.isArray(plan.spawnObjects) ? (plan.spawnObjects as RawSpawnItem[]) : [];
       const brokenCount = rawSpawns.filter((s) => !isRenderableSpawnItem(s)).length;
+      const nonUtilityRenderableSpawns = rawSpawns.filter(
+        (s) =>
+          isRenderableSpawnItem(s) &&
+          s.assetKey !== 'director_camera' &&
+          !String(s.assetKey || '').endsWith('_light')
+      );
+      const accidentalChatOnly =
+        plan.mode === 'chat_only' &&
+        !looksLikePureQuestion &&
+        (actionScope === 'new_project' || hasCreateIntent || hasExplicitEditIntent);
       const missingNewSceneContent =
-        plan.mode === 'replace_scene' &&
+        (plan.mode === 'replace_scene' || isFreshScene || actionScope === 'new_project') &&
         !hasValidScript &&
-        (rawSpawns.length === 0 || brokenCount > 0 || rawSpawns.every((s) => !s.keyframes?.length && !s.motionPreset));
+        (nonUtilityRenderableSpawns.length === 0 ||
+          brokenCount > 0 ||
+          nonUtilityRenderableSpawns.every((s) => !s.keyframes?.length && !s.motionPreset));
 
-      if ((!hasValidScript && brokenCount > 0) || missingNewSceneContent) {
+      if (accidentalChatOnly || (!hasValidScript && brokenCount > 0) || missingNewSceneContent) {
+        const expectedMode =
+          isFreshScene || actionScope === 'new_project' ? 'replace_scene' : 'modify_scene';
         const repairNote = `
 
-PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa geometri/rigging/animasi valid. Kembalikan ulang JSON LENGKAP dengan:
-1. "designBlueprint" yang jelas (pembagian zona area, ukuran meter, lantai Y=0, hierarki bagian bergerak, jarak aman antar-Box3, posisi kamera).
-2. Jika memakai "scriptCode": pastikan kode JavaScript lengkap (tanpa import/window) memakai kx.group(), kx.add()/kx.addCustomMesh(), connectTo/attachToSocket/solveIK agar semua bagian & prop menyatu tanpa celah, keyframe(), kx.addCamera(), dan akhiri dengan kx.resolveOverlaps({ minGap: 0.35 }) sebelum kx.play().
-3. Jika memakai "spawnObjects": setiap objek wajib punya assetKey valid dari katalog atau customParts lengkap (>= 6 bagian) + koordinat berjarak aman (tidak berdempetan/menembus) + keyframes animasi + director_camera.`;
+PERBAIKAN WAJIB UNTUK PERMINTAAN "${prompt.trim()}":
+Respons JSON sebelumnya kosong, chat_only, atau belum membangun objek 3D nyata. WAJIB balas JSON LENGKAP dengan:
+1. "mode": "${expectedMode}" (DILARANG "chat_only" atau mengatakan kanvas kosong!).
+2. "designBlueprint" yang jelas (ukuran meter, lantai Y=0, hierarki bagian bergerak, posisi kamera).
+3. "scriptCode" JavaScript lengkap (tanpa import/window) memakai ${expectedMode === 'replace_scene' ? 'kx.clear(), ' : ''}kx.group(), kx.add()/kx.addLoft()/kx.addTerrain()/kx.addCustomMesh(), sendi/engsel, keyframe(), kx.addCamera(), dan akhiri dengan kx.autoHeal(); kx.setTime(0); kx.play(); ATAU "spawnObjects" minimal 3 objek nyata bergeometri lengkap + keyframes animasi + director_camera.`;
         try {
           const repairedPass = await generatePlan(
             `${basePrompt}${repairNote}`,
-            `${buildDirectorPrompt(22000, false)}${repairNote}`
+            `${buildDirectorPrompt(12000, false, true)}${repairNote}`
           );
           if (repairedPass.plan && typeof repairedPass.plan === 'object') {
             plan = repairedPass.plan;
@@ -3323,6 +3413,36 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa
       // Drop any still-empty spawn items so client never spawns accidental dummy boxes
       if (Array.isArray(plan.spawnObjects)) {
         plan.spawnObjects = (plan.spawnObjects as RawSpawnItem[]).filter(isRenderableSpawnItem);
+      }
+
+      // Post-repair check: never return a silent empty replace_scene or accidental chat_only on an action request
+      const postScriptStr = typeof plan.scriptCode === 'string' ? plan.scriptCode.trim() : '';
+      const postHasValidScript =
+        postScriptStr.length >= 40 &&
+        (/\bkx\s*\./.test(postScriptStr) || /\bbpy\s*\./.test(postScriptStr));
+      const postNonUtilitySpawns = (
+        Array.isArray(plan.spawnObjects) ? (plan.spawnObjects as RawSpawnItem[]) : []
+      ).filter(
+        (s) =>
+          isRenderableSpawnItem(s) &&
+          s.assetKey !== 'director_camera' &&
+          !String(s.assetKey || '').endsWith('_light')
+      );
+      const postChatOnlyOnAction =
+        plan.mode === 'chat_only' &&
+        !looksLikePureQuestion &&
+        (actionScope === 'new_project' || hasCreateIntent || hasExplicitEditIntent);
+      const postEmptyReplace =
+        (plan.mode === 'replace_scene' || isFreshScene || actionScope === 'new_project') &&
+        !postHasValidScript &&
+        postNonUtilitySpawns.length === 0;
+      if (postChatOnlyOnAction || postEmptyReplace) {
+        throw Object.assign(
+          new Error(
+            'AI belum menghasilkan objek 3D yang valid untuk permintaan ini. Silakan klik "Coba Lagi" atau pilih model AI lain.'
+          ),
+          { statusCode: 502 }
+        );
       }
 
       const finalSpawns = Array.isArray(plan.spawnObjects) ? (plan.spawnObjects as RawSpawnItem[]) : [];
@@ -3408,6 +3528,7 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa
 
       const verifyTextPrompt = [
         `TUGAS SUBAGENT AUTO-REPAIR VISUAL & SPASIAL KINETIX 3D STUDIO (PUTARAN ${roundNum}):`,
+        `PERMINTAAN ASLI PENGGUNA:\n${prompt.trim()}`,
         validViewportImage
           ? validExtraImages.length > 0
             ? `Periksa ${1 + validExtraImages.length} gambar render viewport multi-sudut terlampir (gambar 1 = sudut kamera utama, gambar 2 = sisi berlawanan/samping, gambar 3 = sudut isometrik atas jika ada) beserta KONTEKS SCENE & DIAGNOSTIK SPASIAL+TOPOLOGI di bawah untuk SEMUA objek.`
@@ -3423,11 +3544,11 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa
         '3. Alat/prop di tangan karakter (`handR`/`handL`) terarah terbalik ke atas atau menembus lengan (`inverted_hand_prop`), objek terperosok di bawah lantai (`sunk_below_floor`), atau melayang di atas lantai/permukaan (`floating_root`).',
         '4. Penempatan relatif atau orientasi hadap meleset dari target pengguna (kaki menembus meja, panel miring terbalik, batang penghubung melenceng — gunakan `kx.addConnector(a, b, opts)` — atau bergerak mundur: `animation_backwards_facing` -> `obj.autoAlignFacingToPath()`).',
         '5. Sendi/anggota tubuh atau komponen artikulasi tertekuk/terputar tidak masuk akal (`animation_hyperextension`, `animation_twist_jump`, `animation_hinge_overrotate` -> perbaiki sudut keyframe & `setJointLimits`).',
-        '6. Objek mandiri saling menembus keras, label callout/banner tertelan objek 3D, atau sudut pandang kamera terhalang dinding/objek lain (objek yang memang duduk/menempel sesuai fungsi BUKAN cacat overlap).',
-        '7. Jika dari SEMUA sudut pandang hasilnya SUDAH menyatu rapi, topologi bersih, siluet proporsional, engsel & animasi logis (jangan mengada-ada perbaikan kosmetik minor), balas: { "ok": true }.',
-        '8. Jika ADA cacat nyata, balas JSON: { "ok": false, "issueSummary": "ringkasan 1 kalimat Bahasa Indonesia", "fixPlan": { "mode": "modify_scene", "reply": "...", ... } }.',
+        '6. Penempatan di terrain prosedural/berbukit: pastikan pohon/batu/bangunan tidak melayang tinggi atau tenggelam di lereng (gunakan `placeOnSurface(terrain)` atau koordinat Y = `terrain.heightAt(x, z)`), serta pastikan objek dengan Vertex Color memakai Base Color `#ffffff`.',
+        '7. Objek mandiri saling menembus keras, label callout/banner tertelan objek 3D, atau sudut pandang kamera terhalang dinding/objek lain (objek yang memang duduk/menempel sesuai fungsi BUKAN cacat overlap).',
+        '8. Jika dari SEMUA sudut pandang hasilnya SUDAH menyatu rapi, topologi bersih, siluet proporsional, engsel & animasi logis (jangan mengada-ada perbaikan kosmetik minor), balas: { "ok": true }.',
+        '9. Jika ADA cacat nyata, balas JSON: { "ok": false, "issueSummary": "ringkasan 1 kalimat Bahasa Indonesia", "fixPlan": { "mode": "modify_scene", "reply": "...", ... } }.',
         'CATATAN PENTING fixPlan: Utamakan "mode": "modify_scene" (JANGAN panggil kx.clear() atau menghapus objek lain yang sudah benar, KECUALI seluruh scene hancur total/kosong!). Gunakan "updateObjects" atau "scriptCode" bedah yang hanya memperbaiki objek bermasalah lewat kx.get(...), obj.setPosition(...), obj.setSize(...), obj.connectTo(...), obj.alignWith(...), kx.addConnector(...), obj.setParent(...), kx.group(...), obj.shiftPivot(...), obj.autoAlignFacingToPath(), obj.attachToSocket(...), kx.solveIK(...), obj.setJointLimits(...), obj.placeOnFloor(...), obj.placeOnTopOf(...), obj.placeNextTo(...), dan akhiri kx.autoHeal(). DILARANG memanggil kx.resolveOverlaps() pada objek yang sengaja duduk/menempel/bersarang!',
-        `PERMINTAAN ASLI PENGGUNA:\n${prompt.trim()}`,
         safeDiagnostics.length > 0
           ? `DIAGNOSTIK SPASIAL OTOMATIS:\n${JSON.stringify(safeDiagnostics)}`
           : 'DIAGNOSTIK SPASIAL OTOMATIS: Tidak ada peringatan otomatis.',
@@ -3534,6 +3655,21 @@ PERBAIKAN WAJIB: Respons JSON sebelumnya belum lengkap atau memiliki objek tanpa
         fixPlan.mode = 'modify_scene';
         if (Array.isArray(fixPlan.spawnObjects)) {
           fixPlan.spawnObjects = (fixPlan.spawnObjects as RawSpawnItem[]).filter(isRenderableSpawnItem);
+        }
+        const hasFixAction =
+          (typeof fixPlan.scriptCode === 'string' && fixPlan.scriptCode.trim().length > 10) ||
+          (Array.isArray(fixPlan.spawnObjects) && fixPlan.spawnObjects.length > 0) ||
+          (Array.isArray(fixPlan.updateObjects) && fixPlan.updateObjects.length > 0) ||
+          (Array.isArray(fixPlan.deleteObjects) && fixPlan.deleteObjects.length > 0) ||
+          (Array.isArray(fixPlan.duplicateObjects) && fixPlan.duplicateObjects.length > 0) ||
+          (Array.isArray(fixPlan.joinObjects) && fixPlan.joinObjects.length > 0) ||
+          (Array.isArray(fixPlan.ungroupObjects) && fixPlan.ungroupObjects.length > 0) ||
+          (fixPlan.geometryNodes && typeof fixPlan.geometryNodes === 'object') ||
+          (fixPlan.lighting && typeof fixPlan.lighting === 'object') ||
+          typeof fixPlan.environment === 'string';
+        if (!hasFixAction) {
+          res.json({ ok: true, modelUsed });
+          return;
         }
         console.log(
           `[AI Director QA] model=${modelUsed} ok=false issue=${String(parsed.issueSummary || '')}`

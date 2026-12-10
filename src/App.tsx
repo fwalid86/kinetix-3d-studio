@@ -262,6 +262,7 @@ import {
   AiModelPreference,
   AiRelativePlacementSpec,
   AiScenePlan,
+  AiSpecialtyMode,
   AiStudioActionId,
   AiTtsVoiceoverSpec,
   AiUpdateObjectSpec,
@@ -667,8 +668,10 @@ export default function App() {
     ]);
   }, []);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
+  const aiNewChatRef = useRef(false);
   const [aiActionScope, setAiActionScope] = useState<AiActionScope>('auto');
   const [aiGenerationStyle, setAiGenerationStyle] = useState<AiGenerationStyle>('auto');
+  const [aiSpecialty, setAiSpecialty] = useState<AiSpecialtyMode>('auto');
   const [aiModelPreference, setAiModelPreference] = useState<AiModelPreference>(() =>
     loadAiModelPreference()
   );
@@ -710,6 +713,8 @@ export default function App() {
   const [geometryNodesConfig, setGeometryNodesConfig] = useState<GeometryNodesGraphConfig>(() => ({
     ...DEFAULT_GEOMETRY_NODES_CONFIG,
   }));
+  const geometryNodesConfigRef = useRef<GeometryNodesGraphConfig>(geometryNodesConfig);
+  geometryNodesConfigRef.current = geometryNodesConfig;
   const [inspectorTabSignal, setInspectorTabSignal] = useState<{
     tab: 'properties' | 'lighting' | 'blender';
     seq: number;
@@ -2213,7 +2218,7 @@ export default function App() {
       pushSceneHistory(isReplace ? 'AI Studio: Scene Baru' : 'AI Studio: Edit Scene', 0);
 
       // Safely auto-save the currently open custom/AI project before creating a brand-new project
-      if (isReplace && activeSampleId === 'custom_project' && nodes.length > 0) {
+      if (isReplace && activeSampleId === 'custom_project' && nodesRef.current.length > 0) {
         const prevSnapshot: KinetixProjectData = {
           format: 'kinetix3d-project',
           version: 1,
@@ -2231,7 +2236,7 @@ export default function App() {
           audioClips,
           subtitles,
           subtitleConfig,
-          nodes: nodes.map((meta) => {
+          nodes: nodesRef.current.map((meta) => {
             const isBanner = Boolean(meta.customBanner) || meta.assetKey === 'banner_2d';
             const isBundledGlb =
               meta.kind === 'imported' && meta.assetKey.startsWith('/models/') && !meta.hasCustomGeometry;
@@ -2579,9 +2584,23 @@ export default function App() {
                 ensureUvAttribute(evalGn.geometry);
                 tMesh.geometry.dispose();
                 tMesh.geometry = evalGn.geometry;
-                scriptNodes = scriptNodes.map((n) =>
-                  n.id === targetNode.id ? { ...n, hasCustomGeometry: true } : n
-                );
+                if (tObj) {
+                  const nextMat = evalGn.hasVertexColor && targetNode.material.color === '#14b8a6'
+                    ? { ...targetNode.material, color: '#ffffff' }
+                    : targetNode.material;
+                  applyMaterialConfigToObject(tObj, nextMat, webglCaps.isSoftwareGl, webglCaps.maxAniso, true);
+                  scriptNodes = scriptNodes.map((n) =>
+                    n.id === targetNode.id
+                      ? { ...n, hasCustomGeometry: true, geometryNodesConfig: { ...resolvedGn }, material: nextMat }
+                      : n
+                  );
+                } else {
+                  scriptNodes = scriptNodes.map((n) =>
+                    n.id === targetNode.id
+                      ? { ...n, hasCustomGeometry: true, geometryNodesConfig: { ...resolvedGn } }
+                      : n
+                  );
+                }
                 nodesRef.current = scriptNodes;
                 setNodes(scriptNodes);
               }
@@ -2589,9 +2608,9 @@ export default function App() {
               ensureUvAttribute(evalGn.geometry);
               const gnMatCfg: StudioMaterialConfig = {
                 ...DEFAULT_MATERIAL_CONFIG,
-                color: '#14b8a6',
-                roughness: 0.28,
-                metalness: 0.25,
+                color: evalGn.hasVertexColor ? '#ffffff' : '#14b8a6',
+                roughness: evalGn.hasVertexColor ? 0.55 : 0.28,
+                metalness: evalGn.hasVertexColor ? 0.08 : 0.25,
               };
               const gnMesh = new THREE.Mesh(
                 evalGn.geometry,
@@ -2599,6 +2618,7 @@ export default function App() {
                   color: gnMatCfg.color,
                   roughness: gnMatCfg.roughness,
                   metalness: gnMatCfg.metalness,
+                  vertexColors: evalGn.hasVertexColor,
                 })
               );
               gnMesh.castShadow = true;
@@ -2620,6 +2640,7 @@ export default function App() {
                 material: gnMatCfg,
                 keyframes: [],
                 hasCustomGeometry: true,
+                geometryNodesConfig: { ...resolvedGn },
               };
               scriptNodes = [...scriptNodes, gnNode];
               nodesRef.current = scriptNodes;
@@ -3086,6 +3107,8 @@ export default function App() {
                 tMesh.geometry.dispose();
                 tMesh.geometry = gnRes.geometry;
                 updated.hasCustomGeometry = true;
+                updated.geometryNodesConfig = { ...gnCfg };
+                applyMaterialConfigToObject(obj, updated.material, webglCaps.isSoftwareGl, webglCaps.maxAniso, true);
               }
             }
             if (applyAiMeshOpsToObject(obj, match.meshOps)) {
@@ -3278,6 +3301,7 @@ export default function App() {
             scale: scl,
             material: built.defaultMat,
             hasCustomGeometry: built.hasCustomGeometry || undefined,
+            geometryNodesConfig: built.geometryNodesConfig,
             autoRigHumanoid: spec.autoRigHumanoid ? true : undefined,
             characterAction:
               isHuman || spec.autoRigHumanoid
@@ -3742,15 +3766,22 @@ export default function App() {
             tMesh.geometry.dispose();
             tMesh.geometry = gnEval.geometry;
             tgtNode.hasCustomGeometry = true;
+            tgtNode.geometryNodesConfig = { ...gnCfg };
+            if (tObj) {
+              if (gnEval.hasVertexColor && tgtNode.material.color === '#14b8a6') {
+                tgtNode.material = { ...tgtNode.material, color: '#ffffff' };
+              }
+              applyMaterialConfigToObject(tObj, tgtNode.material, webglCaps.isSoftwareGl, webglCaps.maxAniso, true);
+            }
             updatedCount++;
           }
         } else {
           ensureUvAttribute(gnEval.geometry);
           const gnMatCfg: StudioMaterialConfig = {
             ...DEFAULT_MATERIAL_CONFIG,
-            color: '#14b8a6',
-            roughness: 0.28,
-            metalness: 0.25,
+            color: gnEval.hasVertexColor ? '#ffffff' : '#14b8a6',
+            roughness: gnEval.hasVertexColor ? 0.55 : 0.28,
+            metalness: gnEval.hasVertexColor ? 0.08 : 0.25,
           };
           const gnMesh = new THREE.Mesh(
             gnEval.geometry,
@@ -3758,6 +3789,7 @@ export default function App() {
               color: gnMatCfg.color,
               roughness: gnMatCfg.roughness,
               metalness: gnMatCfg.metalness,
+              vertexColors: gnEval.hasVertexColor,
             })
           );
           gnMesh.castShadow = true;
@@ -3779,6 +3811,7 @@ export default function App() {
             material: gnMatCfg,
             keyframes: [],
             hasCustomGeometry: true,
+            geometryNodesConfig: { ...gnCfg },
           });
           spawnedCount++;
           lastSpawnedId = gnId;
@@ -4232,13 +4265,31 @@ export default function App() {
         setAiMessages((prev) => [...prev, userMsg]);
       }
 
+      const hasEditOrDeictic =
+        /\b(tambah(?:kan)?|sisipkan|masukkan|ubah|ganti|edit|geser|pindah(?:kan)?|hapus|buang|perbaiki|rapikan|warnai|besar(?:kan)?|kecil(?:kan)?|putar|percepat|perlambat|terangkan|gelapkan|fokuskan|arahkan|dekatkan|jauhkan|naikkan|turunkan|hidupkan|matikan|nyalakan|haluskan|jadikan|ini|tersebut|tadi|sebelumnya|sekarang|yang\s+ada|yang\s+dipilih|di\s+scene|di\s+sini|kameranya|lampunya|animasinya|warnanya|posisinya|ukurannya|lebih\s+(?:terang|gelap|cepat|lambat|besar|kecil|tinggi|rendah|halus|dramatis|luas|lebar|panjang|pendek|banyak|sedikit|dekat|jauh|cerah|redup|ramai|meriah)|add|insert|modify|change|move|delete|remove|fix|update|recolor|scale|rotate|adjust|tweak|existing|current|this|that|selected|previous)\b/i.test(
+          prompt
+        );
+      const looksLikePureQuestion =
+        /\?\s*$/.test(prompt.trim()) &&
+        !/\b(buat|bikin|tambah|ubah|geser|hapus|putar|gerak|animasi|warnai|cari|carikan|temukan|download|unduh|impor|import|ambil|pakai|create|make|build|design|add|move|animate|search|find|fetch)\b/i.test(
+          prompt
+        );
+      const isStartingNewChat = aiNewChatRef.current || historyForRequest.length === 0;
+      aiNewChatRef.current = false;
+      const treatAsFreshSceneContext =
+        effectiveScope === 'new_project' ||
+        (effectiveScope === 'auto' &&
+          isStartingNewChat &&
+          !hasEditOrDeictic &&
+          !looksLikePureQuestion);
+
       setAiLoadingPhase('generating');
       setAiLoading(true);
 
       try {
         let preViewportImg: AiViewportImagePayload | undefined;
         if (
-          effectiveScope !== 'new_project' &&
+          !treatAsFreshSceneContext &&
           aiVisualQaEnabled &&
           effectiveModelPref !== 'free_alt' &&
           nodesRef.current.length > 0 &&
@@ -4249,7 +4300,7 @@ export default function App() {
         }
 
         const ctx = buildAiProjectSceneContext({
-          projectTitle: currentProjectTitle,
+          projectTitle: treatAsFreshSceneContext ? 'Project Baru' : currentProjectTitle,
           duration,
           currentTime,
           environmentPreset,
@@ -4261,13 +4312,13 @@ export default function App() {
           transformMode,
           compositingEnabled: compositingConfig.enabled,
           cursor3D,
-          selectedId: selectedIdRef.current,
-          selectedIds: selectedIdsRef.current,
-          nodes: nodesRef.current,
+          selectedId: treatAsFreshSceneContext ? null : selectedIdRef.current,
+          selectedIds: treatAsFreshSceneContext ? [] : selectedIdsRef.current,
+          nodes: treatAsFreshSceneContext ? [] : nodesRef.current,
           getObject: (id) => viewportRef.current?.getObject(id),
-          sceneRoot: viewportRef.current?.getAllSceneGroup(),
-          storyboardScenes,
-          activeStoryboardSceneId,
+          sceneRoot: treatAsFreshSceneContext ? undefined : viewportRef.current?.getAllSceneGroup(),
+          storyboardScenes: treatAsFreshSceneContext ? [] : storyboardScenes,
+          activeStoryboardSceneId: treatAsFreshSceneContext ? null : activeStoryboardSceneId,
         });
 
         const planRes = await requestAiScenePlanWithMeta(
@@ -4280,7 +4331,9 @@ export default function App() {
           effectiveModelPref,
           aiPlanFirstEnabled,
           aiSearchRefEnabled,
-          aiOnlineGlbEnabled ? 'auto' : 'off'
+          aiOnlineGlbEnabled ? 'auto' : 'off',
+          aiSpecialty,
+          isStartingNewChat
         );
         if (planRes.importedModels && planRes.importedModels.length > 0) {
           void handleRefreshGlbLibrary();
@@ -4553,6 +4606,7 @@ export default function App() {
       activeWorkspace,
       aiActionScope,
       aiGenerationStyle,
+      aiSpecialty,
       aiMessages,
       aiModelPreference,
       aiVisualQaEnabled,
@@ -5987,6 +6041,16 @@ export default function App() {
   }, [plugins]);
 
   const selectedNode = nodes.find((n) => n.id === selectedId) || null;
+
+  useEffect(() => {
+    const sel = nodesRef.current.find((n) => n.id === selectedId);
+    if (sel?.geometryNodesConfig) {
+      setGeometryNodesConfig({
+        ...DEFAULT_GEOMETRY_NODES_CONFIG,
+        ...sel.geometryNodesConfig,
+      });
+    }
+  }, [selectedId]);
   const inspectorSelectedNode = React.useMemo(() => {
     if (!selectedNode || studioMode !== 'animate' || selectedNode.keyframes.length === 0) {
       return selectedNode;
@@ -9297,19 +9361,27 @@ export default function App() {
   switchWorkspaceRef.current = switchWorkspace;
 
   const handleSpawnGeometryNodesObject = useCallback(
-    (geo: THREE.BufferGeometry, name: string) => {
+    (
+      geo: THREE.BufferGeometry,
+      name: string,
+      cfg?: GeometryNodesGraphConfig,
+      hasVertexColor?: boolean
+    ) => {
       pushSceneHistory('Buat Geometry Nodes');
       ensureUvAttribute(geo);
+      const useVc = hasVertexColor ?? Boolean(geo.attributes?.color);
+      const activeCfg = cfg ? { ...cfg } : { ...geometryNodesConfigRef.current };
       const matCfg: StudioMaterialConfig = {
         ...DEFAULT_MATERIAL_CONFIG,
-        color: '#14b8a6',
-        roughness: 0.28,
-        metalness: 0.25,
+        color: useVc ? '#ffffff' : '#14b8a6',
+        roughness: useVc ? 0.55 : 0.28,
+        metalness: useVc ? 0.08 : 0.25,
       };
       const mat = new THREE.MeshPhysicalMaterial({
         color: matCfg.color,
         roughness: matCfg.roughness,
         metalness: matCfg.metalness,
+        vertexColors: useVc,
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true;
@@ -9332,6 +9404,7 @@ export default function App() {
         material: matCfg,
         keyframes: [],
         hasCustomGeometry: true,
+        geometryNodesConfig: activeCfg,
       };
       commitNodes((prev) => [...prev, node]);
       applySelectionState([id], id);
@@ -9344,29 +9417,64 @@ export default function App() {
   );
 
   const handleApplyGeometryNodesToSelected = useCallback(
-    (geo: THREE.BufferGeometry, label: string) => {
+    (
+      geo: THREE.BufferGeometry,
+      label: string,
+      cfg?: GeometryNodesGraphConfig,
+      hasVertexColor?: boolean
+    ) => {
       const selId = selectedIdRef.current;
       if (!selId) {
-        handleSpawnGeometryNodesObject(geo, label);
+        handleSpawnGeometryNodesObject(geo, label, cfg, hasVertexColor);
         return;
       }
       const obj = viewportRef.current?.getObject(selId);
       const mesh = findEditableMesh(obj ?? null);
       if (!mesh) {
-        handleSpawnGeometryNodesObject(geo, label);
+        handleSpawnGeometryNodesObject(geo, label, cfg, hasVertexColor);
         return;
       }
       const prevGeo = mesh.geometry.clone();
       pushSceneHistory('Terapkan Geometry Nodes', 0, { nodeId: selId, geometry: prevGeo });
       viewportRef.current?.pushGeoSnapshot(selId);
       ensureUvAttribute(geo);
+      const useVc = hasVertexColor ?? Boolean(geo.attributes?.color);
+      const activeCfg = cfg ? { ...cfg } : { ...geometryNodesConfigRef.current };
       mesh.geometry.dispose();
       mesh.geometry = geo;
-      markNodeCustomGeometry(selId);
+      const curMeta = nodesRef.current.find((n) => n.id === selId);
+      if (obj && curMeta) {
+        const nextMat =
+          useVc && curMeta.material.color === '#14b8a6'
+            ? { ...curMeta.material, color: '#ffffff' }
+            : curMeta.material;
+        applyMaterialConfigToObject(obj, nextMat, webglCaps.isSoftwareGl, webglCaps.maxAniso, true);
+        commitNodes((prev) =>
+          prev.map((n) =>
+            n.id === selId
+              ? {
+                  ...n,
+                  hasCustomGeometry: true,
+                  geometryNodesConfig: activeCfg,
+                  material: nextMat,
+                }
+              : n
+          )
+        );
+      } else {
+        markNodeCustomGeometry(selId);
+      }
       viewportRef.current?.refreshEditHandles();
       viewportRef.current?.requestRender();
     },
-    [handleSpawnGeometryNodesObject, markNodeCustomGeometry, pushSceneHistory]
+    [
+      commitNodes,
+      handleSpawnGeometryNodesObject,
+      markNodeCustomGeometry,
+      pushSceneHistory,
+      webglCaps.isSoftwareGl,
+      webglCaps.maxAniso,
+    ]
   );
 
   const handleRunStudioScript = useCallback(
@@ -9513,9 +9621,9 @@ export default function App() {
     setGeometryNodesConfig(cfg);
     const res = evaluateGeometryNodesGraph(cfg);
     if (spawnNew) {
-      handleSpawnGeometryNodesObject(res.geometry, 'Objek Geometry Nodes');
+      handleSpawnGeometryNodesObject(res.geometry, 'Objek Geometry Nodes', cfg, res.hasVertexColor);
     } else {
-      handleApplyGeometryNodesToSelected(res.geometry, 'Geometry Nodes');
+      handleApplyGeometryNodesToSelected(res.geometry, 'Geometry Nodes', cfg, res.hasVertexColor);
     }
   };
 
@@ -11243,6 +11351,8 @@ export default function App() {
         onChangeActionScope={setAiActionScope}
         generationStyle={aiGenerationStyle}
         onChangeGenerationStyle={setAiGenerationStyle}
+        specialty={aiSpecialty}
+        onChangeSpecialty={setAiSpecialty}
         modelPreference={aiModelPreference}
         onChangeModelPreference={(pref) => {
           setAiModelPreference(pref);
@@ -11257,7 +11367,11 @@ export default function App() {
             retryAttempt: nextAttempt,
           })
         }
-        onClearHistory={() => setAiMessages([])}
+        onClearHistory={() => {
+          setAiMessages([]);
+          setAiActionScope('auto');
+          aiNewChatRef.current = true;
+        }}
         sceneNodeCount={nodes.length}
         selectedNodeName={selectedNode?.name ?? null}
       />

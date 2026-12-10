@@ -10,12 +10,14 @@ import {
   AiSceneContext,
   AiScenePlan,
   AiSpawnObjectSpec,
+  AiSpecialtyMode,
 } from '../types/aiDirector';
 import { UserGlbAssetRecord } from './glbLibraryClient';
 import {
   CharacterActionId,
   EasingType,
   EnvironmentPreset,
+  GeometryNodesGraphConfig,
   Keyframe,
   NodeKind,
   ProceduralTextureId,
@@ -85,6 +87,16 @@ const VALID_TEXTURES = new Set<ProceduralTextureId>([
   'marble',
   'grid_tech',
   'checker',
+  'voronoi_cells',
+  'brick_masonry',
+  'hex_scales',
+  'terrazzo',
+  'circuit_board',
+  'concrete_plaster',
+  'fabric_weave',
+  'water_ripples',
+  'lava_plasma',
+  'bark_organic',
 ]);
 
 const VALID_PREVIEWS = new Set<ScreenPreviewId>(SCREEN_PREVIEW_PRESETS.map((p) => p.id));
@@ -159,6 +171,24 @@ export function sanitizeMaterialPatch(
   if (typeof patch.doubleSided === 'boolean') out.doubleSided = patch.doubleSided;
   if (typeof patch.texturePreset === 'string' && VALID_TEXTURES.has(patch.texturePreset as ProceduralTextureId)) {
     out.texturePreset = patch.texturePreset as ProceduralTextureId;
+  }
+  if (typeof patch.uvRepeatX === 'number' && Number.isFinite(patch.uvRepeatX)) {
+    out.uvRepeatX = Math.max(0.05, Math.min(32, patch.uvRepeatX));
+  }
+  if (typeof patch.uvRepeatY === 'number' && Number.isFinite(patch.uvRepeatY)) {
+    out.uvRepeatY = Math.max(0.05, Math.min(32, patch.uvRepeatY));
+  }
+  if (typeof patch.uvOffsetX === 'number' && Number.isFinite(patch.uvOffsetX)) {
+    out.uvOffsetX = Math.max(-10, Math.min(10, patch.uvOffsetX));
+  }
+  if (typeof patch.uvOffsetY === 'number' && Number.isFinite(patch.uvOffsetY)) {
+    out.uvOffsetY = Math.max(-10, Math.min(10, patch.uvOffsetY));
+  }
+  if (typeof patch.uvRotationDeg === 'number' && Number.isFinite(patch.uvRotationDeg)) {
+    out.uvRotationDeg = Math.max(-360, Math.min(360, patch.uvRotationDeg));
+  }
+  if (typeof patch.bumpScale === 'number' && Number.isFinite(patch.bumpScale)) {
+    out.bumpScale = Math.max(0, Math.min(0.25, patch.bumpScale));
   }
   return out;
 }
@@ -352,6 +382,7 @@ export function buildObjectFromAiSpec(
   kind: NodeKind;
   assetKey: string;
   hasCustomGeometry: boolean;
+  geometryNodesConfig?: GeometryNodesGraphConfig;
 } {
   // 1. Custom 2D text banner
   if (spec.customBanner && spec.customBanner.title) {
@@ -502,9 +533,9 @@ export function buildObjectFromAiSpec(
     const matPatch = sanitizeMaterialPatch(spec.material);
     const nextMat: StudioMaterialConfig = {
       ...DEFAULT_MATERIAL_CONFIG,
-      color: '#14b8a6',
-      roughness: 0.28,
-      metalness: 0.25,
+      color: evaluated.hasVertexColor ? '#ffffff' : '#14b8a6',
+      roughness: evaluated.hasVertexColor ? 0.55 : 0.28,
+      metalness: evaluated.hasVertexColor ? 0.08 : 0.25,
       ...(presetPatch ?? {}),
       ...matPatch,
     };
@@ -514,6 +545,7 @@ export function buildObjectFromAiSpec(
         color: nextMat.color,
         roughness: nextMat.roughness,
         metalness: nextMat.metalness,
+        vertexColors: evaluated.hasVertexColor,
       })
     );
     mesh.castShadow = true;
@@ -526,6 +558,7 @@ export function buildObjectFromAiSpec(
       kind: 'custom_mesh',
       assetKey: 'geometry_nodes',
       hasCustomGeometry: true,
+      geometryNodesConfig: resolvedCfg,
     };
   }
 
@@ -746,7 +779,9 @@ export async function requestAiScenePlanWithMeta(
   modelPreference: AiModelPreference = loadAiModelPreference(),
   planFirst: boolean | 'auto' = 'auto',
   searchReferences: boolean | 'auto' = 'auto',
-  searchOnlineGlb: boolean | 'auto' | 'off' = 'auto'
+  searchOnlineGlb: boolean | 'auto' | 'off' = 'auto',
+  specialty: AiSpecialtyMode = 'auto',
+  isNewChat = false
 ): Promise<AiScenePlanResponseMeta> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS);
@@ -765,6 +800,8 @@ export async function requestAiScenePlanWithMeta(
         planFirst,
         searchReferences,
         searchOnlineGlb,
+        specialty,
+        isNewChat,
         ...(viewportImage ? { viewportImage } : {}),
         history: history
           .filter((m) => !m.error)

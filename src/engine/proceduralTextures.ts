@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ProceduralTextureId } from '../types/studio';
 
 const textureCache = new Map<string, THREE.CanvasTexture>();
+const bumpCache = new Map<string, THREE.CanvasTexture>();
 
 function createCanvas(size = 512): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
@@ -9,6 +10,17 @@ function createCanvas(size = 512): [HTMLCanvasElement, CanvasRenderingContext2D]
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   return [canvas, ctx];
+}
+
+function makeTexRand(seed = 1337): () => number {
+  let a = (seed >>> 0) || 1;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 export function getProceduralTexture(
@@ -101,6 +113,241 @@ export function getProceduralTexture(
         ctx.fillRect(x, y, sq, sq);
       }
     }
+  } else if (id === 'voronoi_cells') {
+    const rand = makeTexRand(301);
+    const pts: Array<{ x: number; y: number; shade: number }> = [];
+    for (let i = 0; i < 36; i++) {
+      pts.push({ x: rand() * 512, y: rand() * 512, shade: Math.floor(145 + rand() * 90) });
+    }
+    const img = ctx.createImageData(512, 512);
+    const d = img.data;
+    for (let y = 0; y < 512; y++) {
+      for (let x = 0; x < 512; x++) {
+        let f1 = 1e9;
+        let f2 = 1e9;
+        let cid = 200;
+        for (let i = 0; i < pts.length; i++) {
+          let dx = Math.abs(x - pts[i].x);
+          let dy = Math.abs(y - pts[i].y);
+          if (dx > 256) dx = 512 - dx;
+          if (dy > 256) dy = 512 - dy;
+          const dist = Math.hypot(dx, dy);
+          if (dist < f1) {
+            f2 = f1;
+            f1 = dist;
+            cid = pts[i].shade;
+          } else if (dist < f2) {
+            f2 = dist;
+          }
+        }
+        const edge = Math.min(1, (f2 - f1) / 14);
+        const idx = (y * 512 + x) * 4;
+        const v = Math.floor(cid * (0.4 + 0.6 * edge));
+        d[idx] = v;
+        d[idx + 1] = Math.min(255, Math.floor(v * 1.04));
+        d[idx + 2] = Math.min(255, Math.floor(v * 1.08));
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  } else if (id === 'brick_masonry') {
+    const rand = makeTexRand(402);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(0, 0, 512, 512);
+    const rows = 8;
+    const cols = 4;
+    const bh = 512 / rows;
+    const bw = 512 / cols;
+    const mortar = 7;
+    for (let r = 0; r < rows; r++) {
+      const offset = (r % 2) * (bw * 0.5);
+      for (let c = -1; c <= cols; c++) {
+        const bx = c * bw + offset + mortar * 0.5;
+        const by = r * bh + mortar * 0.5;
+        const tone = Math.floor(rand() * 32 - 16);
+        ctx.fillStyle = `rgb(${164 + tone}, ${78 + Math.floor(tone * 0.6)}, ${58 + Math.floor(tone * 0.4)})`;
+        ctx.fillRect(bx, by, bw - mortar, bh - mortar);
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.fillRect(bx, by, bw - mortar, 4);
+      }
+    }
+  } else if (id === 'hex_scales') {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, 512, 512);
+    const r = 28;
+    const dx = r * 1.5;
+    const dy = r * Math.sqrt(3);
+    for (let row = -1; row < 14; row++) {
+      for (let col = -1; col < 14; col++) {
+        const cx = col * dx;
+        const cy = row * dy + (col % 2 === 0 ? 0 : dy * 0.5);
+        ctx.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = (k * Math.PI) / 3;
+          const px = cx + Math.cos(a) * (r - 2.5);
+          const py = cy + Math.sin(a) * (r - 2.5);
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        const grad = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+        grad.addColorStop(0, '#334155');
+        grad.addColorStop(1, '#1e293b');
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+    }
+  } else if (id === 'terrazzo') {
+    const rand = makeTexRand(503);
+    ctx.fillStyle = '#e7e2da';
+    ctx.fillRect(0, 0, 512, 512);
+    const chips = ['#334155', '#b45309', '#0f766e', '#94a3b8', '#7c2d12', '#f8fafc'];
+    for (let i = 0; i < 420; i++) {
+      const cx = rand() * 512;
+      const cy = rand() * 512;
+      const rad = 4 + rand() * 14;
+      const sides = 3 + Math.floor(rand() * 4);
+      ctx.fillStyle = chips[Math.floor(rand() * chips.length)];
+      ctx.beginPath();
+      for (let k = 0; k < sides; k++) {
+        const a = (k / sides) * Math.PI * 2 + rand() * 0.6;
+        const rr = rad * (0.55 + rand() * 0.55);
+        const px = cx + Math.cos(a) * rr;
+        const py = cy + Math.sin(a) * rr;
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (id === 'circuit_board') {
+    const rand = makeTexRand(604);
+    ctx.fillStyle = '#0b3b2c';
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.strokeStyle = '#22c55e';
+    ctx.lineWidth = 2.5;
+    for (let i = 0; i < 64; i++) {
+      const sx = Math.floor(rand() * 16) * 32 + 16;
+      const sy = Math.floor(rand() * 16) * 32 + 16;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      const midX = sx + (Math.floor(rand() * 5) - 2) * 32;
+      const midY = sy + (Math.floor(rand() * 5) - 2) * 32;
+      ctx.lineTo(midX, sy);
+      ctx.lineTo(midX, midY);
+      ctx.stroke();
+      ctx.fillStyle = i % 3 === 0 ? '#fbbf24' : '#86efac';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#0f172a';
+    for (let c = 0; c < 6; c++) {
+      const x = 48 + Math.floor(rand() * 7) * 64;
+      const y = 48 + Math.floor(rand() * 7) * 64;
+      ctx.fillRect(x, y, 36, 36);
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x, y, 36, 36);
+    }
+  } else if (id === 'concrete_plaster') {
+    const rand = makeTexRand(705);
+    ctx.fillStyle = '#9ea6b0';
+    ctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 5500; i++) {
+      const x = rand() * 512;
+      const y = rand() * 512;
+      const s = 1 + rand() * 4;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(30,41,59,0.11)';
+      ctx.fillRect(x, y, s, s);
+    }
+    for (let b = 0; b < 32; b++) {
+      const x = rand() * 512;
+      const y = rand() * 512;
+      const r = 18 + rand() * 45;
+      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+      g.addColorStop(0, 'rgba(71,85,105,0.14)');
+      g.addColorStop(1, 'rgba(71,85,105,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+  } else if (id === 'fabric_weave') {
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(0, 0, 512, 512);
+    for (let y = 0; y < 512; y += 8) {
+      for (let x = 0; x < 512; x += 8) {
+        const alt = ((x / 8 + y / 8) % 2) === 0;
+        ctx.fillStyle = alt ? '#e2e8f0' : '#94a3b8';
+        ctx.fillRect(x, y, 7, 7);
+        ctx.fillStyle = 'rgba(15,23,42,0.15)';
+        ctx.fillRect(x, y + 7, 8, 1);
+        ctx.fillRect(x + 7, y, 1, 8);
+      }
+    }
+  } else if (id === 'water_ripples') {
+    const img = ctx.createImageData(512, 512);
+    const d = img.data;
+    for (let y = 0; y < 512; y++) {
+      for (let x = 0; x < 512; x++) {
+        const u = (x / 512) * Math.PI * 4;
+        const v = (y / 512) * Math.PI * 4;
+        const w =
+          Math.sin(u * 2 + Math.cos(v * 1.5)) * 0.5 +
+          Math.cos(v * 2.5 - Math.sin(u * 1.8)) * 0.5;
+        const c = Math.max(0, Math.min(1, w * 0.4 + 0.6));
+        const idx = (y * 512 + x) * 4;
+        d[idx] = Math.floor(38 + c * 165);
+        d[idx + 1] = Math.floor(145 + c * 95);
+        d[idx + 2] = Math.floor(205 + c * 50);
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  } else if (id === 'lava_plasma') {
+    const img = ctx.createImageData(512, 512);
+    const d = img.data;
+    for (let y = 0; y < 512; y++) {
+      for (let x = 0; x < 512; x++) {
+        const u = (x / 512) * Math.PI * 4;
+        const v = (y / 512) * Math.PI * 4;
+        const w =
+          Math.sin(u * 1.5 + Math.sin(v * 2.2)) * 0.5 +
+          Math.cos(v * 1.9 + Math.cos(u * 1.7)) * 0.5;
+        const heat = Math.pow(Math.max(0, w * 0.5 + 0.5), 1.6);
+        const idx = (y * 512 + x) * 4;
+        d[idx] = Math.floor(36 + heat * 219);
+        d[idx + 1] = Math.floor(18 + Math.pow(heat, 1.8) * 190);
+        d[idx + 2] = Math.floor(20 + Math.pow(heat, 3) * 65);
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  } else if (id === 'bark_organic') {
+    const rand = makeTexRand(806);
+    ctx.fillStyle = '#5b3f2b';
+    ctx.fillRect(0, 0, 512, 512);
+    for (let x = 0; x < 512; x += 3) {
+      const ridge = Math.sin(x * 0.14) * 16 + (rand() - 0.5) * 26;
+      ctx.fillStyle = `rgb(${84 + Math.floor(ridge)}, ${56 + Math.floor(ridge * 0.7)}, ${38 + Math.floor(ridge * 0.5)})`;
+      ctx.fillRect(x, 0, 3, 512);
+    }
+    ctx.strokeStyle = 'rgba(20, 12, 6, 0.45)';
+    for (let c = 0; c < 42; c++) {
+      let px = rand() * 512;
+      let py = rand() * 256;
+      ctx.lineWidth = 1 + rand() * 2.5;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      for (let s = 0; s < 10; s++) {
+        px += (rand() - 0.5) * 12;
+        py += 26;
+        ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -113,6 +360,43 @@ export function getProceduralTexture(
 
   textureCache.set(id, texture);
   return texture;
+}
+
+/** Generate matching linear greyscale heightmap/bump map (NoColorSpace) for any ProceduralTextureId */
+export function getProceduralBumpTexture(
+  id: ProceduralTextureId,
+  maxAnisotropy = 4
+): THREE.CanvasTexture | null {
+  if (id === 'none') return null;
+  if (bumpCache.has(id)) return bumpCache.get(id)!;
+
+  const baseTex = getProceduralTexture(id, maxAnisotropy);
+  if (!baseTex || !baseTex.image) return null;
+
+  const srcCanvas = baseTex.image as HTMLCanvasElement;
+  const [canvas, ctx] = createCanvas(srcCanvas.width || 512);
+  ctx.drawImage(srcCanvas, 0, 0);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    // Perceived luminance -> greyscale linear bump intensity
+    const lum = Math.round(d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114);
+    d[i] = lum;
+    d[i + 1] = lum;
+    d[i + 2] = lum;
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const bumpTex = new THREE.CanvasTexture(canvas);
+  bumpTex.colorSpace = THREE.NoColorSpace;
+  bumpTex.wrapS = THREE.RepeatWrapping;
+  bumpTex.wrapT = THREE.RepeatWrapping;
+  bumpTex.anisotropy = maxAnisotropy;
+  bumpTex.userData = { ...(bumpTex.userData || {}), isProceduralBumpPreset: true, presetId: id };
+  bumpTex.needsUpdate = true;
+
+  bumpCache.set(id, bumpTex);
+  return bumpTex;
 }
 
 export function createClockDialTexture(maxAnisotropy = 4): THREE.CanvasTexture {

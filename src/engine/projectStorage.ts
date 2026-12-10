@@ -36,6 +36,7 @@ import {
   createFlowArrow3DObject,
   createPieChart3DObject,
 } from './explainerWidgets';
+import { evaluateGeometryNodesGraph } from './geometryNodesEngine';
 
 export interface SerializedMeshPart {
   positions: number[];
@@ -366,6 +367,32 @@ export function rebuildObjectFromProjectNode(
       applyPivotDeltaToObject(grp, meta.pivotOffset);
     }
     return grp;
+  }
+
+  // Rebuild non-destructive Geometry Nodes graph when serializedParts is absent
+  if (meta.geometryNodesConfig && (!serializedParts || serializedParts.length === 0)) {
+    const evaluated = evaluateGeometryNodesGraph(meta.geometryNodesConfig);
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: meta.material.color,
+      roughness: meta.material.roughness,
+      metalness: meta.material.metalness,
+      clearcoat: meta.material.clearcoat,
+      vertexColors: evaluated.hasVertexColor,
+      side: meta.material.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+    });
+    const mesh = new THREE.Mesh(evaluated.geometry, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    if (
+      meta.pivotOffset &&
+      (Math.abs(meta.pivotOffset[0]) > 1e-5 ||
+        Math.abs(meta.pivotOffset[1]) > 1e-5 ||
+        Math.abs(meta.pivotOffset[2]) > 1e-5)
+    ) {
+      applyPivotDeltaToObject(mesh, meta.pivotOffset);
+    }
+    applyMaterialConfigToObject(mesh, meta.material, isSoftwareGl, maxAnisotropy, true);
+    return mesh;
   }
 
   // Rebuild declarative procedural geometry from External AI JSON when serializedParts is not present

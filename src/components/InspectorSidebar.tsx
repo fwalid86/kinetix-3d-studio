@@ -134,6 +134,16 @@ const TEXTURE_PRESETS: Array<{ id: ProceduralTextureId; label: string }> = [
   { id: 'marble', label: 'Marmer Alami' },
   { id: 'grid_tech', label: 'Grid Teknis' },
   { id: 'checker', label: 'Checkerboard UV' },
+  { id: 'voronoi_cells', label: 'Sel Voronoi Organik' },
+  { id: 'brick_masonry', label: 'Dinding Bata (Brick)' },
+  { id: 'hex_scales', label: 'Sisik Heksagonal' },
+  { id: 'terrazzo', label: 'Terrazzo Mozaik' },
+  { id: 'circuit_board', label: 'Papan Sirkuit PCB' },
+  { id: 'concrete_plaster', label: 'Beton & Plester' },
+  { id: 'fabric_weave', label: 'Tenun Kain (Fabric)' },
+  { id: 'water_ripples', label: 'Riak Air (Caustics)' },
+  { id: 'lava_plasma', label: 'Magma / Lava Plasma' },
+  { id: 'bark_organic', label: 'Kulit Pohon Organik' },
 ];
 
 const MANUAL_STARTERS: Array<{ kind: ManualStarterKind; label: string }> = [
@@ -1547,6 +1557,75 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                           </option>
                         ))}
                       </select>
+                      {selectedNode.material.texturePreset !== 'none' && (
+                        <div className="pt-1.5 space-y-1.5 border-t border-white/10 mt-1.5">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="space-y-0.5">
+                              <div className="flex justify-between text-[10px]">
+                                <span className="text-slate-400">Tiling U</span>
+                                <span className="font-mono text-slate-200">
+                                  {(selectedNode.material.uvRepeatX ?? 1).toFixed(1)}×
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0.2}
+                                max={12}
+                                step={0.2}
+                                value={selectedNode.material.uvRepeatX ?? 1}
+                                onChange={(e) =>
+                                  onUpdateMaterial(selectedNode.id, {
+                                    uvRepeatX: Number(e.target.value),
+                                  })
+                                }
+                                className="w-full"
+                              />
+                            </div>
+                            <div className="space-y-0.5">
+                              <div className="flex justify-between text-[10px]">
+                                <span className="text-slate-400">Tiling V</span>
+                                <span className="font-mono text-slate-200">
+                                  {(selectedNode.material.uvRepeatY ?? 1).toFixed(1)}×
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0.2}
+                                max={12}
+                                step={0.2}
+                                value={selectedNode.material.uvRepeatY ?? 1}
+                                onChange={(e) =>
+                                  onUpdateMaterial(selectedNode.id, {
+                                    uvRepeatY: Number(e.target.value),
+                                  })
+                                }
+                                className="w-full"
+                              />
+                            </div>
+                          </div>
+                          <div className="space-y-0.5">
+                            <div className="flex justify-between text-[10px]">
+                              <span className="text-slate-400">Bump Relief</span>
+                              <span className="font-mono text-slate-200">
+                                {(selectedNode.material.bumpScale ?? 0.025).toFixed(3)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={0.12}
+                              step={0.005}
+                              value={selectedNode.material.bumpScale ?? 0.025}
+                              onChange={(e) =>
+                                onUpdateMaterial(selectedNode.id, {
+                                  bumpScale: Number(e.target.value),
+                                })
+                              }
+                              className="w-full"
+                            />
+                          </div>
+                        </div>
+                      )}
                       {onOpenUvEditor && (
                         <button
                           type="button"

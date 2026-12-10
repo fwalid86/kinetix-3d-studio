@@ -32,6 +32,7 @@ import {
   AiGenerationStyle,
   AiModelPreference,
   AiPromptHistoryEntry,
+  AiSpecialtyMode,
 } from '../types/aiDirector';
 import {
   clearAiPromptHistory,
@@ -49,6 +50,8 @@ interface AiDirectorModalProps {
   onChangeActionScope: (scope: AiActionScope) => void;
   generationStyle: AiGenerationStyle;
   onChangeGenerationStyle: (style: AiGenerationStyle) => void;
+  specialty?: AiSpecialtyMode;
+  onChangeSpecialty?: (specialty: AiSpecialtyMode) => void;
   modelPreference?: AiModelPreference;
   onChangeModelPreference?: (pref: AiModelPreference) => void;
   onSendPrompt: (prompt: string, scopeOverride?: AiActionScope) => Promise<void>;
@@ -114,6 +117,24 @@ const QUICK_PROMPTS: Array<{ label: string; badge: string; scope: AiActionScope;
     scope: 'current_project',
     prompt: 'Ubah pencahayaan menjadi sunset keemasan dramatis dengan 1 lampu sorot hangat ke arah objek utama',
   },
+  {
+    label: 'Lembah Bioma Prosedural',
+    badge: 'Procedural 3D',
+    scope: 'new_project',
+    prompt: 'Buat diorama lembah terrain prosedural FBM lengkap dengan hutan pohon L-System dan batu kristal tersebar natural pakai scatterOn dan tinggi terrain.heightAt',
+  },
+  {
+    label: 'Mesin Roda Gigi & Helix',
+    badge: '3D Designer',
+    scope: 'new_project',
+    prompt: 'Desain mekanisme mesin steampunk presisi dengan 3 roda gigi saling bertautan, pegas helix krom, lengkung arch penyangga, dan material kontras PBR 60-30-10',
+  },
+  {
+    label: 'Animasi 12 Prinsip Hidup',
+    badge: 'Animator',
+    scope: 'new_project',
+    prompt: 'Buat animasi bola maskot melompat mengikuti jalur kurva mulus dengan squash-and-stretch volume terjaga, antisipasi, follow-through pegas, dan kamera tracking sinematik',
+  },
 ];
 
 function renderHighlightedText(text: string, query: string): React.ReactNode {
@@ -156,6 +177,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   onChangeActionScope,
   generationStyle,
   onChangeGenerationStyle,
+  specialty = 'auto',
+  onChangeSpecialty,
   modelPreference = 'auto',
   onChangeModelPreference,
   onSendPrompt,
@@ -483,10 +506,11 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
               type="button"
               onClick={onClearHistory}
               disabled={loading}
-              title="Bersihkan Percakapan Aktif"
-              className="p-1.5 rounded-md hover:bg-white/10 text-slate-400 hover:text-slate-200 disabled:opacity-40"
+              title="Mulai Chat Baru (reset percakapan & mulai adegan baru tanpa terbawa objek lama)"
+              className="flex items-center gap-1 px-2 py-1 rounded-md hover:bg-white/10 text-[10px] font-medium text-slate-300 hover:text-amber-200 border border-white/10 disabled:opacity-40 transition-colors"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3 h-3" />
+              <span>Chat Baru</span>
             </button>
           )}
           <button
@@ -1052,6 +1076,55 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                 >
                   <Cpu className="w-3 h-3 shrink-0" />
                   {mp.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* AI Specialty Role Selector */}
+        {onChangeSpecialty && (
+          <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[#0d1017] border border-white/10">
+            {(
+              [
+                {
+                  id: 'auto',
+                  label: 'Auto Ahli',
+                  title: 'AI otomatis memadukan keahlian Procedural 3D, 3D Designer, dan Senior Animator',
+                },
+                {
+                  id: 'procedural',
+                  label: 'Procedural 3D',
+                  title: 'Fokus generator matematis/prosedural: Terrain FBM, L-System, Gear, Helix, Sweep, Scatter & Geometry Nodes',
+                },
+                {
+                  id: 'designer',
+                  label: '3D Designer',
+                  title: 'Fokus desain produk/arsitektur/proporsi 60-30-10, detail bevel/kollar, & material PBR berkontras',
+                },
+                {
+                  id: 'animator',
+                  label: 'Animator',
+                  title: 'Fokus 12 Prinsip Animasi Disney: Squash & Stretch, Anticipation, Follow-Through Spring, Arcs & Sinematografi',
+                },
+              ] as const
+            ).map((sp) => {
+              const active = specialty === sp.id;
+              return (
+                <button
+                  key={sp.id}
+                  type="button"
+                  disabled={loading}
+                  title={sp.title}
+                  onClick={() => onChangeSpecialty(sp.id)}
+                  className={`flex items-center justify-center gap-1 py-1 px-1 rounded-md text-[10px] font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-teal-500/25 text-teal-200 border border-teal-400/50 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  <Compass className="w-2.5 h-2.5 shrink-0" />
+                  {sp.label}
                 </button>
               );
             })}

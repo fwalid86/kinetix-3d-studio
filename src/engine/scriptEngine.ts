@@ -137,6 +137,28 @@ import {
 } from './studioAutomationHelpers';
 import { MeshOperationId } from '../types/studio';
 import { autoRigStaticHumanoid } from './autoRigHumanoid';
+import {
+  ProceduralArchOptions,
+  ProceduralCrystalOptions,
+  ProceduralGearOptions,
+  ProceduralHelixOptions,
+  ProceduralLSystemTreeOptions,
+  ProceduralSweepOptions,
+  ProceduralTerrainOptions,
+  buildProceduralArchGeometry,
+  buildProceduralCrystalGeometry,
+  buildProceduralGearGeometry,
+  buildProceduralHelixGeometry,
+  buildProceduralLSystemTreeGeometry,
+  buildProceduralSweepGeometry,
+  buildProceduralTerrainGeometry,
+  createSeededRng,
+  fbm2D,
+  noise2D,
+  noise3D,
+  sampleTerrainHeight,
+  voronoi2D,
+} from './procedural3d';
 
 export interface ScriptLogEntry {
   id: string;
@@ -183,6 +205,12 @@ export interface ScriptAddOptions {
   wireframe?: boolean;
   flatShading?: boolean;
   texturePreset?: ProceduralTextureId;
+  uvRepeatX?: number;
+  uvRepeatY?: number;
+  uvOffsetX?: number;
+  uvOffsetY?: number;
+  uvRotationDeg?: number;
+  bumpScale?: number;
   materialPreset?: MaterialPresetId;
   visible?: boolean;
   locked?: boolean;
@@ -302,6 +330,9 @@ export interface ScriptNodeHandle {
     preserveWorld?: boolean,
     socket?: ObjectSocketId
   ) => ScriptNodeHandle;
+  add: (
+    ...items: Array<string | ScriptNodeHandle | THREE.Object3D | ScriptAddOptions>
+  ) => ScriptNodeHandle;
   addSocket: (
     socketName: string,
     localPosition: Vec3Tuple,
@@ -364,6 +395,49 @@ export interface ScriptNodeHandle {
     radiusMeters?: number,
     opts?: { startTime?: number; duration?: number }
   ) => ScriptNodeHandle;
+  animateFollowPath: (
+    points3D: Vec3Tuple[],
+    opts?: {
+      startTime?: number;
+      duration?: number;
+      steps?: number;
+      alignYaw?: boolean;
+      forwardAxis?: ForwardAxisId;
+      bankFactor?: number;
+      easing?: EasingType;
+    }
+  ) => ScriptNodeHandle;
+  animateSpring: (
+    prop: 'position' | 'rotation' | 'scale',
+    to: Vec3Tuple,
+    opts?: {
+      from?: Vec3Tuple;
+      startTime?: number;
+      duration?: number;
+      frequency?: number;
+      damping?: number;
+      samples?: number;
+    }
+  ) => ScriptNodeHandle;
+  animateSquashBounce: (opts?: {
+    height?: number;
+    startTime?: number;
+    duration?: number;
+    bounces?: number;
+    damping?: number;
+    squash?: number;
+    anticipation?: number;
+  }) => ScriptNodeHandle;
+  animateWave: (opts?: {
+    axis?: 'x' | 'y' | 'z';
+    amp?: number;
+    freq?: number;
+    phase?: number;
+    startTime?: number;
+    duration?: number;
+    samples?: number;
+  }) => ScriptNodeHandle;
+  heightAt?: (x: number, z: number) => number;
   setSmoothPath: (enabled: boolean) => ScriptNodeHandle;
   clearKeyframes: () => ScriptNodeHandle;
   meshOp: (op: MeshOperationId, opts?: ScriptMeshOpOptions) => ScriptNodeHandle;
@@ -974,17 +1048,282 @@ print('Total objek di scene:', kx.list().length);
 print('Daftar aset tersedia:', kx.assets().slice(0, 8).join(', '), '...');
 `,
   },
+  {
+    id: 'procedural_terrain_biome',
+    name: 'Bioma Pegunungan & Hutan Prosedural',
+    description: 'Terrain Ridged FBM + danau water PBR + scatter pohon L-System & kristal di lereng bukit',
+    code: `// Bioma Pegunungan, Danau & Hutan L-System Prosedural
+kx.clear();
+kx.setEnvironment('daylight_world');
+kx.setDuration(8);
+
+// 1. Medan Ridged FBM dengan pewarnaan elevasi otomatis
+const terrain = kx.addTerrain({
+  name: 'Pegunungan_Utama',
+  sizeX: 22,
+  sizeZ: 22,
+  segmentsX: 56,
+  segmentsZ: 56,
+  height: 4.2,
+  frequency: 0.16,
+  noiseType: 'ridged',
+  islandFalloff: 0.45,
+  seed: 2025,
+  colorLow: '#2d5a3c',
+  colorMid: '#64748b',
+  colorHigh: '#f8fafc',
+  roughness: 0.88,
+});
+
+// 2. Permukaan danau reflektif dengan tekstur riak air
+kx.add('plane_2d', {
+  name: 'Danau_Kaca',
+  position: [0, 0.42, 0],
+  scale: [12.5, 1, 12.5],
+  materialPreset: 'water',
+  uvRepeatX: 4,
+  uvRepeatY: 4,
+});
+
+// 3. Sebar 14 pohon L-System prosedural hanya di lereng landai di atas permukaan air
+const trees = kx.scatterOn(
+  terrain,
+  14,
+  (i, pos, _n, rng) => {
+    const t = kx.addTree({
+      name: \`Pohon_LSystem_\${i + 1}\`,
+      seed: 100 + i * 37,
+      height: 1.8 + rng() * 1.4,
+      branches: 3,
+      depth: 3,
+      leafColor: i % 3 === 0 ? '#15803d' : '#22c55e',
+    });
+    return t;
+  },
+  { seed: 777, minSlopeY: 0.78, margin: 1.5, alignNormal: false }
+);
+
+// 4. Stagger goyang angin halus tiap pohon
+kx.stagger(trees, 0.15, (tree, i) => {
+  tree.animateWave({ axis: 'z', amp: 0.04, freq: 1.2, phase: i * 0.7, duration: 8 });
+});
+
+// 5. Sebar 6 gugus kristal di dekat puncak
+kx.scatterOn(
+  terrain,
+  6,
+  (i) =>
+    kx.addCrystal({
+      name: \`Kristal_\${i + 1}\`,
+      clusters: 3,
+      height: 0.85,
+      color: '#38bdf8',
+      emissive: '#0284c7',
+      emissiveIntensity: 0.55,
+      roughness: 0.15,
+    }),
+  { seed: 999, alignNormal: true, margin: 3 }
+);
+
+const cam = kx.addCamera({
+  name: 'Kamera_Bioma',
+  position: [13, 8.5, 14],
+  cameraTarget: [0, 1.8, 0],
+  cameraFov: 44,
+});
+cam.keyframe(0, { position: [13, 8.5, 14], cameraTarget: [0, 1.8, 0] });
+cam.keyframe(8, { position: [-10, 7.2, 15], cameraTarget: [0, 2.0, 0], easing: 'easeInOut' });
+kx.setCameraMode('director');
+kx.play();
+print('Bioma prosedural selesai dibuat dengan', kx.list().length, 'objek.');
+`,
+  },
+  {
+    id: 'procedural_gear_helix',
+    name: 'Mekanik Gear Train & Menara Helix',
+    description: 'Roda gigi bertaut rasio presisi, menara double-helix, dan pola array phyllotaxis',
+    code: `// Mekanik Roda Gigi & Patung Kinetik Prosedural
+kx.clear();
+kx.setEnvironment('studio_dark');
+kx.setDuration(6);
+
+// Alas plinth hex cyber
+kx.add('cylinder', {
+  name: 'Alas_Mekanik',
+  position: [0, 0.15, 0],
+  size: [6.8, 0.3, 6.8],
+  materialPreset: 'hex_cyber',
+  uvRepeatX: 3,
+  uvRepeatY: 3,
+});
+
+// Gear 1 (18 gigi, krom)
+const g1 = kx.addGear({
+  name: 'Gear_Utama',
+  teeth: 18,
+  outerRadius: 1.2,
+  innerRadius: 0.96,
+  thickness: 0.28,
+  position: [-1.02, 1.55, 0],
+  materialPreset: 'chrome',
+});
+g1.keyframe(0, { rotation: [0, 0, 0], easing: 'linear' });
+g1.keyframe(6, { rotation: [0, 0, Math.PI * 2], easing: 'linear' });
+
+// Gear 2 (12 gigi, emas — rasio putar -1.5x berlawanan arah!)
+const g2 = kx.addGear({
+  name: 'Gear_Penggerak',
+  teeth: 12,
+  outerRadius: 0.84,
+  innerRadius: 0.64,
+  thickness: 0.28,
+  position: [0.82, 1.55, 0],
+  rotation: [0, 0, Math.PI / 12],
+  materialPreset: 'gold',
+});
+g2.keyframe(0, { rotation: [0, 0, Math.PI / 12], easing: 'linear' });
+g2.keyframe(6, { rotation: [0, 0, Math.PI / 12 - Math.PI * 3], easing: 'linear' });
+
+// Double Helix di tengah belakang
+const helix = kx.addHelix({
+  name: 'Double_Helix',
+  radius: 0.72,
+  height: 3.8,
+  turns: 3.5,
+  tubeRadius: 0.08,
+  doubleHelix: true,
+  taperTop: 0.65,
+  position: [0, 0.3, -2.0],
+  color: '#38bdf8',
+  emissive: '#0284c7',
+  emissiveIntensity: 0.45,
+});
+helix.keyframe(0, { rotation: [0, 0, 0], easing: 'linear' });
+helix.keyframe(6, { rotation: [0, Math.PI * 2, 0], easing: 'linear' });
+
+// Pola Fibonacci Phyllotaxis di sekeliling alas
+const nodeUnit = kx.addCrystal({
+  name: 'Pilar_Phyllo',
+  radius: 0.14,
+  height: 0.6,
+  sides: 6,
+  color: '#fbbf24',
+  metalness: 0.85,
+  roughness: 0.2,
+});
+kx.addArray(nodeUnit, {
+  mode: 'phyllotaxis',
+  count: 14,
+  spacing: 0.55,
+  heightStep: 0.04,
+  alignToCenter: true,
+});
+nodeUnit.remove();
+
+kx.addCamera({
+  name: 'Kamera_Mekanik',
+  position: [4.2, 3.2, 6.2],
+  cameraTarget: [0, 1.5, -0.5],
+  cameraFov: 42,
+});
+kx.setCameraMode('director');
+kx.play();
+`,
+  },
+  {
+    id: 'disney_12_principles_bounce',
+    name: 'Animasi 12 Prinsip (Squash & Follow-Through)',
+    description: 'Lompatan bola ber-volume konstan (anticipation, squash-stretch) + stagger wave pilar',
+    code: `// Demo 12 Prinsip Animasi: Anticipation, Squash & Stretch, Follow-Through & Arcs
+kx.clear();
+kx.useStandardUnits();
+kx.setEnvironment('studio_light');
+kx.setDuration(4);
+
+// Panggung bersih
+kx.add('box', {
+  name: 'Panggung',
+  position: [0, -0.05, 0],
+  scale: [12, 0.1, 8],
+  materialPreset: 'terrazzo',
+  uvRepeatX: 3,
+  uvRepeatY: 2,
+});
+
+// Karakter bola utama dengan pivot dasar agar squash menekan tepat di lantai Y=0
+const hero = kx.add('sphere', {
+  name: 'Karakter_Bola',
+  position: [0, 0, 0],
+  scale: [0.85, 0.85, 0.85],
+  pivotAnchor: 'bottom',
+  color: '#f59e0b',
+  roughness: 0.18,
+  clearcoat: 0.9,
+});
+hero.animateSquashBounce({
+  height: 2.4,
+  startTime: 0.2,
+  duration: 3.0,
+  bounces: 3,
+  damping: 0.58,
+  squash: 0.32,
+  anticipation: 0.25,
+});
+
+// Secondary Action / Stagger Follow-Through pada pilar belakang
+const pillars = [];
+for (let i = 0; i < 7; i++) {
+  const x = (i - 3) * 1.1;
+  const p = kx.add('capsule', {
+    name: \`Pilar_\${i + 1}\`,
+    position: [x, 0.55, -2.4],
+    scale: [0.35, 1.1, 0.35],
+    color: '#0ea5e9',
+    roughness: 0.28,
+  });
+  pillars.push(p);
+}
+kx.stagger(pillars, 0.12, (p, _i, t0) => {
+  p.animateSpring('scale', [0.35, 1.65, 0.35], {
+    from: [0.35, 1.1, 0.35],
+    startTime: t0 + 0.3,
+    duration: 1.5,
+    frequency: 3.6,
+    damping: 0.38,
+  });
+});
+
+kx.addSfx('pop', 0.45, 0.7);
+kx.addSfx('pop', 1.45, 0.55);
+kx.addSfx('ding', 2.2, 0.45);
+
+kx.addCamera({
+  name: 'Kamera_Animasi',
+  position: [3.2, 2.2, 6.2],
+  cameraTarget: [0, 1.1, -0.5],
+  cameraFov: 40,
+});
+kx.setCameraMode('director');
+kx.play();
+`,
+  },
 ];
 
 export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'kx.clear()', desc: 'Hapus semua objek di scene aktif' },
-  { sig: "kx.add('box', { name, position, rotation, size: [w,h,d], scale, color, texturePreset, materialPreset, ... })", desc: 'Tambah aset bawaan (pakai size dalam meter eksak agar tidak terpengaruh ukuran dasar primitif)' },
+  { sig: "kx.add('box', { name, position, rotation, size: [w,h,d], scale, color, texturePreset, bumpScale, uvRepeatX/Y, materialPreset, ... })", desc: 'Tambah aset bawaan dengan PBR, bump map & UV tiling presisi' },
+  { sig: 'kx.rng(seed) / kx.noise2D(x,y,seed) / kx.noise3D(x,y,z,seed) / kx.fbm(x,y,opts) / kx.voronoi(x,y,opts)', desc: 'PRNG deterministik & fungsi noise prosedural (FBM, Voronoi F1/F2/edge)' },
+  { sig: "kx.addTerrain({ sizeX, sizeZ, height, frequency, noiseType:'fbm'|'ridged'|'voronoi', terraceSteps, islandFalloff, seed })", desc: 'Buat medan 3D prosedural dengan vertex gradient & metode .heightAt(x, z)' },
+  { sig: 'kx.addGear(opts) / kx.addHelix(opts) / kx.addArch(opts) / kx.addCrystal(opts) / kx.addTree(opts)', desc: 'Generator 3D prosedural: roda gigi, helix/DNA, lengkungan, kristal, & pohon L-System' },
+  { sig: 'kx.addSweep(profile2D, path3D, { twistDeg, taperStart, taperEnd, steps, closedCaps })', desc: 'Sapukan profil 2D sepanjang kurva 3D (parallel-transport bebas puntir liar)' },
+  { sig: "kx.addArray(obj, { mode:'radial'|'linear'|'grid'|'spiral'|'phyllotaxis', count, radius, spacing, cols, heightStep, jitter })", desc: 'Gandakan objek dalam pola prosedural radial, grid, spiral, atau Fibonacci' },
+  { sig: 'kx.scatterOn(surfaceObj, count, builderOrAssetKey, { seed, alignNormal, minScale, maxScale, minSlopeY, margin })', desc: 'Sebar objek tepat di puncak permukaan/terrain tanpa melayang atau miring berlebih' },
   { sig: 'kx.addCustomMesh(THREE.BufferGeometry, opts?)', desc: 'Buat objek dari geometri Three.js prosedural (dengan validasi & perbaikan topologi otomatis)' },
   { sig: 'kx.addLoft(profiles, opts?)', desc: 'Bangun mesh organik mulus dari 2+ penampang profil ([{ y, rx, rz, offsetX, offsetZ }] atau loop titik 3D)' },
   { sig: 'kx.addParametricSurface((u,v)=>[x,y,z], segU?, segV?, opts?)', desc: 'Bangun mesh permukaan matematis parametrik f(u,v)->[x,y,z] lengkap dengan UV & normal' },
   { sig: "kx.addSketch('extrude3d'|'lathe3d'|'tube3d'|'shape2d', [{x,y}], opts?)", desc: 'Buat mesh dari profil sketsa 2D ke 3D' },
   { sig: "kx.addPolyPen([[x,y,z], ...], 'tube'|'wall'|'polygon'|'lathe', param?, opts?)", desc: 'Bangun mesh langsung dari titik garis 3D' },
-  { sig: "kx.addGeometryNodes('twisted_pillar'|'radial_crystal_crown'|'organic_asteroid'|'wave_ribbon_shell'|cfg, opts?)", desc: 'Buat objek prosedural via Geometry Nodes' },
+  { sig: "kx.addGeometryNodes('procedural_terrain'|'precision_gear'|'phyllotaxis_tower'|'voronoi_crystal'|..., opts?)", desc: 'Buat objek prosedural via Geometry Nodes (13 shape + 10 preset)' },
   { sig: 'kx.addCamera({ position, cameraTarget, cameraFov })', desc: 'Tambah Kamera Dinamis (director_camera)' },
   { sig: "kx.addLight('point_light', { position, lightColor, lightIntensity })", desc: 'Tambah lampu studio (point/spot/directional/area)' },
   { sig: 'kx.addCallout(title, subtitle?, opts?)', desc: 'Tambah Label Callout 3D billboard' },
@@ -997,12 +1336,12 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'obj.placeOnFloor(y?) / obj.placeOnTopOf(target, gap?) / obj.placeOnSurface(target, x?, z?, gap?) / obj.placeNextTo(target, side?, gap?) / obj.alignWith(target, axis?, mode?)', desc: 'Tempelkan posisi objek presisi berdasar bounding box 3D & raycast permukaan' },
   { sig: 'kx.resolveOverlaps({ minGap?, maxIterations? }) / kx.checkSpatialIssues()', desc: 'Pisahkan otomatis objek root yang saling tembus (Box3) & cek anomali posisi/engsel' },
   { sig: 'obj.getWorldBounds() / obj.getWorldPosition()', desc: 'Baca koordinat dunia & ukuran Box3 aktual objek' },
-  { sig: "obj.setMaterial({ ... }) / obj.applyMaterialPreset('chrome'|'gold'|'glass'|'carbon'|'wood'|'neon')", desc: 'Atur shader PBR, tekstur prosedural, atau preset cepat' },
+  { sig: "obj.setMaterial({ ... }) / obj.applyMaterialPreset('chrome'|'gold'|'glass'|'carbon'|'wood'|'neon'|'water'|'brick'|'circuit'|...)", desc: 'Atur shader PBR, 17 tekstur + bump prosedural, UV repeat/rotasi, atau 15 preset cepat' },
   { sig: "obj.meshOp('extrude_face'|'inset_face'|'poke_face'|'bevel'|'solidify'|'twist'|..., opts?)", desc: 'Operasi pemodelan Edit Mesh & Modifier langsung via script' },
   { sig: "obj.sculpt('inflate'|'carve'|'flatten'|'smooth', [x,y,z], { radius, strength, mirrorX })", desc: 'Pahat permukaan mesh secara terprogram' },
   { sig: "obj.projectUv('box'|'planar_xy'|'planar_xz'|'cylindrical'|'spherical') / obj.packUv() / obj.fitUv()", desc: 'Unwrap, rapikan pulau UV & fit ke area 0..1' },
   { sig: "obj.paintFill('#hex') / obj.paintStroke(u0,v0,u1,v1, { color, radius, mode }) / obj.paintReset()", desc: 'Lukis langsung ke tekstur UV objek' },
-  { sig: 'obj.applyGeometryNodes(cfgOrPreset)', desc: 'Terapkan graph Geometry Nodes ke mesh objek ini' },
+  { sig: 'obj.applyGeometryNodes(cfgOrPreset)', desc: 'Terapkan graph Geometry Nodes non-destruktif ke mesh objek ini' },
   { sig: 'obj.setLookAt(targetOrNull) / obj.shiftPivot("top"|"bottom"|"center"|"left"|"right"|"front"|"back"|[x,y,z]) / obj.setJointLimits({ min, max })', desc: 'Arahkan (+Z) menatap target, pindah engsel/pivot, & batasi sudut rotasi sendi' },
   { sig: "obj.connectTo(target, myAnchor?, targetAnchor?, gap?, offset?)", desc: 'Tempelkan sisi/titik jangkar (top/bottom/front/back/left/right) objek ini ke objek lain tanpa celah' },
   { sig: "obj.addSocket(name, localPos, localRot?) / obj.attachToSocket(target, socket, offset?, rot?) / obj.attachToHand(human, 'right'|'left', offset?, rot?)", desc: 'Buat socket kustom & tempelkan anak ke socket objek manapun (top/bottom/front/handR/nama sub-part)' },
@@ -1012,6 +1351,7 @@ export const SCRIPT_API_DOCS: Array<{ sig: string; desc: string }> = [
   { sig: 'kx.useStandardUnits(true?)', desc: 'Aktifkan mode primitif standar Three.js (1×1×1 m, origin tengah kecuali pivotAnchor diisi)' },
   { sig: 'kx.attachHinge(part, parent, side, { axis?, minDeg?, maxDeg?, gap? }) / kx.autoHeal()', desc: 'Pasang engsel 1 baris (tempel + pivot + batas sudut), dan perbaiki otomatis posisi/arah/celah scene' },
   { sig: "obj.keyframe(t, { position, deltaPosition, rotation, deltaRotation, scale, ... }) / obj.moveBy(t, [dx,dy,dz], opts?)", desc: 'Sisipkan keyframe transform/delta relatif, material & kurva Cubic-Bezier' },
+  { sig: "obj.animateSquashBounce(opts) / obj.animateSpring(prop, to, opts) / obj.animateFollowPath(pts, opts) / obj.animateWave(opts) / kx.stagger(list, step, fn)", desc: 'Animasi 12-prinsip prosedural: squash-and-stretch volume konstan, pegas overshooting, jalur + banking, gelombang & stagger' },
   { sig: "obj.applyMotionPreset(...) / obj.animateSwing(axis, minDeg, maxDeg, opts?) / obj.animateRoll(axis, dist, radius?)", desc: 'Generate keyframe preset gerak, ayunan derajat, & putaran roda sesuai jarak tempuh' },
   { sig: 'kx.get(idOrName) / kx.list() / kx.selected() / kx.remove(target) / kx.removeAll(name)', desc: 'Cari, pilih, dan hapus objek di scene' },
   { sig: "kx.setEnvironment(preset) / kx.setLighting({ keyIntensity, fogEnabled, shadowsEnabled, ... })", desc: 'Atur atmosfer langit & pencahayaan studio detail' },
@@ -1056,6 +1396,7 @@ export function executeStudioScript(
     scale: [...n.scale] as Vec3Tuple,
     material: { ...n.material },
     keyframes: n.keyframes.map((k) => ({ ...k })),
+    ...(n.geometryNodesConfig ? { geometryNodesConfig: { ...n.geometryNodesConfig } } : {}),
   }));
   let workingSelected: string[] = [...host.selectedIds];
   let currentDuration = Math.max(1, Number(host.duration) || 8);
@@ -1503,6 +1844,77 @@ export function executeStudioScript(
           const newParentWorld = newParentObj ? newParentObj.matrixWorld.clone() : new THREE.Matrix4();
           const remapped = remapNodeForParentChange(node, oldParentWorld, newParentWorld);
           node.keyframes = remapped.keyframes;
+        }
+        return handle;
+      },
+      add(...items) {
+        const attachThreeObject = (threeObj: THREE.Object3D, parentId: string): ScriptNodeHandle | null => {
+          const asMesh = threeObj as THREE.Mesh;
+          if (asMesh.isMesh && asMesh.geometry) {
+            const rawMat = Array.isArray(asMesh.material) ? asMesh.material[0] : asMesh.material;
+            const stdMat = rawMat as THREE.MeshStandardMaterial | undefined;
+            const matOpts: Partial<ScriptAddOptions> = {};
+            if (stdMat) {
+              if (stdMat.color?.isColor) matOpts.color = `#${stdMat.color.getHexString()}`;
+              if (typeof stdMat.roughness === 'number') matOpts.roughness = stdMat.roughness;
+              if (typeof stdMat.metalness === 'number') matOpts.metalness = stdMat.metalness;
+              if (stdMat.emissive?.isColor && stdMat.emissiveIntensity > 0) {
+                matOpts.emissive = `#${stdMat.emissive.getHexString()}`;
+                matOpts.emissiveIntensity = stdMat.emissiveIntensity;
+              }
+              if (typeof stdMat.opacity === 'number' && stdMat.opacity < 1) matOpts.opacity = stdMat.opacity;
+              if (typeof stdMat.flatShading === 'boolean') matOpts.flatShading = stdMat.flatShading;
+              if (stdMat.side === THREE.DoubleSide) matOpts.doubleSided = true;
+              if (typeof stdMat.wireframe === 'boolean') matOpts.wireframe = stdMat.wireframe;
+            }
+            return addCustomMesh(asMesh.geometry.clone(), {
+              name: asMesh.name || 'Child_Mesh',
+              parent: parentId,
+              position: [asMesh.position.x, asMesh.position.y, asMesh.position.z],
+              rotation: [asMesh.rotation.x, asMesh.rotation.y, asMesh.rotation.z],
+              scale: [asMesh.scale.x, asMesh.scale.y, asMesh.scale.z],
+              visible: asMesh.visible,
+              ...matOpts,
+            });
+          }
+          const grp = createGroup(threeObj.name || 'SubGroup', [], {
+            pivot: [threeObj.position.x, threeObj.position.y, threeObj.position.z],
+          });
+          grp.setRotation(threeObj.rotation.x, threeObj.rotation.y, threeObj.rotation.z);
+          grp.setScale(threeObj.scale.x, threeObj.scale.y, threeObj.scale.z);
+          grp.setVisible(threeObj.visible);
+          grp.setParent(parentId, false);
+          for (const ch of threeObj.children) {
+            attachThreeObject(ch, grp.id);
+          }
+          return grp;
+        };
+
+        if (items.length >= 1 && typeof items[0] === 'string' && !findNode(items[0])) {
+          const second = items[1];
+          const childOpts =
+            second &&
+            typeof second === 'object' &&
+            !('id' in second) &&
+            !('isObject3D' in second && Boolean((second as { isObject3D?: unknown }).isObject3D))
+              ? (second as ScriptAddOptions)
+              : {};
+          return addAsset(items[0], { ...childOpts, parent: id });
+        }
+
+        for (const item of items) {
+          if (!item) continue;
+          if (typeof item === 'object' && 'id' in item && 'setParent' in item) {
+            const h = item as ScriptNodeHandle;
+            if (typeof h.setParent === 'function' && h.id !== id) {
+              h.setParent(id, false);
+            }
+          } else if (typeof item === 'string') {
+            const found = findNode(item);
+            if (found && found.id !== id) makeHandle(found.id).setParent(id, false);
+          } else if (typeof item === 'object' && (item as THREE.Object3D).isObject3D) {
+            attachThreeObject(item as THREE.Object3D, id);
+          }
         }
         return handle;
       },
@@ -2330,6 +2742,287 @@ export function executeStudioScript(
         if (kfs.length > 0) node.keyframes = kfs;
         return handle;
       },
+      animateFollowPath(
+        points3D,
+        opts: {
+          startTime?: number;
+          endTime?: number;
+          duration?: number;
+          steps?: number;
+          alignYaw?: boolean;
+          forwardAxis?: ForwardAxisId;
+          alignForward?: ForwardAxisId;
+          bankFactor?: number;
+          bankAmount?: number;
+          easing?: EasingType;
+        } = {}
+      ) {
+        const node = workingNodes.find((n) => n.id === id);
+        if (!node || !Array.isArray(points3D) || points3D.length < 2) return handle;
+        const pts = points3D.map((p) => {
+          const v = toVec3(p, [0, 0, 0]);
+          return new THREE.Vector3(v[0], v[1], v[2]);
+        });
+        const curve = new THREE.CatmullRomCurve3(pts, false);
+        const startT = Math.max(0, opts.startTime ?? 0);
+        const dur = Math.max(
+          0.4,
+          opts.duration ??
+            (opts.endTime !== undefined ? opts.endTime - startT : Math.max(1, currentDuration - startT))
+        );
+        const steps = Math.max(3, Math.min(24, Math.round(opts.steps ?? Math.max(6, pts.length * 2))));
+        const alignYaw = opts.alignYaw !== false;
+        const forwardAxis: ForwardAxisId = opts.forwardAxis ?? opts.alignForward ?? '+z';
+        const rawBank = opts.bankFactor ?? opts.bankAmount;
+        const bankFactor = typeof rawBank === 'number' && Number.isFinite(rawBank) ? rawBank : 0.25;
+        const easing: EasingType = opts.easing ?? 'linear';
+        node.smoothPath = true;
+
+        let prevYaw = node.rotation[1];
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const t = Number((startT + u * dur).toFixed(3));
+          const posV = curve.getPointAt(u);
+          const tanV = curve.getTangentAt(u);
+          let rot: Vec3Tuple = [...node.rotation];
+          if (alignYaw && Math.hypot(tanV.x, tanV.z) > 0.02) {
+            const rawYaw = computePathFacingYaw(tanV.x, tanV.z, forwardAxis);
+            const yaw = Number((i === 0 ? wrapAngleNear(rawYaw, 0) : wrapAngleNear(rawYaw, prevYaw)).toFixed(4));
+            let roll = 0;
+            if (Math.abs(bankFactor) > 0.001 && i > 0 && i < steps) {
+              const prevTan = curve.getTangentAt(Math.max(0, u - 0.08));
+              const crossY = prevTan.x * tanV.z - prevTan.z * tanV.x;
+              roll = Math.max(-0.55, Math.min(0.55, crossY * bankFactor * 4));
+            }
+            prevYaw = yaw;
+            rot = [rot[0], yaw, Number(roll.toFixed(4))];
+          }
+          handle.keyframe(t, {
+            position: [Number(posV.x.toFixed(3)), Number(posV.y.toFixed(3)), Number(posV.z.toFixed(3))],
+            rotation: rot,
+            easing: i === 0 ? 'easeOut' : i === steps ? 'easeIn' : easing,
+          });
+        }
+        return handle;
+      },
+      animateSpring(
+        prop,
+        toVal,
+        opts: {
+          from?: Vec3Tuple;
+          fromValue?: Vec3Tuple;
+          startTime?: number;
+          endTime?: number;
+          duration?: number;
+          frequency?: number;
+          oscillations?: number;
+          damping?: number;
+          overshoot?: number;
+          samples?: number;
+        } = {}
+      ) {
+        const node = workingNodes.find((n) => n.id === id);
+        if (!node) return handle;
+        const toV = toVec3(toVal, prop === 'scale' ? [1, 1, 1] : [0, 0, 0]);
+        const fromSource = opts.from ?? opts.fromValue;
+        const fromV = fromSource
+          ? toVec3(fromSource, toV)
+          : ([...node[prop]] as Vec3Tuple);
+        const startT = Math.max(0, opts.startTime ?? 0);
+        const dur = Math.max(
+          0.3,
+          opts.duration ?? (opts.endTime !== undefined ? opts.endTime - startT : 1.4)
+        );
+        const freq =
+          opts.frequency ??
+          (typeof opts.oscillations === 'number' && opts.oscillations > 0
+            ? (opts.oscillations / Math.max(0.4, dur)) * 1.8
+            : 3.2);
+        const omega = freq * Math.PI * 2;
+        const damping = Math.max(0.15, Math.min(2.5, opts.damping ?? 0.45));
+        const samples = Math.max(5, Math.min(18, Math.round(opts.samples ?? 9)));
+
+        for (let i = 0; i <= samples; i++) {
+          const u = i / samples;
+          const t = Number((startT + u * dur).toFixed(3));
+          const env = i === samples ? 0 : Math.exp(-damping * u * 6) * Math.cos(omega * u * 0.45);
+          const v: Vec3Tuple = [
+            Number((toV[0] + (fromV[0] - toV[0]) * env).toFixed(4)),
+            Number((toV[1] + (fromV[1] - toV[1]) * env).toFixed(4)),
+            Number((toV[2] + (fromV[2] - toV[2]) * env).toFixed(4)),
+          ];
+          handle.keyframe(t, { [prop]: v, easing: 'easeInOut' });
+        }
+        return handle;
+      },
+      animateSquashBounce(
+        opts: {
+          height?: number;
+          startTime?: number;
+          endTime?: number;
+          duration?: number;
+          bounces?: number;
+          damping?: number;
+          squash?: number;
+          anticipation?: number;
+          basePos?: Vec3Tuple;
+        } = {}
+      ) {
+        const node = workingNodes.find((n) => n.id === id);
+        if (!node) return handle;
+        const basePos: Vec3Tuple = opts.basePos ? toVec3(opts.basePos, node.position) : [...node.position];
+        const baseScale: Vec3Tuple = [...node.scale];
+        const startT = Math.max(0, opts.startTime ?? 0);
+        const dur = Math.max(
+          0.6,
+          opts.duration ??
+            (opts.endTime !== undefined ? opts.endTime - startT : Math.max(1.2, currentDuration - startT))
+        );
+        const bounces = Math.max(1, Math.min(6, Math.round(opts.bounces ?? 3)));
+        const damping = Math.max(0.25, Math.min(0.85, opts.damping ?? 0.56));
+        const squashAmt = Math.max(0.05, Math.min(0.45, opts.squash ?? 0.28));
+        const anticDur = Math.max(0, Math.min(0.5, opts.anticipation ?? 0.22));
+        const height0 = Math.max(0.2, Number(opts.height) || 2.0);
+
+        const volScale = (syMult: number): Vec3Tuple => {
+          const clampedY = Math.max(0.45, Math.min(1.65, syMult));
+          const xzMult = 1 / Math.sqrt(clampedY);
+          return [
+            Number((baseScale[0] * xzMult).toFixed(4)),
+            Number((baseScale[1] * clampedY).toFixed(4)),
+            Number((baseScale[2] * xzMult).toFixed(4)),
+          ];
+        };
+
+        let cursorT = startT;
+        handle.keyframe(cursorT, { position: basePos, scale: baseScale, easing: 'easeInOut' });
+        if (anticDur > 0.05) {
+          cursorT += anticDur;
+          handle.keyframe(Number(cursorT.toFixed(3)), {
+            position: basePos,
+            scale: volScale(1 - squashAmt),
+            easing: 'easeOut',
+          });
+        }
+
+        const activeDur = Math.max(0.4, dur - anticDur);
+        let totalWeight = 0;
+        const weights: number[] = [];
+        for (let b = 0; b < bounces; b++) {
+          const w = Math.pow(damping, b * 0.65);
+          weights.push(w);
+          totalWeight += w;
+        }
+
+        for (let b = 0; b < bounces; b++) {
+          const segDur = (activeDur * weights[b]) / totalWeight;
+          const h = height0 * Math.pow(damping, b);
+          const impactSquash = Math.max(0.04, squashAmt * Math.pow(damping, b * 0.8));
+
+          const tLaunch = cursorT + segDur * 0.08;
+          const tApex = cursorT + segDur * 0.5;
+          const tLand = cursorT + segDur * 0.92;
+          const tImpact = cursorT + segDur;
+
+          handle.keyframe(Number(tLaunch.toFixed(3)), {
+            position: [basePos[0], Number((basePos[1] + h * 0.22).toFixed(3)), basePos[2]],
+            scale: volScale(1 + impactSquash * 0.85),
+            easing: 'easeOut',
+          });
+          handle.keyframe(Number(tApex.toFixed(3)), {
+            position: [basePos[0], Number((basePos[1] + h).toFixed(3)), basePos[2]],
+            scale: volScale(1 + impactSquash * 0.15),
+            easing: 'easeInOut',
+          });
+          handle.keyframe(Number(tLand.toFixed(3)), {
+            position: [basePos[0], Number((basePos[1] + h * 0.12).toFixed(3)), basePos[2]],
+            scale: volScale(1 + impactSquash * 0.7),
+            easing: 'easeIn',
+          });
+          handle.keyframe(Number(tImpact.toFixed(3)), {
+            position: basePos,
+            scale: volScale(1 - impactSquash),
+            easing: 'easeOut',
+          });
+          cursorT = tImpact;
+        }
+
+        handle.keyframe(Number((cursorT + 0.14).toFixed(3)), {
+          position: basePos,
+          scale: baseScale,
+          easing: 'easeOut',
+        });
+        return handle;
+      },
+      animateWave(
+        opts: {
+          axis?: 'x' | 'y' | 'z';
+          amp?: number;
+          freq?: number;
+          cycles?: number;
+          phase?: number;
+          startTime?: number;
+          endTime?: number;
+          duration?: number;
+          samples?: number;
+        } = {}
+      ) {
+        const node = workingNodes.find((n) => n.id === id);
+        if (!node) return handle;
+        const axisIdx = opts.axis === 'x' ? 0 : opts.axis === 'z' ? 2 : 1;
+        const amp = Number.isFinite(opts.amp) ? opts.amp! : 0.22;
+        const startT = Math.max(0, opts.startTime ?? 0);
+        const dur = Math.max(
+          0.5,
+          opts.duration ??
+            (opts.endTime !== undefined ? opts.endTime - startT : Math.max(1, currentDuration - startT))
+        );
+        const freq = Math.max(
+          0.1,
+          Number(opts.freq) || (opts.cycles ? Number(opts.cycles) / Math.max(0.4, dur) : 1.0)
+        );
+        const phase = Number(opts.phase) || 0;
+        const samples = Math.max(4, Math.min(20, Math.round(opts.samples ?? Math.max(6, Math.round(dur * freq * 3)))));
+        const basePos: Vec3Tuple = [...node.position];
+        const baseRot: Vec3Tuple = [...node.rotation];
+        const useRot = opts.axis === 'z' || opts.axis === 'x';
+
+        for (let i = 0; i <= samples; i++) {
+          const u = i / samples;
+          const t = Number((startT + u * dur).toFixed(3));
+          const wave = Math.sin(u * freq * Math.PI * 2 + phase) * amp;
+          if (useRot) {
+            const rot: Vec3Tuple = [...baseRot];
+            rot[axisIdx] = Number((baseRot[axisIdx] + wave).toFixed(4));
+            handle.keyframe(t, { rotation: rot, easing: 'easeInOut' });
+          } else {
+            const pos: Vec3Tuple = [...basePos];
+            pos[1] = Number((basePos[1] + wave).toFixed(4));
+            handle.keyframe(t, { position: pos, easing: 'easeInOut' });
+          }
+        }
+        return handle;
+      },
+      heightAt(x, z) {
+        const obj = host.getObject(id);
+        const sampler = obj?.userData?.__proceduralTerrainSampler as
+          | ((lx: number, lz: number) => number)
+          | undefined;
+        if (obj && sampler) {
+          obj.updateWorldMatrix(true, false);
+          const inv = obj.matrixWorld.clone().invert();
+          const pt = new THREE.Vector3(x, 0, z).applyMatrix4(inv);
+          const localH = sampler(pt.x, pt.z);
+          const worldPt = new THREE.Vector3(pt.x, localH, pt.z).applyMatrix4(obj.matrixWorld);
+          return Number(worldPt.y.toFixed(4));
+        }
+        if (obj) {
+          const rc = new THREE.Raycaster(new THREE.Vector3(x, 100, z), new THREE.Vector3(0, -1, 0));
+          const hits = rc.intersectObject(obj, true);
+          if (hits.length > 0) return Number(hits[0].point.y.toFixed(4));
+        }
+        return 0;
+      },
       setSmoothPath(enabled) {
         const node = workingNodes.find((n) => n.id === id);
         if (node) node.smoothPath = Boolean(enabled);
@@ -2426,6 +3119,11 @@ export function executeStudioScript(
         mesh.geometry.dispose();
         mesh.geometry = evaluated.geometry;
         node.hasCustomGeometry = true;
+        node.geometryNodesConfig = { ...resolved };
+        if (evaluated.hasVertexColor) {
+          node.material = { ...node.material, color: '#ffffff' };
+        }
+        applyMaterialConfigToObject(obj!, node.material, host.isSoftwareGl, host.maxAniso, true);
         host.setGeometryNodesConfig?.(resolved);
         return handle;
       },
@@ -2619,9 +3317,24 @@ export function executeStudioScript(
     return makeHandle(id);
   };
 
-  const addAsset = (rawAssetKey: string, opts: ScriptAddOptions = {}): ScriptNodeHandle => {
+  const addAsset = (rawAssetKey: string | THREE.Object3D, opts: ScriptAddOptions = {}): ScriptNodeHandle => {
     if (workingNodes.length >= MAX_SCRIPT_OBJECTS) {
       throw new Error(`Batas maksimum ${MAX_SCRIPT_OBJECTS} objek per scene tercapai.`);
+    }
+    if (rawAssetKey && typeof rawAssetKey === 'object' && (rawAssetKey as THREE.Object3D).isObject3D) {
+      const o3 = rawAssetKey as THREE.Object3D;
+      const m = o3 as THREE.Mesh;
+      if (m.isMesh && m.geometry) {
+        return addCustomMesh(m, opts);
+      }
+      const grp = createGroup(opts.name || o3.name || 'Group_Mesh', [], {
+        pivot: opts.position ?? [o3.position.x, o3.position.y, o3.position.z],
+      });
+      if (opts.rotation) grp.setRotation(opts.rotation[0], opts.rotation[1], opts.rotation[2]);
+      if (opts.scale) grp.setScale(opts.scale[0], opts.scale[1], opts.scale[2]);
+      if (opts.parent) grp.setParent(opts.parent, Boolean(opts.worldPosition && !opts.position), opts.parentSocket);
+      for (const ch of o3.children) grp.add(ch);
+      return grp;
     }
     const rawTrimmed = String(rawAssetKey || '').trim();
     if (rawTrimmed.startsWith('/models/') && rawTrimmed.toLowerCase().endsWith('.glb')) {
@@ -2737,6 +3450,12 @@ export function executeStudioScript(
       ...(opts.wireframe !== undefined ? { wireframe: opts.wireframe } : {}),
       ...(opts.flatShading !== undefined ? { flatShading: opts.flatShading } : {}),
       ...(opts.texturePreset !== undefined ? { texturePreset: opts.texturePreset } : {}),
+      ...(opts.uvRepeatX !== undefined ? { uvRepeatX: opts.uvRepeatX } : {}),
+      ...(opts.uvRepeatY !== undefined ? { uvRepeatY: opts.uvRepeatY } : {}),
+      ...(opts.uvOffsetX !== undefined ? { uvOffsetX: opts.uvOffsetX } : {}),
+      ...(opts.uvOffsetY !== undefined ? { uvOffsetY: opts.uvOffsetY } : {}),
+      ...(opts.uvRotationDeg !== undefined ? { uvRotationDeg: opts.uvRotationDeg } : {}),
+      ...(opts.bumpScale !== undefined ? { bumpScale: opts.bumpScale } : {}),
     };
 
     const hasMatOverride =
@@ -2752,7 +3471,13 @@ export function executeStudioScript(
       opts.doubleSided !== undefined ||
       opts.wireframe !== undefined ||
       opts.flatShading !== undefined ||
-      opts.texturePreset !== undefined;
+      opts.texturePreset !== undefined ||
+      opts.uvRepeatX !== undefined ||
+      opts.uvRepeatY !== undefined ||
+      opts.uvOffsetX !== undefined ||
+      opts.uvOffsetY !== undefined ||
+      opts.uvRotationDeg !== undefined ||
+      opts.bumpScale !== undefined;
 
     if (
       hasMatOverride &&
@@ -2967,6 +3692,7 @@ export function executeStudioScript(
         scale: [...orig.scale],
         material: { ...orig.material },
         keyframes: clonedKfs,
+        ...(orig.geometryNodesConfig ? { geometryNodesConfig: { ...orig.geometryNodesConfig } } : {}),
       };
 
       const origObj = host.getObject(orig.id);
@@ -3003,12 +3729,44 @@ export function executeStudioScript(
   };
 
   const addCustomMesh = (
-    geometry: THREE.BufferGeometry,
+    geometryInput: THREE.BufferGeometry | THREE.Object3D,
     opts: ScriptAddOptions = {}
   ): ScriptNodeHandle => {
     if (workingNodes.length >= MAX_SCRIPT_OBJECTS) {
       throw new Error(`Batas maksimum ${MAX_SCRIPT_OBJECTS} objek per scene tercapai.`);
     }
+    if (
+      geometryInput &&
+      typeof geometryInput === 'object' &&
+      (geometryInput as THREE.Object3D).isObject3D
+    ) {
+      const o3 = geometryInput as THREE.Object3D;
+      const asMesh = o3 as THREE.Mesh;
+      if (asMesh.isMesh && asMesh.geometry) {
+        const rawMat = Array.isArray(asMesh.material) ? asMesh.material[0] : asMesh.material;
+        const stdMat = rawMat as THREE.MeshStandardMaterial | undefined;
+        const mergedOpts: ScriptAddOptions = {
+          name: asMesh.name || 'Custom Mesh',
+          position: [asMesh.position.x, asMesh.position.y, asMesh.position.z],
+          rotation: [asMesh.rotation.x, asMesh.rotation.y, asMesh.rotation.z],
+          scale: [asMesh.scale.x, asMesh.scale.y, asMesh.scale.z],
+          ...(stdMat?.color?.isColor ? { color: `#${stdMat.color.getHexString()}` } : {}),
+          ...(typeof stdMat?.roughness === 'number' ? { roughness: stdMat.roughness } : {}),
+          ...(typeof stdMat?.metalness === 'number' ? { metalness: stdMat.metalness } : {}),
+          ...opts,
+        };
+        return addCustomMesh(asMesh.geometry.clone(), mergedOpts);
+      }
+      const grp = createGroup(opts.name || o3.name || 'Group_Mesh', [], {
+        pivot: opts.position ?? [o3.position.x, o3.position.y, o3.position.z],
+      });
+      if (opts.rotation) grp.setRotation(opts.rotation[0], opts.rotation[1], opts.rotation[2]);
+      if (opts.scale) grp.setScale(opts.scale[0], opts.scale[1], opts.scale[2]);
+      if (opts.parent) grp.setParent(opts.parent, Boolean(opts.worldPosition && !opts.position), opts.parentSocket);
+      for (const ch of o3.children) grp.add(ch);
+      return grp;
+    }
+    const geometry = geometryInput as THREE.BufferGeometry;
     if (!geometry || !(geometry instanceof THREE.BufferGeometry)) {
       throw new Error('addCustomMesh membutuhkan THREE.BufferGeometry yang valid.');
     }
@@ -3073,11 +3831,12 @@ export function executeStudioScript(
     }
     geometry.computeBoundingSphere();
 
+    const hasVertexColor = Boolean(geometry.attributes.color);
     const presetPatch = opts.materialPreset ? MATERIAL_PRESET_MAP[opts.materialPreset] : undefined;
     const matCfg: StudioMaterialConfig = {
       ...DEFAULT_MATERIAL_CONFIG,
       ...(presetPatch ?? {}),
-      color: opts.color ?? presetPatch?.color ?? '#38bdf8',
+      color: opts.color ?? presetPatch?.color ?? (hasVertexColor ? '#ffffff' : '#38bdf8'),
       roughness: opts.roughness ?? presetPatch?.roughness ?? 0.35,
       metalness: opts.metalness ?? presetPatch?.metalness ?? 0.2,
       emissive: opts.emissive ?? presetPatch?.emissive ?? '#000000',
@@ -3089,6 +3848,12 @@ export function executeStudioScript(
       wireframe: opts.wireframe ?? false,
       flatShading: opts.flatShading ?? false,
       texturePreset: opts.texturePreset ?? presetPatch?.texturePreset ?? 'none',
+      ...(opts.uvRepeatX !== undefined ? { uvRepeatX: opts.uvRepeatX } : {}),
+      ...(opts.uvRepeatY !== undefined ? { uvRepeatY: opts.uvRepeatY } : {}),
+      ...(opts.uvOffsetX !== undefined ? { uvOffsetX: opts.uvOffsetX } : {}),
+      ...(opts.uvOffsetY !== undefined ? { uvOffsetY: opts.uvOffsetY } : {}),
+      ...(opts.uvRotationDeg !== undefined ? { uvRotationDeg: opts.uvRotationDeg } : {}),
+      ...(opts.bumpScale !== undefined ? { bumpScale: opts.bumpScale } : {}),
     };
 
     const threeMat = new THREE.MeshPhysicalMaterial({
@@ -3099,6 +3864,7 @@ export function executeStudioScript(
       transmission: matCfg.transmission,
       wireframe: matCfg.wireframe,
       flatShading: matCfg.flatShading,
+      vertexColors: hasVertexColor,
       transparent: matCfg.opacity < 0.99 || matCfg.transmission > 0.02,
       opacity: matCfg.opacity,
       side: matCfg.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
@@ -3451,13 +4217,723 @@ export function executeStudioScript(
       const resolved = resolveGeometryNodesConfig(cfgOrPreset);
       const evaluated = evaluateGeometryNodesGraph(resolved);
       host.setGeometryNodesConfig?.(resolved);
-      return addCustomMesh(evaluated.geometry, {
+      const handle = addCustomMesh(evaluated.geometry, {
         name: opts.name || `GeoNodes_${resolved.baseShape}`,
-        color: opts.color ?? '#14b8a6',
+        color: opts.color ?? (evaluated.hasVertexColor ? '#ffffff' : '#14b8a6'),
         roughness: opts.roughness ?? 0.28,
         metalness: opts.metalness ?? 0.25,
         ...opts,
       });
+      const node = workingNodes.find((n) => n.id === handle.id);
+      if (node) node.geometryNodesConfig = { ...resolved };
+      return handle;
+    },
+    rng(seed = 1337) {
+      return createSeededRng(seed);
+    },
+    noise2D(x: number, y: number, seed = 1337) {
+      return noise2D(x, y, seed);
+    },
+    noise3D(x: number, y: number, z: number, seed = 1337) {
+      return noise3D(x, y, z, seed);
+    },
+    fbm(
+      x: number,
+      y: number,
+      octavesOrOpts: number | { octaves?: number; lacunarity?: number; gain?: number; seed?: number } = {},
+      lacunarity?: number,
+      gain?: number,
+      seed?: number
+    ) {
+      const opts =
+        typeof octavesOrOpts === 'number'
+          ? { octaves: octavesOrOpts, lacunarity, gain, seed }
+          : octavesOrOpts;
+      return fbm2D(x, y, opts);
+    },
+    voronoi(
+      x: number,
+      y: number,
+      seedOrOpts: number | { jitter?: number; seed?: number } = {},
+      jitter?: number
+    ) {
+      const opts =
+        typeof seedOrOpts === 'number'
+          ? { seed: seedOrOpts, jitter }
+          : seedOrOpts;
+      return voronoi2D(x, y, opts);
+    },
+    addTerrain(
+      opts: Omit<ScriptAddOptions & ProceduralTerrainOptions, 'islandFalloff'> & {
+          width?: number;
+          depth?: number;
+          segX?: number;
+          segZ?: number;
+          amplitude?: number;
+          ridge?: boolean;
+          terraced?: boolean | number;
+          islandFalloff?: number | boolean;
+        } = {}
+    ) {
+      const {
+        sizeX,
+        sizeZ,
+        width,
+        depth,
+        segmentsX,
+        segmentsZ,
+        segX,
+        segZ,
+        height,
+        amplitude,
+        frequency,
+        octaves,
+        seed,
+        noiseType,
+        ridge,
+        terraceSteps,
+        terraced,
+        islandFalloff,
+        vertexColors,
+        colorLow,
+        colorMid,
+        colorHigh,
+        ...baseOpts
+      } = opts;
+      const tOpts: ProceduralTerrainOptions = {
+        sizeX: sizeX ?? width,
+        sizeZ: sizeZ ?? depth,
+        segmentsX: segmentsX ?? segX,
+        segmentsZ: segmentsZ ?? segZ,
+        height: height ?? amplitude,
+        frequency,
+        octaves,
+        seed,
+        noiseType: noiseType ?? (ridge ? 'ridged' : undefined),
+        terraceSteps:
+          terraceSteps ??
+          (terraced === true ? 6 : typeof terraced === 'number' ? terraced : undefined),
+        islandFalloff:
+          typeof islandFalloff === 'boolean' ? (islandFalloff ? 0.65 : 0) : islandFalloff,
+        vertexColors,
+        colorLow,
+        colorMid,
+        colorHigh,
+      };
+      const geo = buildProceduralTerrainGeometry(tOpts);
+      const handle = addCustomMesh(geo, {
+        name: opts.name || 'Terrain_Prosedural',
+        color: opts.color ?? (vertexColors === false ? '#4d7c4f' : '#ffffff'),
+        roughness: opts.roughness ?? 0.9,
+        metalness: opts.metalness ?? 0.02,
+        ...baseOpts,
+      });
+      const obj = host.getObject(handle.id);
+      if (obj) {
+        obj.userData.__proceduralTerrainSampler = (lx: number, lz: number) =>
+          sampleTerrainHeight(lx, lz, tOpts);
+      }
+      return handle;
+    },
+    addGear(
+      opts: ScriptAddOptions &
+        ProceduralGearOptions & {
+          pitchRadius?: number;
+          moduleSize?: number;
+        } = {}
+    ) {
+      const {
+        teeth,
+        outerRadius,
+        pitchRadius,
+        moduleSize,
+        innerRadius,
+        boreRadius,
+        thickness,
+        bevelSize,
+        ...baseOpts
+      } = opts;
+      const derivedOuter =
+        outerRadius ??
+        (typeof pitchRadius === 'number'
+          ? pitchRadius * 1.12
+          : typeof moduleSize === 'number'
+            ? moduleSize * ((teeth ?? 16) * 0.5 + 1)
+            : undefined);
+      const geo = buildProceduralGearGeometry({
+        teeth,
+        outerRadius: derivedOuter,
+        innerRadius,
+        boreRadius,
+        thickness,
+        bevelSize,
+      });
+      return addCustomMesh(geo, {
+        name: opts.name || `Gear_${teeth ?? 16}T`,
+        color: opts.color ?? '#94a3b8',
+        metalness: opts.metalness ?? 0.85,
+        roughness: opts.roughness ?? 0.25,
+        ...baseOpts,
+      });
+    },
+    addHelix(
+      opts: ScriptAddOptions &
+        ProceduralHelixOptions & {
+          pitch?: number;
+          tubularSegments?: number;
+        } = {}
+    ) {
+      const {
+        radius,
+        height,
+        pitch,
+        turns,
+        tubeRadius,
+        doubleHelix,
+        taperTop,
+        segments,
+        tubularSegments,
+        radialSegments,
+        ...baseOpts
+      } = opts;
+      const derivedHeight =
+        height ?? (typeof pitch === 'number' ? pitch * (turns ?? 4) : undefined);
+      const geo = buildProceduralHelixGeometry({
+        radius,
+        height: derivedHeight,
+        turns,
+        tubeRadius,
+        doubleHelix,
+        taperTop,
+        segments: segments ?? tubularSegments,
+        radialSegments,
+      });
+      return addCustomMesh(geo, {
+        name: opts.name || 'Helix_Prosedural',
+        color: opts.color ?? '#38bdf8',
+        roughness: opts.roughness ?? 0.25,
+        metalness: opts.metalness ?? 0.4,
+        ...baseOpts,
+      });
+    },
+    addArch(opts: ScriptAddOptions & ProceduralArchOptions = {}) {
+      const { span, height, depth, thickness, segments, pointed, ...baseOpts } = opts;
+      const geo = buildProceduralArchGeometry({
+        span,
+        height,
+        depth,
+        thickness,
+        segments,
+        pointed,
+      });
+      return addCustomMesh(geo, {
+        name: opts.name || 'Lengkungan_Arch',
+        color: opts.color ?? '#cbd5e1',
+        roughness: opts.roughness ?? 0.72,
+        ...baseOpts,
+      });
+    },
+    addCrystal(
+      opts: ScriptAddOptions &
+        ProceduralCrystalOptions & {
+          pointRatio?: number;
+          clusterCount?: number;
+        } = {}
+    ) {
+      const {
+        radius,
+        height,
+        sides,
+        tipHeight,
+        pointRatio,
+        seed,
+        clusters,
+        clusterCount,
+        ...baseOpts
+      } = opts;
+      const derivedTip =
+        tipHeight ??
+        (typeof pointRatio === 'number' ? pointRatio * (height ?? 1.8) : undefined);
+      const geo = buildProceduralCrystalGeometry({
+        radius,
+        height,
+        sides,
+        tipHeight: derivedTip,
+        seed,
+        clusters: clusters ?? clusterCount,
+      });
+      return addCustomMesh(geo, {
+        name: opts.name || 'Kristal_Prosedural',
+        color: opts.color ?? '#67e8f9',
+        roughness: opts.roughness ?? 0.14,
+        metalness: opts.metalness ?? 0.12,
+        clearcoat: opts.clearcoat ?? 0.85,
+        flatShading: opts.flatShading ?? true,
+        ...baseOpts,
+      });
+    },
+    addSweep(
+      arg0: Array<[number, number] | { x: number; y: number }> | Vec3Tuple[],
+      arg1: Vec3Tuple[] | number | Array<[number, number] | { x: number; y: number }>,
+      opts: ScriptAddOptions & ProceduralSweepOptions & { tubularSegments?: number; radialSegments?: number } = {}
+    ) {
+      const { steps, tubularSegments, radialSegments, closed, closedCaps, twistDeg, taperStart, taperEnd, ...baseOpts } = opts;
+      const isArg0Vec3Path =
+        Array.isArray(arg0) &&
+        arg0.length > 0 &&
+        Array.isArray(arg0[0]) &&
+        arg0[0].length >= 3;
+      let profile2D: Array<[number, number] | { x: number; y: number }>;
+      let path3D: Vec3Tuple[];
+      if (isArg0Vec3Path && !Array.isArray(arg1)) {
+        path3D = arg0 as Vec3Tuple[];
+        const rad = typeof arg1 === 'number' && Number.isFinite(arg1) && arg1 > 0.002 ? arg1 : 0.12;
+        const sides = Math.max(6, Math.min(24, Math.round(radialSegments ?? 12)));
+        profile2D = Array.from({ length: sides }, (_, idx) => {
+          const a = (idx / sides) * Math.PI * 2;
+          return [Math.cos(a) * rad, Math.sin(a) * rad] as [number, number];
+        });
+      } else if (
+        isArg0Vec3Path &&
+        Array.isArray(arg1) &&
+        arg1.length > 0 &&
+        (!Array.isArray(arg1[0]) || arg1[0].length === 2)
+      ) {
+        path3D = arg0 as Vec3Tuple[];
+        profile2D = arg1 as Array<[number, number] | { x: number; y: number }>;
+      } else {
+        profile2D = arg0 as Array<[number, number] | { x: number; y: number }>;
+        path3D = (Array.isArray(arg1) ? arg1 : []) as Vec3Tuple[];
+      }
+      const geo = buildProceduralSweepGeometry(profile2D, path3D, {
+        steps: steps ?? tubularSegments,
+        closed,
+        closedCaps,
+        twistDeg,
+        taperStart,
+        taperEnd,
+      });
+      return addCustomMesh(geo, {
+        name: opts.name || 'Sweep_Mesh',
+        ...baseOpts,
+      });
+    },
+    addTree(
+      opts: ScriptAddOptions &
+        ProceduralLSystemTreeOptions & {
+          iterations?: number;
+          angleDeg?: number;
+          trunkHeight?: number;
+          foliageColor?: string;
+        } = {}
+    ) {
+      const {
+        seed,
+        height,
+        trunkHeight,
+        trunkRadius,
+        branches,
+        depth,
+        iterations,
+        spreadDeg,
+        angleDeg,
+        droop,
+        leafClusters,
+        barkColor,
+        leafColor,
+        foliageColor,
+        leafMode,
+        ...baseOpts
+      } = opts;
+      const geo = buildProceduralLSystemTreeGeometry({
+        seed,
+        height: height ?? trunkHeight,
+        trunkRadius,
+        branches,
+        depth: depth ?? iterations,
+        spreadDeg: spreadDeg ?? angleDeg,
+        droop,
+        leafClusters,
+        barkColor,
+        leafColor: leafColor ?? foliageColor,
+        leafMode,
+      });
+      return addCustomMesh(geo, {
+        name: opts.name || 'Pohon_LSystem',
+        color: opts.color ?? '#ffffff',
+        roughness: opts.roughness ?? 0.85,
+        metalness: opts.metalness ?? 0.0,
+        flatShading: opts.flatShading ?? true,
+        ...baseOpts,
+      });
+    },
+    addLSystem(
+      opts: ScriptAddOptions &
+        ProceduralLSystemTreeOptions & {
+          iterations?: number;
+          angleDeg?: number;
+          trunkHeight?: number;
+          foliageColor?: string;
+        } = {}
+    ) {
+      return kx.addTree(opts);
+    },
+    addArray(
+      template:
+        | string
+        | ScriptNodeHandle
+        | ((idx: number, pos: Vec3Tuple, rotY: number) => ScriptNodeHandle | null | undefined),
+      opts: {
+        mode?: 'radial' | 'linear' | 'grid' | 'spiral' | 'phyllotaxis';
+        count?: number;
+        radius?: number;
+        spacing?: number;
+        cols?: number;
+        heightStep?: number;
+        jitter?: number;
+        seed?: number;
+        center?: Vec3Tuple;
+        alignToCenter?: boolean;
+        namePrefix?: string;
+      } = {}
+    ) {
+      const isBuilder = typeof template === 'function';
+      const rawId = isBuilder ? null : resolveId(template);
+      const src = rawId ? findNode(rawId) : undefined;
+      if (!isBuilder && !src) return [];
+      const count = Math.max(1, Math.min(48, Math.round(opts.count ?? 6)));
+      const mode = opts.mode ?? 'radial';
+      const radius = opts.radius ?? 2.2;
+      const spacing = opts.spacing ?? 1.4;
+      const cols = Math.max(2, Math.round(opts.cols ?? Math.ceil(Math.sqrt(count))));
+      const heightStep = opts.heightStep ?? 0.25;
+      const jitter = opts.jitter ?? 0;
+      const rng = createSeededRng(opts.seed ?? 1337);
+      const center = toVec3(
+        opts.center,
+        src ? [src.position[0], src.position[1], src.position[2]] : [0, 0, 0]
+      );
+      const golden = Math.PI * (3 - Math.sqrt(5));
+      const out: ScriptNodeHandle[] = [];
+
+      for (let i = 0; i < count; i++) {
+        let tx = center[0];
+        let ty = center[1];
+        let tz = center[2];
+        let ry = src ? src.rotation[1] : 0;
+        if (mode === 'linear') {
+          tx += (i - (count - 1) * 0.5) * spacing;
+        } else if (mode === 'grid') {
+          const rows = Math.ceil(count / cols);
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          tx += (col - (cols - 1) * 0.5) * spacing;
+          tz += (row - (rows - 1) * 0.5) * spacing;
+        } else if (mode === 'spiral') {
+          const a = (i / Math.max(4, count * 0.5)) * Math.PI * 2;
+          tx += Math.cos(a) * radius;
+          tz += Math.sin(a) * radius;
+          ty += i * heightStep;
+          if (opts.alignToCenter !== false) ry = -a;
+        } else if (mode === 'phyllotaxis') {
+          const a = i * golden;
+          const r = Math.sqrt(i + 0.5) * (spacing * 0.65);
+          tx += Math.cos(a) * r;
+          tz += Math.sin(a) * r;
+          ty += i * heightStep;
+          if (opts.alignToCenter !== false) ry = -a;
+        } else {
+          const a = (i / count) * Math.PI * 2;
+          tx += Math.cos(a) * radius;
+          tz += Math.sin(a) * radius;
+          if (opts.alignToCenter !== false) ry = -a;
+        }
+
+        if (jitter > 0.001) {
+          tx += (rng() - 0.5) * jitter;
+          tz += (rng() - 0.5) * jitter;
+        }
+
+        const rx = src ? src.rotation[0] : 0;
+        const rz = src ? src.rotation[2] : 0;
+        const dup = isBuilder
+          ? (template as (idx: number, pos: Vec3Tuple, rotY: number) => ScriptNodeHandle | null | undefined)(
+              i,
+              [Number(tx.toFixed(3)), Number(ty.toFixed(3)), Number(tz.toFixed(3))],
+              Number(ry.toFixed(4))
+            )
+          : duplicateById(
+              src!.id,
+              [0, 0, 0],
+              `${opts.namePrefix || src!.name}_${i + 1}`
+            );
+        if (dup) {
+          dup.setPosition(Number(tx.toFixed(3)), Number(ty.toFixed(3)), Number(tz.toFixed(3)));
+          dup.setRotation(rx, Number(ry.toFixed(4)), rz);
+          explicitlyPositionedIds.add(dup.id);
+          out.push(dup);
+        }
+      }
+      return out;
+    },
+    scatterOn(
+      surfaceTarget: string | ScriptNodeHandle,
+      arg1:
+        | number
+        | string
+        | ((
+            idx: number,
+            pos: Vec3Tuple,
+            normal: Vec3Tuple,
+            rng: () => number
+          ) => ScriptNodeHandle | null | undefined),
+      arg2?:
+        | string
+        | ((
+            idx: number,
+            pos: Vec3Tuple,
+            normal: Vec3Tuple,
+            rng: () => number
+          ) => ScriptNodeHandle | null | undefined)
+        | {
+            count?: number;
+            seed?: number;
+            alignNormal?: boolean;
+            alignToNormal?: boolean;
+            minScale?: number;
+            maxScale?: number;
+            scaleRange?: [number, number];
+            minSlopeY?: number;
+            maxSlopeDeg?: number;
+            margin?: number;
+            randomYaw?: boolean;
+          },
+      arg3: {
+        seed?: number;
+        alignNormal?: boolean;
+        alignToNormal?: boolean;
+        minScale?: number;
+        maxScale?: number;
+        scaleRange?: [number, number];
+        minSlopeY?: number;
+        maxSlopeDeg?: number;
+        margin?: number;
+        randomYaw?: boolean;
+      } = {}
+    ) {
+      type ScatterBuilder =
+        | string
+        | ((
+            idx: number,
+            pos: Vec3Tuple,
+            normal: Vec3Tuple,
+            rng: () => number
+          ) => ScriptNodeHandle | null | undefined);
+      type ScatterOpts = {
+        count?: number;
+        seed?: number;
+        alignNormal?: boolean;
+        alignToNormal?: boolean;
+        minScale?: number;
+        maxScale?: number;
+        scaleRange?: [number, number];
+        minSlopeY?: number;
+        maxSlopeDeg?: number;
+        margin?: number;
+        randomYaw?: boolean;
+      };
+      let count = 12;
+      let builderOrAssetKey: ScatterBuilder;
+      let opts: ScatterOpts;
+      if (typeof arg1 === 'number') {
+        count = arg1;
+        builderOrAssetKey = (arg2 as ScatterBuilder) ?? 'box';
+        opts = arg3 ?? {};
+      } else {
+        builderOrAssetKey = arg1;
+        opts = (typeof arg2 === 'object' && arg2 !== null ? arg2 : {}) as ScatterOpts;
+        count = typeof opts.count === 'number' ? opts.count : 12;
+      }
+
+      const rawId = resolveId(surfaceTarget);
+      const surfNode = rawId ? findNode(rawId) : undefined;
+      const surfObj = surfNode ? host.getObject(surfNode.id) : undefined;
+      if (!surfObj) return [];
+
+      surfObj.updateWorldMatrix(true, true);
+      const tris: Array<{
+        a: THREE.Vector3;
+        b: THREE.Vector3;
+        c: THREE.Vector3;
+        n: THREE.Vector3;
+        area: number;
+      }> = [];
+      const va = new THREE.Vector3();
+      const vb = new THREE.Vector3();
+      const vc = new THREE.Vector3();
+      const e1 = new THREE.Vector3();
+      const e2 = new THREE.Vector3();
+      const nrm = new THREE.Vector3();
+      const bounds = computeObjectWorldBounds(surfObj);
+      const margin = Math.max(0, Number(opts.margin) || 0);
+      const minSlopeY =
+        typeof opts.minSlopeY === 'number' && Number.isFinite(opts.minSlopeY)
+          ? opts.minSlopeY
+          : typeof opts.maxSlopeDeg === 'number' && Number.isFinite(opts.maxSlopeDeg)
+            ? Math.cos((Math.max(0, Math.min(89, opts.maxSlopeDeg)) * Math.PI) / 180)
+            : 0.45;
+
+      surfObj.traverse((child) => {
+        if (!child.visible || child.userData?.isHelperMesh) return;
+        const m = child as THREE.Mesh;
+        if (!m.isMesh || !m.geometry?.attributes?.position) return;
+        const posAttr = m.geometry.attributes.position as THREE.BufferAttribute;
+        const idxAttr = m.geometry.index;
+        const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(posAttr.count / 3);
+        for (let t = 0; t < triCount; t++) {
+          const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
+          const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
+          va.fromBufferAttribute(posAttr, i0).applyMatrix4(m.matrixWorld);
+          vb.fromBufferAttribute(posAttr, i1).applyMatrix4(m.matrixWorld);
+          vc.fromBufferAttribute(posAttr, i2).applyMatrix4(m.matrixWorld);
+          e1.subVectors(vb, va);
+          e2.subVectors(vc, va);
+          nrm.crossVectors(e1, e2);
+          const doubleArea = nrm.length();
+          if (doubleArea < 1e-6) continue;
+          nrm.divideScalar(doubleArea);
+          if (nrm.y < minSlopeY) continue;
+          const cx = (va.x + vb.x + vc.x) / 3;
+          const cz = (va.z + vb.z + vc.z) / 3;
+          if (
+            margin > 0 &&
+            (cx < bounds.min[0] + margin ||
+              cx > bounds.max[0] - margin ||
+              cz < bounds.min[2] + margin ||
+              cz > bounds.max[2] - margin)
+          ) {
+            continue;
+          }
+          tris.push({
+            a: va.clone(),
+            b: vb.clone(),
+            c: vc.clone(),
+            n: nrm.clone(),
+            area: doubleArea * 0.5,
+          });
+        }
+      });
+
+      if (tris.length === 0) return [];
+      const cdf = new Float64Array(tris.length);
+      let acc = 0;
+      for (let i = 0; i < tris.length; i++) {
+        acc += tris[i].area;
+        cdf[i] = acc;
+      }
+
+      const rng = createSeededRng(opts.seed ?? 1337);
+      const safeCount = Math.max(1, Math.min(80, Math.round(count)));
+      const up = new THREE.Vector3(0, 1, 0);
+      const alignNormal = opts.alignNormal ?? opts.alignToNormal ?? false;
+      const scaleLo = opts.minScale ?? opts.scaleRange?.[0];
+      const scaleHi = opts.maxScale ?? opts.scaleRange?.[1];
+      const out: ScriptNodeHandle[] = [];
+
+      for (let i = 0; i < safeCount; i++) {
+        const pick = rng() * acc;
+        let lo = 0;
+        let hi = tris.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (cdf[mid] < pick) lo = mid + 1;
+          else hi = mid;
+        }
+        const tri = tris[lo];
+        let r1 = Math.sqrt(rng());
+        let r2 = rng();
+        if (r1 + r2 > 1) {
+          r1 = 1 - r1;
+          r2 = 1 - r2;
+        }
+        const pt = tri.a
+          .clone()
+          .multiplyScalar(1 - r1 - r2)
+          .addScaledVector(tri.b, r1)
+          .addScaledVector(tri.c, r2);
+        const posTuple: Vec3Tuple = [
+          Number(pt.x.toFixed(3)),
+          Number(pt.y.toFixed(3)),
+          Number(pt.z.toFixed(3)),
+        ];
+        const nTuple: Vec3Tuple = [
+          Number(tri.n.x.toFixed(3)),
+          Number(tri.n.y.toFixed(3)),
+          Number(tri.n.z.toFixed(3)),
+        ];
+
+        const spawned =
+          typeof builderOrAssetKey === 'function'
+            ? builderOrAssetKey(i, posTuple, nTuple, rng)
+            : addAsset(builderOrAssetKey, { name: `Scatter_${i + 1}` });
+        if (!spawned) continue;
+
+        if (scaleLo !== undefined || scaleHi !== undefined) {
+          const sLo = scaleLo ?? 0.8;
+          const sHi = scaleHi ?? 1.25;
+          const s = Number((sLo + rng() * (sHi - sLo)).toFixed(3));
+          const curS = spawned.meta?.scale ?? [1, 1, 1];
+          spawned.setScale(curS[0] * s, curS[1] * s, curS[2] * s);
+        }
+
+        if (alignNormal) {
+          const q = new THREE.Quaternion().setFromUnitVectors(up, tri.n);
+          const qSpin = new THREE.Quaternion().setFromAxisAngle(tri.n, rng() * Math.PI * 2);
+          q.premultiply(qSpin);
+          const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+          spawned.setRotation(e.x, e.y, e.z);
+        } else if (opts.randomYaw !== false) {
+          const curR = spawned.meta?.rotation ?? [0, 0, 0];
+          spawned.setRotation(curR[0], Number((rng() * Math.PI * 2).toFixed(3)), curR[2]);
+        }
+
+        const spObj = host.getObject(spawned.id);
+        if (spObj) {
+          spObj.position.set(posTuple[0], posTuple[1], posTuple[2]);
+          spObj.updateWorldMatrix(true, true);
+          const wb = computeObjectWorldBounds(spObj);
+          const dy = posTuple[1] - wb.min[1];
+          spawned.setWorldPosition(posTuple[0], Number((posTuple[1] + dy).toFixed(3)), posTuple[2]);
+        } else {
+          spawned.setWorldPosition(posTuple[0], posTuple[1], posTuple[2]);
+        }
+        explicitlyPositionedIds.add(spawned.id);
+        out.push(spawned);
+      }
+      return out;
+    },
+    stagger<T>(
+      items: T[],
+      stepOrFn: number | ((item: T, idx: number, startTime: number) => void) = 0.12,
+      maybeFnOrStep?: ((item: T, idx: number, startTime: number) => void) | number
+    ): T[] {
+      const fn =
+        typeof stepOrFn === 'function'
+          ? stepOrFn
+          : typeof maybeFnOrStep === 'function'
+            ? maybeFnOrStep
+            : undefined;
+      const rawStep =
+        typeof stepOrFn === 'number'
+          ? stepOrFn
+          : typeof maybeFnOrStep === 'number'
+            ? maybeFnOrStep
+            : 0.12;
+      if (!Array.isArray(items) || typeof fn !== 'function') return items ?? [];
+      const step = Math.max(0.01, Number(rawStep) || 0.12);
+      items.forEach((item, idx) => fn(item, idx, Number((idx * step).toFixed(3))));
+      return items;
     },
     addCamera(opts: ScriptAddOptions = {}) {
       return addAsset('director_camera', {

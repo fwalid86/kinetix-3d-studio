@@ -29,7 +29,24 @@ export type AiGenerationStyle = 'auto' | 'script_rig' | 'fast_json';
 
 export type AiModelPreference = 'auto' | 'gemini_lite' | 'free_alt';
 
-export type MaterialPresetId = 'chrome' | 'gold' | 'glass' | 'carbon' | 'wood' | 'neon';
+export type AiSpecialtyMode = 'auto' | 'procedural' | 'designer' | 'animator';
+
+export type MaterialPresetId =
+  | 'chrome'
+  | 'gold'
+  | 'glass'
+  | 'carbon'
+  | 'wood'
+  | 'neon'
+  | 'marble_gold'
+  | 'brick'
+  | 'terrazzo'
+  | 'circuit'
+  | 'concrete'
+  | 'water'
+  | 'lava'
+  | 'bark'
+  | 'hex_cyber';
 
 export type CompositingPresetId = 'neutral' | 'cinema_warm' | 'neon_bloom' | 'noir' | 'reset';
 
@@ -37,7 +54,13 @@ export type GeometryNodesPresetId =
   | 'twisted_pillar'
   | 'radial_crystal_crown'
   | 'organic_asteroid'
-  | 'wave_ribbon_shell';
+  | 'wave_ribbon_shell'
+  | 'procedural_terrain'
+  | 'precision_gear'
+  | 'phyllotaxis_tower'
+  | 'voronoi_crystal'
+  | 'spiral_stairs'
+  | 'helix_coil';
 
 export type CameraPresetId = 'perspective' | 'front' | 'top' | 'side' | 'cinematic';
 
@@ -132,6 +155,12 @@ export interface AiMaterialPatch {
   flatShading?: boolean;
   doubleSided?: boolean;
   texturePreset?: ProceduralTextureId;
+  uvRepeatX?: number;
+  uvRepeatY?: number;
+  uvOffsetX?: number;
+  uvOffsetY?: number;
+  uvRotationDeg?: number;
+  bumpScale?: number;
 }
 
 export interface AiCompositePartSpec {
